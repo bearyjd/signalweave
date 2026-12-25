@@ -1981,14 +1981,19 @@ the line or turn back on it. And near a masked place a wrong lower edge would te
    reported a line. A deletion or a refusal of passages alone makes no visit "not known" (`crossings_only` in the record of Forget). For viewers a Forget counts as it did before,
    also if it took passages alone: what it took may have been in a zone of that name that they are not shown. A deletion by a wider prefix, such as `vision.person.`, makes the
    visits not known also where it met passages only: it errs on the safe side. If the name of a zone goes to a line of the same camera, a viewer's report still shows the old
-   visits, with nothing watched and `no_camera`. Viewers are not told when a line was drawn: for the time before it they read 0.
+   visits, with nothing watched and `no_camera`. The other way round, if a line becomes a zone of the same name, viewers still get the old passages: the name is shown to them now. Viewers are not told when a line was drawn: for the time before it they read 0.
 9. *The version of the camera stays 0.0.3*: no count without a line moves.
 10. *The editor* (`static/lines.js`) offers a line only for a camera that says how many it has, 0 included (`GET /api/lines/cameras`). It cannot tell "no lines" from "too old" by
     anything else: a node does not send its version, and the version of the camera did not change. For the comparison of two reports a count of 0 is the same as none, so the zones
-    stay certain over an update. Only what was changed is sent, so a node that is too old still takes zones.
+    stay certain over an update. It is an event of its own because an older core refuses a whole event with a field it does not know: a new field in `node.status` or
+    `sensor.adapter` would lose that whole report, and this loses only itself. Only what was changed is sent, so a node that is too old still takes zones.
+    The change replaces all lines or zones, so the editor sends along what it was opened with (`started_from`, never sent to the node) and the server refuses with 409 what would undo
+    somebody else's change. The report of a change comes before the node's answer to it, so a change is waiting or reported, never neither. This holds for zones too, which had the
+    same hole. A client that does not send it is served as before.
 11. *Figures.* Lines have their own tables on the Overview (today) and in Activity (90 days), with the watched time beside them; a viewer gets the numbers without it, as with zones.
     In the CSV report they are rows of their own (`area` is `line`), after the zones. The four counts of visits are empty there. The passages stand in six columns after the last of
     before, and only in a file with a line: no row or column that somebody reads today changes its place or its value.
+    `provenance` of the summary counts passages apart (`passages`), and `mixed` is true for them too, so that real and simulated ones are not added up unsaid.
 
 **Measured, made-up tracks only.** `scripts/line_cases.py` with the real tracker, 100 runs of each case (10 of those with 10 minutes), in percent, easy / hard. Right: exactly the
 right counts. False: a passage was told that did not happen. Easy: boxes shake by 2% and 5% of the sightings are missing; hard: 5% and 15%. This says nothing about a real camera.

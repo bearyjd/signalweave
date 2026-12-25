@@ -875,9 +875,12 @@ An admin draws one on the Overview: **Zones and lines**, **Edit zones and lines*
 [handbook](OPERATOR-HANDBOOK.md)). A camera that only sees motion, or a node that is too old for lines, says so there and is offered none.
 `lines` in `edge.toml` does the same, and so does `POST /api/nodes/<node>/settings` with
 `{"lines": {"porch": [{"name": "gate", "points": [[0.3, 0.6], [0.8, 0.6]]}]}}`. That replaces all lines of the camera; `[]` takes them away.
+Say what you started from with `"started_from": {"lines": {"porch": [...]}}` (for zones the same with `zones`), as the editor does: the server then answers 409 and sends
+nothing if the camera has others now, or if somebody else's change of them still waits. Without it the change replaces whatever is there, also what somebody drew a minute ago.
 `GET /api/lines` (operators) shows what each camera reports, and `GET /api/lines/cameras` which cameras can have a line. Upgrade the server before
 the nodes. A camera that can count at lines says so every hour, also with none (`sensor.lines` with the count 0). A server from before lines refuses that one event an hour for
-each camera and writes it to its audit log; its counts and the watched time stay the same.
+each camera and writes it to its audit log; its counts and the watched time stay the same. That is why the server goes first: with 8 cameras these are 192 records a day, and the list
+of the audit log shows the newest 200, so other records are soon out of sight there.
 - **In** is towards your right hand if you go from the first point to the second in the picture. The line above, from left to right, counts "in" for
   who comes down the picture. Swap the points to swap in and out.
 - 0 to 4 lines a camera, each at least 0.05 long, named like a zone and not like a zone of that camera. The feet have to go over the line itself, not past its ends.

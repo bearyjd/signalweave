@@ -121,6 +121,20 @@ assert.deepEqual(draftSettings(d), {lines: {cam: []}});  // the last one can be 
 """)
 
 
+def test_what_is_sent_says_what_it_was_drawn_from():
+    node("""
+const d = {sensor: "cam", zones: [{zone: "Drive", polygon: [[0, 0], [1, 0], [1, 1]]}],
+  lines: [{line: "Gate", points: level}]};
+d.was = draftWas(d);
+const Z = {name: "Drive", polygon: d.zones[0].polygon}, L = {name: "Gate", points: level};
+d.lines[0].points = turnedRound(level);
+assert.deepEqual(draftToSend(d), {lines: {cam: [{...L, points: [level[1], level[0]]}]},
+  started_from: {lines: {cam: [L]}}});
+d.zones.push({zone: "Yard", polygon: Z.polygon});
+assert.deepEqual(draftToSend(d).started_from, {zones: {cam: [Z]}, lines: {cam: [L]}});
+""")
+
+
 def test_the_tables_of_lines():
     node("""
 const all = {people_in: 3, people_out: 2, vehicles_in: 0, vehicles_out: 0, animals_in: null, animals_out: null};
@@ -141,6 +155,11 @@ const viewer = {lines: {Gate: {total: all, today: all}}, coverage: {changes: []}
 assert.deepEqual(lineTable(viewer, at), {head: ["Line", "People", "Vehicles", "Animals"], rows:
   [["Gate", "3 in, 2 out", "0 in, 0 out", "–"]]});
 assert.deepEqual(lineTable({coverage: null}, at).rows, []);
+const gone = {total: all, today: none, gone: true};
+const later = {lines: {Old: gone, Gate: {total: all, today: none}, Moved: {...gone, today: all}},
+  coverage: {lines: {}, changes: []}};
+assert.deepEqual(lineTable(later, null).rows.map(([name]) => name), ["Gate", "Moved"]);  // a silent camera's line stays
+assert.deepEqual(lineTable(later, at).rows.map(([name]) => name), ["Gate", "Moved", "Old"]);
 assert.equal(sayWays({people_in: 4, people_out: null}, "people"), "4 in, – out");
 """)
 

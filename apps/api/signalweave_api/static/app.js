@@ -182,7 +182,8 @@ function drawLine(s, line, i, W, H) {
 function drawZones(zones) {
   if (lineHeld && zoneDraft) return;  // it is drawn anew when the end is let go
   const lines = zoneDraft ? zoneDraft.lines : mapLines, held = document.activeElement?.closest?.(".lineend")?.dataset.end;
-  $("#zonecard").hidden = !zones.length && !lines.length && !zoneDraft && !bareCameras().length;
+  $("#zonecard").hidden = !zones.length && !lines.length && !zoneDraft && !bareCameras().length
+    && !(me?.role === "admin" && lineCameras.some((c) => c.can === "yes"));  // the first line has to be drawn somewhere
   $("#zonesnone").hidden = zones.length > 0;
   const backdrop = !!(zoneDraft && previewUrl && $("#zoneoverlay").checked && !$("#zoneoverlayrow").hidden);
   const box = $("#zones-map"), W = 640, H = backdrop ? Math.round(W * previewAspect) : 360;
@@ -431,15 +432,16 @@ $("#zoneundo").onclick = () => { zoneDraft?.points.pop(); showDraft(); };
 $("#zonecancel").onclick = () => { closeDraft(); $("#zonemsg").textContent = ""; load("Overview"); };
 $("#zonesend").onclick = async () => {
   if (zoneDraft.outdated) { $("#zonemsg").textContent = zoneDraft.outdated; return; }
-  const draft = zoneDraft, all = () => JSON.stringify([draft.zones, draft.lines]), settings = draftSettings(draft), before = all();
+  const draft = zoneDraft, all = () => JSON.stringify([draft.zones, draft.lines]), settings = draftSettings(draft), before = all(), sent = draftWas(draft);
   if (settings.zones ? !draft.zones.length : !settings.lines) {
     $("#zonemsg").textContent = draft.can === "yes" && !settings.zones ? "Add a zone or a line." : "Add at least one zone."; return;
   }
-  const body = JSON.stringify(settings);
+  const body = JSON.stringify(draftToSend(draft));
   try {
     const out = await api(`/api/nodes/${encodeURIComponent(draft.node)}/settings`, { method: "POST", body });
     const changed = all() !== before;  // while it was sent: the editor stays open with that
     if (zoneDraft === draft && !changed) closeDraft();
+    draft.was = draft.was.map((was, i) => (settings[["zones", "lines"][i]] ? sent[i] : was));  // what goes on, goes on from this
     $("#zonemsg").textContent = `Sent for ${draft.node}/${draft.sensor} (command ${out.seq})${out.pushes === "off"
       ? ", but this node has settings pushes switched off." : ". The map updates when the node confirms."}${
       changed ? " What was changed since then is not sent." : ""}${
@@ -748,8 +750,9 @@ function drawSource(s) {
   activityDrawn = s.source;
   $("#sourcebar").hidden = !s.provenance.mixed;
   $("#sourcepick").value = s.source;
-  $("#sourcenote").textContent = `${s.provenance.real} real and ${s.provenance.simulated} simulated vehicle events in the last 90 days.`;
-  markHeadings($("section[data-tab=Activity]"), s.provenance.simulated > 0 && s.source !== "real");
+  const at = passagesOf(s), lines = at.real || at.simulated ? ` At lines: ${at.real} real and ${at.simulated} simulated passages.` : "";
+  $("#sourcenote").textContent = `${s.provenance.real} real and ${s.provenance.simulated} simulated vehicle events in the last 90 days.${lines}`;
+  markHeadings($("section[data-tab=Activity]"), (s.provenance.simulated > 0 || at.simulated > 0) && s.source !== "real");
 }
 $("#sourcepick").onchange = async (ev) => {
   activitySource = ev.target.value; activityChosen = true;
@@ -867,7 +870,7 @@ async function overview() {
   const n = ++overviewGen;
   const main = Promise.all([
     api("/api/sensors"), api("/api/events?prefix=vision.&limit=40"), api("/api/events?type=sensor.health&limit=300&skip_states=ok,disabled&keep=50"),
-    api("/api/events?type=audit.privacy_drop&limit=5"), api("/api/summary?days=1")]);
+    api("/api/events?type=audit.privacy_drop&limit=5"), api(`/api/summary?days=1${zoneArg()}`)]);
   main.catch(() => {});  // awaited below, after the list of problems: that one is shown whatever else fails
   const side = api("/api/sensors/timeline").catch((e) => { rethrowSignedOut(e); return null; });
   side.catch(() => {});
@@ -884,7 +887,7 @@ async function overview() {
   }).catch(unlessSignedOut);
   const [sensors, vision, health, audits, firstSummary] = await main;
   // real and simulated data are never added together here: with both, the figures are the real data's, and say so
-  const summary = firstSummary.provenance.mixed ? await api("/api/summary?days=1&source=real") : firstSummary;
+  const summary = firstSummary.provenance.mixed ? await api(`/api/summary?days=1&source=real${zoneArg()}`) : firstSummary;
   if (!newest("figures", n)) throw new Superseded();  // the newer load speaks for the view
   $("#maintenancetools").hidden = me.role !== "admin" || !Object.keys(sensors).length;
   if (me.role === "admin") drawMaintenanceTools(sensors);
@@ -902,6 +905,7 @@ async function overview() {
   $("#stats").replaceChildren(...cards);
   drawWatched("#watchday", cover);
   drawLineTable("#linestoday", summary, null);
+  $("#linesonly").replaceChildren(...(only ? [only] : []), ...(passagesOf(summary).simulated && summary.source !== "real" ? [" ", simBadge()] : []));
   if (me.role === "admin") drawGone(longSilent(cover, sensors, serverNow()));
   table($("#sensors"), ["Sensor", "State", "Last heard", "Reading takes", "Data"], list.map(([id, s]) => {
     return [id, stateCell(s.stale ? "silent" : s.reported_state), when(s.last_seen),
@@ -1784,7 +1788,7 @@ function forget(keepAddress) {
     "#watchday", "#watchgone", "#watchmsg", "#watchperiod", "#rfwatched", "#histwatched",
     "#chain", "#audit", "#lab", "#privacy", "#levelpick", "#levelmsg", "#consents", "#consentmsg", "#forgetmsg", "#attention", "#attentionstatus", "#maintnode", "#maintmsg",
     "#timeline", "#nodemsg", "#diagnostic", "#forgotten",
-    "#linelist", "#linesaid", "#linecannot", "#linestoday", "#lines",
+    "#linelist", "#linesaid", "#linecannot", "#linestoday", "#lines", "#linesonly",
     "#loadedat", "#loaderror", "#histtitle", "#histstatus", "#histnote", "#histrows", "#histmsg", "#histtype", "#histzone", "#histnode", "#histsensor"].forEach((s) => $(s).replaceChildren());
   document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, #maintenancetools, #forgottenbox, #linestodaycard, #linescard, .admin").forEach((n) => (n.hidden = true));
   $("#chain").className = "";

@@ -55,25 +55,38 @@ assert {kind for kind, _ in WAYS.values()} == set(CROSSERS)
 PASSAGES = tuple(f"vision.{kind}.crossed_{way}" for kind, way in WAYS.values())
 
 
-def lines_json(a: Arrivals, tz: tzinfo) -> dict[str, dict[str, Any]]:
+def lines_json(a: Arrivals, tz: tzinfo, core: CoreService | None = None) -> dict[str, dict[str, Any]]:
     """The passages at each line: of the whole period, of today, and of each day that had one. As in `totals`, a count
     is None if nothing was counted and nobody is known to have been watching. `watched_today`: the coverage of today;
-    that of the period is with the coverage. Like that one it is only there for who is told of the lines."""
+    that of the period is with the coverage. Like that one it is only there for who is told of the lines. `core`: a day
+    of 25 hours can begin before a period of 24 does, and what is missing of it is read there (in its snapshot).
+    `gone`: no camera has a line of this name any more. A viewer is never told of such a line."""
     counts, cov = crossings_by_day(a.crossings, tz), a.coverage
     days = sorted({day for day, *_ in counts})
     start = local_midnight(date.fromisoformat(a.today), tz)
+    of_today, whole = counts, cov
+    if core is not None and start < cov.since:
+        scope = a.scope
+        whole = coverage(core, start, cov.now, cov.now, scope)
+        found = core.events(prefix="vision.", since=format_ts(whole.counted_from), synthetic=scope.synthetic,
+                            zones=scope.viewer_zones)
+        of_today = crossings_by_day((e for e in found if crossing_of(e["event_type"])), tz)
 
-    def of(line: str, which: Iterable[str]) -> dict[str, int]:
+    def of(line: str, which: Iterable[str], counts: Counter = counts) -> dict[str, int]:
         which = list(which)
         return {column: sum(counts[day, line, *what] for day in which) for column, what in WAYS.items()}
     out = {}
-    for line in sorted({*cov.lines_to_list, *(line for _, line, *_ in counts)}):
-        seen = over(cov.of_line(line), [("all", cov.since, cov.until), ("today", start, cov.until)])
+    named = {line for c in (counts, of_today) for _, line, *_ in c}
+    for line in sorted({*cov.lines_to_list, *whole.lines_to_list, *named}):
+        seen = {**over(cov.of_line(line), [("all", cov.since, cov.until)]),
+                **over(whole.of_line(line), [("today", start, cov.until)])}
 
         def known(n: dict[str, int], times: Times) -> dict[str, int | None]:
             return {column: v if v or times.seconds()["some_s"] else None for column, v in n.items()}
-        out[line] = {"total": known(of(line, days), seen["all"]), "today": known(of(line, [a.today]), seen["today"]),
+        out[line] = {"total": known(of(line, days), seen["all"]),
+                     "today": known(of(line, [a.today], of_today), seen["today"]),
                      "by_day": {day: n for day in days if any((n := of(line, [day])).values())},
+                     **({"gone": True} if cov.lines is not None and line not in cov.lines_now else {}),
                      **({} if cov.lines is None else {
                          "watched_today": {"state": seen["today"].state, **seen["today"].seconds()}})}
     return out

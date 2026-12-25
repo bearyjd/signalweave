@@ -807,7 +807,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 source: str = Query("all", pattern="^(all|real|simulated)$"),
                 who=Depends(viewer_or_token), c: CoreService = Depends(core)):
         """`source`: all (the default), real or simulated events only. The answer says how many of each kind
-        the window holds (`provenance`), so a page that shows both can say so."""
+        the window holds (`provenance`; `passages`: those at lines, which are not among the others), so a page that
+        shows both can say so."""
         z, syn = zone_for(who, tz_override), SOURCES[source]
         with c.snapshot():  # so that the counts and what was watched are of one state
             zones = allowed(c, who)["zones"]
@@ -827,20 +828,24 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             present_since = window_for(who, c, PRESENT_SPAN_DAYS)
             since = min(a["since"], present_since)
             counts = c.synthetic_counts(since, exclude=CROSSED, zones=zones)  # a passage is no visit
+            every = c.synthetic_counts(since, zones=zones)
+            passages = {k: every[k] - counts[k] for k in counts}
             weather_counts = c.synthetic_counts(since, "weather.")
-            total = {k: counts[k] + weather_counts[k] for k in counts}  # rain from the other kind skews the comparison
+            total = {k: every[k] + weather_counts[k] for k in counts}  # rain from the other kind skews the comparison
+            at_lines = lines_json(seen, z, c)
             return {
                 "timezone": str(z),
                 "source": source,
                 **limited(who),
-                "provenance": {**counts, "mixed": bool(total["real"] and total["simulated"])},
+                "provenance": {**counts, **({"passages": passages} if any(passages.values()) else {}),
+                               "mixed": bool(total["real"] and total["simulated"])},
                 "arrivals_by_day": daily,
                 "departures_by_day": departures,
                 "arrivals_by_week": weekly(daily, counted_again(evs, daily, z)),
                 "departures_by_week": weekly(departures, counted_again(evs, departures, z, "vision.vehicle.exited")),
                 "weather": weather,
                 "zones": zone_counts(evs),
-                **({"lines": at_lines} if (at_lines := lines_json(seen, z)) else {}),
+                **({"lines": at_lines} if at_lines else {}),
                 "heatmap": hour_of_week_heatmap(evs, tz=z),
                 "dwell_median_s": median(dwell) if dwell else None,
                 "vehicles_present": c.vehicles_present(a["now"], a["now"] - parse_ts(present_since), syn, zones),
@@ -1101,7 +1106,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         what its node offers (ADR-0031). A choice that starts a real sensor needs the `password`, and the `code` of an
         account with a second step; both go no further. 409 too while an earlier change of the same sensor waits that
         this one may not be mixed with. Switching off never waits: it takes the place of what still waits for the same
-        sensors."""
+        sensors.
+        `started_from`, if given: the zones and lines that the change was drawn from, written as in the change itself.
+        409, and nothing is sent, if the camera has others now or somebody else's change of them still waits. Without
+        it the change replaces whatever the camera has."""
+        started = settings.pop("started_from", None)
         password, code = settings.pop("password", None), code_in(settings)
         settings.pop("code", None)
         if {"real", "zones_for", "was"} & set(settings):  # the server's own word to the node, not the browser's
@@ -1111,6 +1120,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         problem = validate_settings(settings)
         if problem:
             raise HTTPException(422, problem)
+        if started is not None and not started_ok(started, settings):
+            raise HTTPException(422, "started_from holds the zones and lines of the cameras that are changed")
         known = {s for n, s in c.latest_sensor_adapters() if n == node}
         unknown = sorted({s for kind in ("adapters", "zones", "lines") for s in settings.get(kind, {})} - known)
         if unknown:
@@ -1122,6 +1133,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         drawn = {**settings.get("zones", {}), **settings.get("lines", {})}
         def replaced() -> dict | None:
             reading = certain_zones(c, node, drawn)
+            if started:
+                as_started(c, node, started, reading, who["name"])
             if drawn and one_name_twice(c, node, settings, reading):
                 raise HTTPException(422, SAME_NAME)
             return previous_settings(c, node, settings, reading)
@@ -1468,6 +1481,37 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             if names["zones"] & names["lines"]:
                 return True
         return False
+
+    def started_ok(started: object, settings: dict) -> bool:
+        """`started_from` names only what the change replaces, each as a list of names with their points."""
+        return isinstance(started, dict) and all(
+            kind in ("zones", "lines") and isinstance(cameras_, dict) and all(
+                sensor in settings.get(kind, {}) and isinstance(listed, list) and all(
+                    isinstance(x, dict) and isinstance(x.get("name"), str) for x in listed)
+                for sensor, listed in cameras_.items())
+            for kind, cameras_ in started.items())
+
+    def as_started(c: CoreService, node: str, started: dict, reading: dict, actor: str) -> None:
+        """409 if a camera has other zones or lines than the change was drawn from: what is sent replaces them all, so
+        it would take away what somebody else drew meanwhile."""
+        now_has = {"zones": [(z, "zone", "polygon") for z in current_zones(c, reading)],
+                   "lines": [(x, "line", "points") for x in current_lines(c, reading)]}
+        waiting = c.waiting_changes(node, now())
+        for kind, cameras_ in started.items():
+            shape = "polygon" if kind == "zones" else "points"
+            for sensor, listed in cameras_.items():
+                sent = [(who, said[kind][sensor]) for who, said in waiting if sensor in said.get(kind, {})]
+                if any(who != actor for who, _ in sent):
+                    raise HTTPException(409, f"Somebody else's change of the {kind} of {node}/{sensor} still waits for "
+                                             "the node's answer, so nothing was sent: it would have undone that "
+                                             "change.")
+                begun = {x["name"]: x.get(shape) for x in listed}
+                there = {x[name]: x[points] for x, name, points in now_has[kind]
+                         if (x["node_id"], x["sensor_id"]) == (node, sensor)}
+                # or from what the same person has just sent
+                if begun != there and all(begun != {x["name"]: x[shape] for x in mine} for _, mine in sent):
+                    raise HTTPException(409, f"The {kind} of {node}/{sensor} were changed after you opened them, so "
+                                             "nothing was sent: it would have undone that change.")
 
     def certain_zones(c: CoreService, node: str, sensors: list[str] | dict) -> dict:
         """409 if it is not certain which zones one of these cameras has now. The reading that says so: use what is in

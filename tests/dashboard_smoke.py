@@ -1761,7 +1761,19 @@ def line_editor(page, tab) -> None:
         n = len(sent)
         page.click("#zonesend")
         expect(message).to_contain_text(f"{'(command ' if status == 200 else 'made up '}{101 + n}")
-        return sent[-1]["lines"][sensor] if sent[-1].keys() == {"lines"} else sent[-1]
+        return sent[-1]["lines"][sensor] if sent[-1].keys() == {"lines", "started_from"} else sent[-1]
+
+    # a simulated camera with neither a zone nor a line: the setup list does not name it, and it can still get its first
+    can[0] = "yes"
+    page.route("**/api/zones", lambda r: r.fulfill(content_type="application/json", body="[]"))
+    tab("Radio")
+    with page.expect_response("**/api/lines/cameras"):
+        tab("Overview")
+    expect(page.locator("#zonesnone")).to_be_visible()
+    edit()
+    check("lines: a camera with neither zones nor lines can get its first line", page.locator("#lineadd").is_visible())
+    page.click("#zonecancel")
+    page.unroute("**/api/zones")
 
     for answered, words in (("older", "too old"), ("motion", "only sees motion"), (None, "too old")):
         can[0] = answered
@@ -1884,7 +1896,7 @@ def line_figures(page, tab, role: str) -> None:
     ways = ["people_in", "people_out", "vehicles_in", "vehicles_out", "animals_in", "animals_out"]
     share = {"state": "partly", "length_s": 7200, "watched_s": 3600, "some_s": 3600, "not_watched_s": 3600,
              "unknown_s": 0}
-    shown_line, setup = [True], role != "viewer"
+    shown_line, setup, kinds = [True], role != "viewer", [{"real": 0, "simulated": 0}]
 
     def on_summary(route) -> None:
         answer = route.fetch()
@@ -1895,6 +1907,7 @@ def line_figures(page, tab, role: str) -> None:
                                       **({"watched_today": share} if setup else {})}}
             if setup:
                 body["coverage"]["lines"] = {"Gate": share}
+            body["provenance"] = {"real": 0, "simulated": 0, "passages": kinds[0], "mixed": all(kinds[0].values())}
         else:
             body.pop("lines", None)
             body["coverage"].pop("lines", None)
@@ -1913,12 +1926,73 @@ def line_figures(page, tab, role: str) -> None:
               ("1 h of 2 h" in cells) == setup, cells)
     check(f"lines: {role} reads that in minus out is not the number inside",
           "not the number inside" in page.inner_text("#linescard"))
+    for kinds[0], words, badges in (({"real": 0, "simulated": 2}, "Lines today", 1),
+                                    ({"real": 2, "simulated": 2}, "Lines today (real only)", 0),
+                                    ({"real": 2, "simulated": 0}, "Lines today", 0)):
+        tab("Radio")
+        with page.expect_response("**/api/summary?days=1&source=real" if all(kinds[0].values())
+                                  else "**/api/summary?days=1"):
+            tab("Overview")
+        heading = page.locator("#linestodaycard h2")
+        expect(heading).to_have_text(words + (" SIMULATED" if badges else ""), timeout=15000)
+        check(f"lines: {role} is told of which kind the passages of today are {kinds[0]}",
+              heading.locator(".simbadge").count() == badges, heading.inner_text())
+    kinds[0] = {"real": 2, "simulated": 2}
+    tab("Activity")
+    expect(page.locator("#sourcebar")).to_be_visible(timeout=15000)
+    check(f"lines: {role} can choose between real and simulated passages, also without a visit",
+          "2 real and 2 simulated passages" in page.inner_text("#sourcenote"), page.inner_text("#sourcenote"))
     shown_line[0] = False
     for view, table in (("Overview", "linestoday"), ("Activity", "lines")):
         tab("Radio")
         tab(view)
         expect(page.locator(f"#{table}card")).to_be_hidden(timeout=15000)
     page.unroute("**/api/summary?**")
+
+
+def today_in_the_zone_shown(page) -> None:
+    """"Lines today" begins at midnight of the zone that the page shows."""
+    def on_me(route) -> None:
+        answer = route.fetch()
+        route.fulfill(response=answer, json={**answer.json(), "timezone": "America/New_York"})
+
+    page.route("**/api/me", on_me)
+    page.goto(URL)
+    page.reload()
+    page.wait_for_selector(TABS["Overview"])
+    with page.expect_request(lambda r: "/api/summary?days=1" in r.url) as asked:
+        page.select_option("#tzpick", "UTC")
+    check("lines: with the dashboard in UTC, today is asked for in UTC", "tz=UTC" in asked.value.url, asked.value.url)
+    with page.expect_request(lambda r: "/api/summary?days=1" in r.url) as asked:
+        page.select_option("#tzpick", "")
+    check("lines: else in the time of the site", "tz=" not in asked.value.url, asked.value.url)
+    page.unroute("**/api/me")
+    page.reload()
+    page.wait_for_selector(TABS["Overview"])
+
+
+def stale_draft(page, tab) -> None:
+    """The server itself refuses a draft that was begun from other zones than the camera has. Nothing is written."""
+    def on_zones(route) -> None:  # as if somebody had added a zone since
+        answer = route.fetch()
+        route.fulfill(response=answer, json=answer.json()[:-1])
+
+    tab("Overview")
+    page.route("**/api/zones", on_zones)
+    before = len(page.request.get(URL + "/api/commands").json())
+    page.click("#zoneedit")
+    expect(page.locator("#zonedraft")).to_be_visible()
+    for x, y in ((80, 80), (240, 80), (160, 200)):
+        page.locator("#zones-map svg.editing").click(position={"x": x, "y": y})
+    page.fill("#zonename", "my new zone")
+    page.click("#zoneadd")
+    page.click("#zonesend")
+    expect(page.locator("#zonemsg")).to_contain_text("were changed after you opened them")
+    check("editor: a draft begun from older zones is refused, said in plain words, and stays on the page",
+          "nothing was sent" in page.inner_text("#zonemsg") and "my new zone" in page.inner_text("#zonelist")
+          and len(page.request.get(URL + "/api/commands").json()) == before, page.inner_text("#zonemsg"))
+    page.unroute("**/api/zones")
+    page.click("#zonecancel")
 
 
 def preview_editor(page, tab, signed_out: list[bool]) -> None:
@@ -3635,6 +3709,8 @@ def main() -> None:
         zone_presets_and_walk_test(page, tab, "admin")
         line_editor(page, tab)
         line_figures(page, tab, "admin")
+        today_in_the_zone_shown(page)
+        stale_draft(page, tab)
         count_check(page, tab, "admin")
 
         tab("Activity")

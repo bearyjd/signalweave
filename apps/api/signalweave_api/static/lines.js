@@ -81,6 +81,14 @@ function draftSettings(draft) {
     ...(differs[1] ? { lines: { [draft.sensor]: lines } } : {}) };
 }
 const draftWas = (draft) => { const all = draftSettings({ ...draft, was: [] }); return [JSON.stringify(all.zones[draft.sensor]), JSON.stringify(all.lines[draft.sensor])]; };
+// The same with what the draft was begun from: the server refuses it if somebody else changed that meanwhile.
+function draftToSend(draft) {
+  const settings = draftSettings(draft), from = {};
+  ["zones", "lines"].forEach((kind, i) => { if (settings[kind]) from[kind] = { [draft.sensor]: JSON.parse(draft.was[i]) }; });
+  return { ...settings, started_from: from };
+}
+// How many passages at lines are simulated and how many real; the server names them only if there are any.
+const passagesOf = (summary) => summary.provenance.passages ?? { real: 0, simulated: 0 };
 
 // "3 in, 2 out"; "–": not known, which is not 0
 const sayWays = (n, kind) => {
@@ -96,7 +104,9 @@ function sayLineChanges(c, line, at) {
 // The rows of the two tables of lines. `at`: null for that of today. Who is not told of the setup gets no such columns.
 function lineTable(summary, at) {
   const cover = summary.coverage?.lines, lines = summary.lines ?? {};
-  const names = [...new Set([...Object.keys(lines), ...(at ? Object.keys(cover ?? {}) : [])])].sort();
+  // a line that was taken away is still in the figures of the period, but not in those of today unless it counted then
+  const today = (name) => !lines[name].gone || Object.values(lines[name].today).some((n) => n > 0);
+  const names = [...new Set(at ? [...Object.keys(lines), ...Object.keys(cover ?? {})] : Object.keys(lines).filter(today))].sort();
   const nothing = Object.fromEntries(LINE_COLUMNS.flatMap(([, k]) => [[`${k}_in`, null], [`${k}_out`, null]]));
   return { head: ["Line", ...LINE_COLUMNS.map(([title]) => title), ...(cover ? ["Watched", ...(at ? ["Changes"] : [])] : [])],
     rows: names.map((name) => {

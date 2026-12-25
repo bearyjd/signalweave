@@ -388,6 +388,7 @@ class Coverage:
     pending: Spans = field(default_factory=Spans)  # of which a silent node may still hold something back
     notes: list[Note] = field(default_factory=list)  # newest first; they change no state and no time
     by_hour: bool = False  # `notes` are by whole hours
+    lines_now: frozenset[str] = frozenset()  # what the cameras last reported, a silent one too; none for a viewer
     no_vehicles: bool = False  # with `any_kind`: a camera of these can tell no vehicle, for some of the time
 
     def over(self, periods: Iterable[tuple[Hashable, datetime, datetime]]) -> dict[Hashable, Times]:
@@ -1051,6 +1052,9 @@ class _Reader:
             any(map(self._unsettled, there.values())),
             tuple(sorted({z for *_, z in shown - lines})) if names is None else names, tuple(sorted(lined)), names,
             cache(self._of_zone), cache(self._of_line), self._pending(there.values()), self._noted(parts),
+            lines_now=frozenset() if self.viewer else frozenset(
+                line for s in self.found.values() if s.history and s.history.present
+                for line in s.history.present.get(cameras.LINES, {})),
             no_vehicles=self.no_vehicles)
 
     def _unsettled(self, s: _Sensor) -> list[Span]:

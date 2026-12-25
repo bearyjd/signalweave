@@ -2,7 +2,8 @@
 import csv
 import io
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 from signalweave_core import cameras
@@ -11,16 +12,21 @@ from signalweave_core.service import CoreService
 from signalweave_events.commands import SAME_NAME
 
 pytest.importorskip("fastapi")
+from fastapi.testclient import TestClient  # noqa: E402
+from signalweave_api.auth import AuthStore  # noqa: E402
 from signalweave_api.exporting import LINE_COLUMNS, REPORT_COLUMNS  # noqa: E402
 from test_lines import GATE, POINTS, TURNED, YARD  # noqa: E402
-from test_viewer_zones import H, Site, stop_clock  # noqa: E402
+from test_viewer_zones import PW, H, Site, stop_clock  # noqa: E402
 
 PUSH = "/api/nodes/pi/settings"
 
 
 @pytest.fixture
-def site(tmp_path):
-    s = Site(tmp_path)
+def site(tmp_path, monkeypatch):
+    # noon, so that "20 minutes ago" is the same day, and no second passes between two answers that are compared
+    now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    stop_clock(monkeypatch, now)
+    s = Site(tmp_path, now)
     for minutes in (200, 140, 80, 20):
         report(s, minutes, "Drive", lines=("Gate",))
     for minutes in range(200, 0, -4):
@@ -105,13 +111,20 @@ def test_the_summary_has_the_passages_and_only_where_there_is_a_line(site):
     assert "lines" not in client.get("/api/summary?source=simulated").json()
 
 
-def test_real_and_simulated_visits_are_counted_without_passages(site):
+def test_passages_are_no_visits_but_say_of_which_kind_they_are(site):
     client = site.client("operator")
     paths = ("/api/summary", "/api/digest", "/api/progress")
     before = [client.get(path).json()["provenance"] for path in paths]
-    for minutes in (30, 20, 10):
+    assert not before[0]["mixed"]
+    for minutes in (30, 20):
         site.store("vision.person.crossed_in", minutes, zone="Gate")
-    assert [client.get(path).json()["provenance"] for path in paths] == before
+        site.store("vision.person.crossed_in", minutes, zone="Gate", simulated=True)
+    summary, *rest = [client.get(path).json()["provenance"] for path in paths]
+    assert summary == {**before[0], "passages": {"real": 2, "simulated": 2}, "mixed": True}  # nor is one taken for real
+    assert rest == before[1:]  # they show no passage
+    real, made_up = (client.get(f"/api/summary?source={s}").json()["lines"]["Gate"]["total"]["people_in"]
+                     for s in ("real", "simulated"))
+    assert (real, made_up) == (2, 2)
 
 
 def test_a_way_back_to_a_name_that_a_line_has_now_is_refused(site):
@@ -324,3 +337,83 @@ def test_the_row_of_a_line_has_the_changes_of_that_line_only(site):
     changes = {(r["area"], r["zone"]): r["setup_changes"] for r in rows if r["period"] == last and r["area"] != "site"}
     assert changes["line", "Side"] == "line_added" and changes["zone", "Side"] == "zone_added"
     assert changes["line", "Gate"] == ""
+
+
+def drawn_from(settings, **started):
+    return {**settings, "started_from": started}
+
+
+SIDE = {"name": "Side", "points": [[0.1, 0.2], [0.9, 0.2]]}
+
+
+def test_what_somebody_else_drew_meanwhile_is_not_taken_away(site):
+    """The editor was opened with the line Gate. Then the camera got Side as well, and Drive became Yard."""
+    admin = site.client("admin")
+    zones = [{"name": z["zone"], "polygon": z["polygon"]} for z in site.client("operator").get("/api/zones").json()]
+    line, zone = {"lines": {"a-cam": [TURNED]}}, {"zones": {"a-cam": [{**zones[0], "name": "Porch"}]}}
+    site.report(2, "Yard")
+    for name, points in ((None, None), ("Gate", POINTS), ("Side", [0.1, 0.2, 0.9, 0.2])):
+        site.store("sensor.lines", 2, zone=name, **({"points": points} if name else {"count": 2}))
+    for settings, started in ((line, {"lines": {"a-cam": [GATE]}}), (zone, {"zones": {"a-cam": zones}})):
+        answer = push(admin, drawn_from(settings, **started), 409)["detail"]
+        assert "were changed after you opened them, so nothing was sent" in answer
+    assert admin.get("/api/commands").json() == []
+    push(admin, drawn_from({"lines": {"a-cam": [TURNED, SIDE]}}, lines={"a-cam": [SIDE, GATE]}), 200)
+    push(admin, zone, 200)  # a client that does not say what it started from replaces what there is, as before
+
+
+def test_a_change_that_still_waits_is_not_undone_by_somebody_else(site):
+    admin = site.client("admin")
+    AuthStore(site.auth).set_user("second", PW, "admin")
+    other = TestClient(site.app, base_url="http://localhost")
+    assert other.post("/api/login", json={"username": "second", "password": PW}, headers=H).status_code == 200
+    both, begun = {"lines": {"a-cam": [GATE, SIDE]}}, {"a-cam": [GATE]}
+    push(admin, drawn_from(both, lines=begun), 200)
+    turned = {"lines": {"a-cam": [TURNED]}}
+    assert "still waits" in push(other, drawn_from(turned, lines=begun), 409)["detail"]
+    push(other, drawn_from({"zones": {"a-cam": [YARD]}}, zones={"a-cam": [
+        {"name": z["zone"], "polygon": z["polygon"]} for z in admin.get("/api/zones").json()]}), 200)  # not the lines
+    push(admin, drawn_from(turned, lines=both["lines"]), 200)  # goes on from what the same person sent
+    push(admin, drawn_from(both, lines=begun), 200)  # or begins anew: no answer has come yet
+
+
+@pytest.mark.parametrize("started", [[], {"adapters": {}}, {"lines": []}, {"lines": {"b-cam": []}},
+                                     {"zones": {"a-cam": []}}, {"lines": {"a-cam": {}}}, {"lines": {"a-cam": ["x"]}},
+                                     {"lines": {"a-cam": [{"name": ["x"]}]}}])
+def test_what_a_change_started_from_is_of_that_change(site, started):
+    push(site.client("admin"), {"lines": {"a-cam": [TURNED]}, "started_from": started}, 422)
+
+
+def test_a_line_that_was_renamed_is_marked_as_gone_and_that_of_a_silent_camera_is_not(site):
+    cameras.update(site.core, site.now)
+    client = site.client("operator")
+    assert "gone" not in client.get("/api/summary?days=1").json()["lines"]["Gate"]
+    report(site, 2, "Drive", lines=("Door",))
+    site.ok(1)
+    cameras.update(site.core, site.now)
+    lines = client.get("/api/summary?days=1").json()["lines"]
+    assert {name: line.get("gone") for name, line in lines.items()} == {"Gate": True, "Door": None}
+    assert "gone" not in json.dumps(site.client("viewer").get("/api/summary?days=1").json().get("lines", {}))
+
+
+def test_the_report_tells_a_viewer_of_the_view_of_a_line_by_the_hour(tmp_path, monkeypatch):
+    """It was too dark until 18:12. A day of Kathmandu begins at 18:15, so what it tells comes from the rounding."""
+    now = datetime.now(timezone.utc).replace(hour=20, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    stop_clock(monkeypatch, now)
+    s = Site(tmp_path, now)
+    try:
+        for minutes in range(600, 0, -60):
+            report(s, minutes, "Drive", lines=("Gate",))
+        for minutes in range(600, 0, -4):
+            s.ok(minutes)
+        for minutes in range(210, 108, -15):
+            s.store("sensor.view", minutes, view="dark", for_s=0)
+        s.store("sensor.view", 108, view="ok", for_s=0)
+        s.status(3)
+        cameras.update(s.core, s.now)
+        day = now.astimezone(ZoneInfo("Asia/Kathmandu")).date()
+        rows = rows_of(s.client("viewer"), f"since={day}&until={day + timedelta(days=1)}&tz=Asia/Kathmandu")
+        assert {(r["area"], r["zone"]): r["view_notes"] for r in rows} == {
+            ("site", ""): "dark", ("zone", "Drive"): "dark", ("line", "Gate"): "dark"}
+    finally:
+        s.core.close()

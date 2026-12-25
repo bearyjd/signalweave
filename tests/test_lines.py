@@ -1,7 +1,8 @@
 """Lines from end to end (ADR-0038): settings, node, camera, simulator, core and API. Made-up detections only."""
 import json
 import logging
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 from coverage_site import T0, H, Site, at, stamp, told
@@ -534,6 +535,7 @@ def test_the_summary_of_a_line_says_none_where_nobody_watched(site):
     assert {d: n["people_in"] for d, n in lines["Gate"]["by_day"].items()} == {"2026-12-01": 1, "2026-12-02": 0}
     assert lines["Back"]["by_day"] == {} and lines["Back"]["total"]["people_in"] == 0
     later = lines_json(arrivals(site.core, at(0), at(24 * 4), UTC, False), UTC)  # the camera has been silent for days
+    assert "gone" not in later["Gate"]
     assert set(later["Gate"]["today"].values()) == {None} and later["Gate"]["total"]["people_in"] == 1
 
 
@@ -942,3 +944,62 @@ def test_from_made_up_detections_to_the_summary():
         assert zone_counts(a.events) == {"Yard": 3}
     finally:
         core.close()
+
+
+@pytest.mark.parametrize("day,hours,offset", [("2026-11-01", 25, 4), ("2026-03-08", 23, 5), ("2026-11-02", 24, 5)])
+def test_today_at_a_line_is_the_whole_day_also_when_the_clocks_change(day, hours, offset):
+    """In New York, at 23:30, asked for the last 24 hours. The same numbers as in the report."""
+    new_york = ZoneInfo("America/New_York")
+    begin = datetime.fromisoformat(day).replace(hour=offset, tzinfo=UTC)
+    now = begin + timedelta(hours=hours) - timedelta(minutes=30)
+    site = Site()
+    try:
+        site.beats(begin - 30 * H, now)
+        t = begin - 30 * H
+        while t < now:
+            describe(site, t, "Porch", lines=["Gate"])
+            t += H
+        cross(site, begin - timedelta(minutes=10))  # the day before
+        cross(site, begin + timedelta(minutes=10))
+        cross(site, now - timedelta(minutes=10))
+        site.look(now)
+        zones = (("n1", "porch", "Porch"), ("n1", "porch", "Gate"))
+        for viewer in (None, zones):
+            seen = arrivals(site.core, now - 24 * H, now, new_york, False, viewer)
+            today = lines_json(seen, new_york, site.core)["Gate"]
+            date_ = begin.astimezone(new_york).date()
+            rows = totals(site.core, periods(date_, date_ + timedelta(days=1), "day", now, new_york), now, new_york,
+                          False, viewer)
+            row, = (r for r in rows if r["area"] == "line")
+            assert today["today"]["people_in"] == row["people_in"] == 2
+            if viewer is None:
+                assert today["watched_today"]["length_s"] == row["length_s"] == hours * 3600 - 1800
+                assert today["watched_today"]["watched_s"] == row["watched_s"]
+    finally:
+        site.core.close()
+
+
+def test_the_view_of_a_line_is_told_to_a_viewer_by_the_hour(site):
+    """Its end tells to the second when a light was switched on (ADR-0035)."""
+    site.beats(0, 24)
+    for hour in range(24):
+        describe(site, hour, "Porch", lines=["Gate"])
+    site.beats(0, 24, sensor="back")
+    for hour in range(24):
+        describe(site, hour, "Yard", sensor="back")
+    for when, view, for_s in ((10.4, "dark", 360), (11.2, "ok", 0)):
+        site.put("sensor.view", when, {"view": view, "for_s": for_s})
+    site.put("sensor.view", 15.2, {"view": "dark", "for_s": 0}, sensor="back")
+    site.put("sensor.view", 15.7, {"view": "ok", "for_s": 0}, sensor="back")
+    site.look(24)
+    shown = (("n1", "porch", "Porch"), ("n1", "porch", "Gate"), ("n1", "back", "Yard"))
+
+    def told_of(since, until, **asked):
+        return [(n.start, n.end, n.what, n.sensors) for n in site.ask(since, until, 24, **asked).about_line("Gate")[2]]
+    porch = (("n1", "porch"),)
+    assert told_of(0, 24) == [(at(10.3), at(11.2), "dark", porch)]
+    assert told_of(0, 24, viewer_zones=shown) == [(at(10), at(12), "dark", porch)]
+    # nor by asking for one minute after the other: also where the period does not touch the time itself
+    assert told_of(11.5, 11.9, viewer_zones=shown) == [(at(11.5), at(11.9), "dark", porch)]
+    assert told_of(10, 10.1, viewer_zones=shown) == [(at(10), at(10.1), "dark", porch)]
+    assert told_of(11.5, 11.9) == [] and told_of(12, 24, viewer_zones=shown) == []
