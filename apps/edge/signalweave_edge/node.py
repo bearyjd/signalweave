@@ -136,18 +136,24 @@ class EdgeNode:
 
     def stop(self, now: datetime) -> None:
         """What a sensor has still to tell goes into the spool, for the next run to send."""
-        for a in self.adapters:
-            last = self._stop(a)
-            if a.sensor_id not in self.disabled:
-                for e in self.privacy.apply(last, now):
-                    self.spool.enqueue(e)
-        if self._counted:
-            for sensor, choice in self.remote.state.options.items():  # type: ignore[union-attr]
-                if sensor in self._counted and choice["state"] == "trying":
-                    choice["runs"] -= 1  # this run has ended cleanly
-            self._save_state()
-        self._settle()  # keep what is already acknowledged; hand nothing more over on the way out
-        self.spool.finish()
+        try:
+            for a in self.adapters:
+                for last in self._stop(a):
+                    if a.sensor_id in self.disabled:
+                        break
+                    try:
+                        for e in self.privacy.apply([last], now):
+                            self.spool.enqueue(e)
+                    except Exception as exc:  # noqa: BLE001 - the other sensors have to be stopped as well
+                        log.warning("adapter %s: its last event is not kept: %s", a.sensor_id, type(exc).__name__)
+            if self._counted:
+                for sensor, choice in self.remote.state.options.items():  # type: ignore[union-attr]
+                    if sensor in self._counted and choice["state"] == "trying":
+                        choice["runs"] -= 1  # this run has ended cleanly
+                self._save_state()
+            self._settle()  # keep what is already acknowledged; hand nothing more over on the way out
+        finally:
+            self.spool.finish()
 
     def tick(self, now: datetime) -> None:
         collected: list[Event] = []

@@ -591,6 +591,38 @@ def test_a_sensor_command_repairs_a_file_that_does_not_load(installer):
     assert "nonsense" not in policy.read_text() and [c[0] for c in calls].count("restart") == 2  # install, this
 
 
+@pytest.mark.parametrize("stops", [1, 2, 3])
+def test_remove_lets_a_node_send_what_it_told_while_it_stopped(installer, stops):
+    pi, args, root, calls = installer
+    active(pi, args)
+    queue(root, 1)
+    args.action, real, told = "remove", pi.systemctl, []
+
+    def systemctl(*a):
+        real(*a)
+        if a[0] == "stop" and len(told) < stops:
+            told.append(1)
+            queue(root, 0)
+    waited = []
+
+    def sleep(seconds):  # the server is there: the node sends it after a while
+        waited.append(seconds)
+        if len(waited) % 8 == 0:
+            with sqlite3.connect(root / "spool.db") as db:
+                db.execute("UPDATE spool SET sent=1")
+            db.close()
+    pi.systemctl, pi.time.sleep = systemctl, sleep
+    calls.clear()
+    if stops == 3:  # always something: it is not deleted, and the node runs
+        with pytest.raises(pi.Undelivered, match="1 events .* in a minute"):
+            pi.install(args)
+        assert calls[-1][0] == "start" and root.is_dir()
+    else:
+        pi.install(args)
+        assert not root.exists() and [c[0] for c in calls if c[0] in ("stop", "start")] == ["stop", "start"] * stops + [
+            "stop"]
+
+
 def test_remove_does_not_start_a_node_in_vain(installer):
     pi, args, root, calls = installer
     active(pi, args)

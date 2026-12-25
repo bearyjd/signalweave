@@ -184,10 +184,11 @@ TARGETS: dict[str, Target] = {
     "software": Target("apps/edge/signalweave_edge/software.py", ("tests/test_node_switch.py",)),
     "software_switch": Target("scripts/pi_install.py", ("tests/test_node_switch.py",),
                               ("journal", "last_switch", "unfinished", "can_switch", "on_trial", "newest_event",
-                               "queue_file", "confirmed_after", "version_of", "look", "known", "settings_before",
-                               "undo_settings", "to_undo", "forget_crashes", "try_version", "end_trial", "why_ended",
-                               "arrived", "keep_version", "go_back", "unknown_files", "refuse_switch",
-                               "carry_out", "switch_version", "settle")),
+                               "queue_file", "confirmed_after", "version_of", "look", "known", "found_again",
+                               "settings_before", "undo_settings", "to_undo", "forget_crashes", "try_version",
+                               "end_trial", "why_ended", "arrived", "keep_version", "go_back", "unknown_files",
+                               "refuse_switch", "stop_now", "hand_over", "finished", "carry_out", "switch_version",
+                               "settle")),
     "software_core": Target("apps/core/signalweave_core/service.py", ("tests/test_node_switch.py",),
                             ("node_software", "_software_said")),
     "software_node": Target("apps/edge/signalweave_edge/node.py", ("tests/test_node_switch.py",), ("_versions",)),
@@ -244,6 +245,10 @@ EQUIVALENT: dict[str, str] = {
        for what in ("now >= due", "now >= due + 2 * STEADY_S", "now - since >= STEADY_S")},
     "software_switch:try_version:swap:forget_crashes(root)#1":
         "the order of two steps while the node is stopped; after a cut between them both are done again",
+    "software_switch:found_again:const:10#1": "how long to wait for a locked file, not a promise",
+    "software_switch:found_again:const:0#2": "a command's number is the second it was made in, far above 1",
+    "software_switch:hand_over:swap:with contextlib.suppress(OSError):     end_trial(root, why)#1":
+        "the order of two notes before the node is started; each of them ends the trial",
     "software_switch:go_back:swap:with contextlib.suppress(OSError):     end_trial(root, why)#1":
         "the order of two notes before the node is touched; each of them ends the trial",
     "software_core:CoreService._software_said:cmp:first.fetchone()[0] > then.fetchone()[0]#1":

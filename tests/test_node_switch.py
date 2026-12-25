@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -115,12 +116,13 @@ class Machine:
 
     def systemctl(self, *args, timeout=60):
         self.calls.append(args)
+        args = args[args[0] == "--no-block":]
         if args[0] in self.failing:
             raise subprocess.CalledProcessError(1, "systemctl")
-        if args[0] == "stop" and self.running:  # its last words
+        if args[0] in ("stop", "restart") and self.running:  # its last words
             self.spool("INSERT INTO spool(sent, published_at) VALUES (0, 1)")
             self.running = None
-        if args[0] == "start" and not self.running:  # one that runs goes on as it is
+        if args[0] in ("start", "restart") and not self.running:  # one that runs goes on as it is
             self.boot()
 
     def boot(self):
@@ -368,6 +370,26 @@ def test_what_was_open_when_the_old_version_stopped_is_sent_and_proves_nothing(t
     node.stop(T0)
 
 
+def test_a_sensor_that_spoils_the_end_does_not_keep_the_others_from_theirs(tmp_path, caplog):
+    first, last = Watcher("porch-first", "porch"), Watcher("porch-last", "porch")
+    bad = first.last_events()[0]
+    bad.zone = ["Drive"]  # as a plugin of somebody else might
+    first.last_events = lambda: [bad, *Watcher("porch-first", "porch").last_events()]
+    spool = Spool(str(tmp_path / "spool.db"))
+    node = EdgeNode("porch", [first, last], PrivacyFilter(PrivacyPolicy("production", frozenset({"Hidden"})), "porch"),
+                    spool, MemoryTransport())
+    ends = []
+    spool.finish = lambda: ends.append(1)
+    node.stop(T0)
+    kept = [e for (e,) in spool.db.execute("SELECT event_id FROM spool ORDER BY seq")]
+    assert kept == ["left-porch-first", "left-porch-last"] and ends == [1]
+    assert "porch-first: its last event is not kept: TypeError" in caplog.text
+    node._settle = lambda: 1 / 0
+    with pytest.raises(ZeroDivisionError):
+        node.stop(T0)
+    assert ends == [1, 1]
+
+
 # -- what is refused, before anything changes ----------------------------------------------------------
 @pytest.mark.parametrize("spoil", [
     lambda r: (r / "releases" / NEW / pi.SOFTWARE).write_text("damaged"),
@@ -416,6 +438,37 @@ def test_a_version_that_would_not_start_is_refused_without_repeating_a_password(
     assert m.ended() == ("went_back", "refused") and not m.starts
     said = capsys.readouterr().err
     assert "would not start" in said and "hunter2" not in said
+
+
+def test_settings_that_are_found_again_do_not_make_an_old_command_count_as_new(root):
+    before = json.dumps({"last_seq": 7, "adapters": {"porch-gps": False}, "done": [6, 7], "known_from": 6})
+    (root / "remote.json").unlink()
+    (root / "spool.db").unlink()
+
+    def result(kind, said):
+        return make_event(sensor_id="porch-supervisor", node_id="porch", event_type=kind, when=T0, adapter="a",
+                          synthetic=True, event_id=f"e-{len(said)}-{said.get('seq')}", metadata=said)
+
+    def again(*answers, text=before):
+        (root / "spool.db").unlink(missing_ok=True)
+        spool = Spool(str(root / "spool.db"))
+        for kind, said in answers:
+            spool.enqueue(result(kind, said))
+        spool.db.close()
+        (root / "remote.json").write_bytes(pi.settings_before(root, text))
+        state = RemoteState(str(root / "remote.json"))
+        (root / "remote.json").unlink()
+        assert state.adapters == {"porch-gps": False}
+        return state.last_seq, state.last_result, state.last_reason, state.done, state.known_from
+
+    def said(seq, result="applied", reason=None):
+        return "node.command", {"seq": seq, "result": result, "reason": reason}
+    old = (7, "applied", None, [6, 7], 6)
+    assert again() == again(said(5)) == again(said(7)) == again(("sensor.health", {"state": "ok"})) == old
+    assert again(said(8), said(9, "rejected", "expired")) == (9, "rejected", "expired", [], 10)
+    assert again(said(8), text=before.replace("7,", '"7",', 1))[0] == 8  # that is no number, so it counts as none
+    (root / "spool.db").write_bytes(b"damaged" * 99)
+    assert pi.settings_before(root, before) == before.encode()
 
 
 @pytest.mark.parametrize("text", [
@@ -517,6 +570,101 @@ def test_a_switch_that_is_cut_off_at_any_line_goes_on_and_ends_well(root, monkey
     # after a reboot, or a kill just before the trial or after it, nothing says how the try went: the safe way is back
     assert good in ends and ends <= {good, ("went_back", "interrupted")}
     assert line > 100  # it was cut off at that many places
+
+
+def told(name="SIGTERM"):
+    """The signal reaches the process at this line: it dies, or its handler runs, or it does not care."""
+    handler = signal.getsignal(getattr(signal, name))
+    if handler in (signal.SIG_DFL, signal.default_int_handler):
+        raise Killed
+    handler(getattr(signal, name), None)
+
+
+@pytest.fixture
+def signals():
+    before = {name: signal.getsignal(getattr(signal, name)) for name in pi.SIGNALS}
+    yield before
+    for name, handler in before.items():
+        signal.signal(getattr(signal, name), handler)
+
+
+@pytest.mark.parametrize("does", ["works", "crashes", "silent"])
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP"])
+def test_a_switch_that_is_told_to_stop_at_any_line_leaves_the_node_running(
+        root, monkeypatch, does, name, tmp_path, signals):
+    """systemd counts that as a clean end, so nothing but the node itself starts the second unit again."""
+    fresh, line, ends = tmp_path / "fresh", 0, set()
+    shutil.copytree(root, fresh, symlinks=True)
+    while True:
+        line += 1
+        shutil.rmtree(root)
+        shutil.copytree(fresh, root, symlinks=True)
+        m = Machine(root, monkeypatch, **{NEW: does})
+        m.ask()
+        try:
+            over = not run_until(m, line, then=lambda: told(name))
+        except pi.Stopped:
+            over = False
+        for one, handler in signals.items():
+            signal.signal(getattr(signal, one), handler)
+        state = pi.journal(root)["state"]
+        assert m.running == (NEW if state in ("delivered", "done") else OLD), line
+        assert pi.on_trial(root) in (None, m.running), line
+        if not over:
+            m.go()  # as the node asks for it
+        m.check()
+        ends.add(m.ended())
+        if over:
+            break
+    good = ("done", None) if does == "works" else ("went_back", "not_started" if does == "crashes" else "not_delivered")
+    assert m.ended() == good and ends <= {good, ("went_back", "interrupted")} and line > 100
+
+
+def test_what_is_done_when_the_switch_is_told_to_stop(root, monkeypatch, signals):
+    m = Machine(root, monkeypatch, **{NEW: "silent"})
+
+    def order(**journal):
+        m.ask(**journal)
+        m.calls.clear()
+        pi.hand_over(root, "x")
+        return [c for c in m.calls]
+    for state in ("asked", "done", "went_back"):  # there is nothing to do
+        assert order(state=state) == [] and pi.journal(root)["state"] == state
+    # systemd ends this unit first if it is the one that is stopped, so nobody waits for it here
+    assert order(state="delivered") == [("--no-block", "start", "x")] and pi.journal(root)["state"] == "delivered"
+    pi.trial_file(root).write_text(f"boot-1 {NEW}")
+    assert order(state="trying") == [("--no-block", "restart", "x")]
+    assert m.ended() == ("returning", "interrupted") and pi.on_trial(root) is None
+    assert order(state="returning", reason="not_delivered") and m.ended() == ("returning", "not_delivered")
+    # what was found out before stays the reason, also if the disk did not take it
+    pi.trial_file(root).write_text("boot-1 ended not_started")
+    assert order(state="trying") and m.ended() == ("returning", "not_started")
+    with monkeypatch.context() as broken:
+        m.ask(state="trying")
+        pi.trial_file(root).write_text(f"boot-1 {NEW}")
+        disk(broken, root, "read-only")
+        m.calls.clear()
+        pi.hand_over(root, "x")
+        assert m.calls == [("--no-block", "restart", "x")] and pi.on_trial(root) is None and m.running == OLD
+    m.failing = {"restart"}  # the machine shuts down
+    order(state="trying")
+    # the first signal ends it, and no other can cut off what is still done
+    signal.signal(signal.SIGHUP, pi.stop_now)
+    with pytest.raises(pi.Stopped):
+        pi.stop_now(15, None)
+    assert {signal.getsignal(getattr(signal, name)) for name in pi.SIGNALS} == {pi.told_already}
+
+
+def test_a_command_that_is_cut_off_while_it_ends_a_switch_leaves_the_node_running(root, monkeypatch, signals):
+    m = Machine(root, monkeypatch)
+    m.ask(state="trying", tries=1)
+    pi.trial_file(root).write_text(f"boot-1 {NEW}")
+    m.running = NEW
+    monkeypatch.setattr(pi, "forget_crashes", lambda root: told("SIGHUP"))  # the terminal is closed
+    with pytest.raises(pi.Stopped):
+        pi.settle(root, "x")
+    assert m.running == OLD and m.starts == [OLD]
+    assert {name: signal.getsignal(getattr(signal, name)) for name in pi.SIGNALS} == signals
 
 
 def test_after_the_second_interruption_the_old_version_comes_back(root, monkeypatch, tmp_path):
@@ -1315,10 +1463,13 @@ def test_a_unit_that_never_begins_has_five_minutes(root):
 def test_a_unit_that_does_not_start_ends_the_switch(root):
     n = Node(root, starts=False)
     assert n.ask() == ("applied", None)
+    for _ in range(5):  # systemd may only have been busy
+        assert n.software.report()["last_switch"] == "trying"
+        n.tick(AGAIN_S)
     got = n.software.report()
     assert (got["last_switch"], got["reason"], got["last_to"]) == ("went_back", "refused", NEW)
     n.tick(AGAIN_S)
-    assert len(n.started) == 1
+    assert len(n.started) == 6
     # but one that has begun is not called off from here
     (root / "switch.json").write_text(json.dumps({"from": OLD, "to": NEW, "seq": 1, "state": "trying"}))
     n.tick(AGAIN_S)

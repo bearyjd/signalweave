@@ -32,6 +32,7 @@ import json, os, signal, sqlite3, subprocess, sys
 from pathlib import Path
 root, here, args = Path({str(home)!r}), Path({str(tmp_path)!r}), sys.argv[2:]
 log = here / "log"
+args = args[args[0] == "--no-block":]
 log.write_text((log.read_text() if log.exists() else "") + " ".join(args) + "\\n")
 running, process, count = here / "running", here / "process", here / "count"
 if args[0] in ("stop", "restart") or args[:2] == ["disable", "--now"] and "edge" in args[2]:
@@ -65,10 +66,11 @@ if args[0] == "show":
     print("MainPID=" + (process.read_text() if on else "0"))
 kill = here / "kill"
 if kill.exists() and args[0] != "show":
-    left = int(kill.read_text()) - 1
-    kill.write_text(str(left))
-    if left == 0:
-        os.kill(os.getppid(), signal.SIGKILL)
+    left, *names = kill.read_text().split()
+    kill.write_text(" ".join([str(int(left) - 1), *names]))
+    if left == "1":
+        for name in names:
+            os.kill(os.getppid(), getattr(signal, name))
 sys.exit(0 if args[0] != "is-active" or running.exists() else 3)
 """)
     (tools / "systemctl").chmod(0o755)
@@ -162,13 +164,62 @@ def test_a_real_kill_during_a_real_switch(installed, at):
     install("--remote-updates")
     install("--stage-only", release=NEW)
     assert Software(home, "porch", active=OLD).ask({"from": OLD, "to": NEW}, 5) is None
-    (tmp / "kill").write_text(str(at))
+    (tmp / "kill").write_text(f"{at} SIGKILL")
     assert switcher(tmp, home, BAD=NEW if at == 3 else "none").returncode == -signal.SIGKILL
     assert pi.selected(home, "current") in (OLD, NEW)
     assert switcher(tmp, home, BAD=NEW if at == 3 else "none").returncode == 0
     # 1: before the new version was started, 2: just after it, 3: on the way back
     assert pi.journal(home)["state"] == ("done" if at == 2 else "went_back")
     assert (tmp / "running").read_text() == pi.selected(home, "current") == (NEW if at == 2 else OLD)
+
+
+@pytest.mark.parametrize("names", ["SIGTERM", "SIGTERM SIGHUP SIGTERM", "SIGINT"])
+@pytest.mark.parametrize("at", [1, 2, 3])
+def test_a_real_signal_during_a_real_switch(installed, at, names):
+    """1: the node has just been stopped, 2: the new version was just started, 3: on the way back, stopped again."""
+    tmp, home, install = installed
+    install("--remote-updates")
+    install("--stage-only", release=NEW)
+    assert Software(home, "porch", active=OLD).ask({"from": OLD, "to": NEW}, 5) is None
+    (tmp / "kill").write_text(f"{at} {names}")
+    bad = NEW if at == 3 else "none"
+    done = switcher(tmp, home, BAD=bad)
+    assert done.returncode == 1 and "Told to stop" in done.stderr and "Traceback" not in done.stderr
+    assert (tmp / "running").read_text() == OLD  # nobody has started the second unit again yet
+    assert switcher(tmp, home, BAD=bad).returncode == 0
+    assert pi.last_switch(home)["reason"] == ("not_started" if at == 3 else "interrupted")
+    assert (tmp / "running").read_text() == pi.selected(home, "current") == OLD
+
+
+def test_the_second_unit_starts_again_after_a_plain_signal():
+    text = pi.switch_unit("porch")
+    assert "\nRestart=on-failure\nRestartForceExitStatus=SIGTERM SIGINT SIGHUP\n" in text
+
+
+def test_status_and_logs_during_a_switch(installed, monkeypatch, capsys):
+    import fcntl
+    tmp, home, install = installed
+    install("--remote-updates")
+    asked = []
+    monkeypatch.setattr(pi.subprocess, "run", lambda words, **k: asked.append(words) or subprocess.CompletedProcess(
+        words, 0))
+    monkeypatch.setattr(sys, "argv", ["pi_install.py", "logs", "--node", "porch"])
+    assert pi.main() == 0
+    (tmp / UNIT).rename(tmp / "away")
+    assert pi.main() == 0
+    monkeypatch.undo()
+    monkeypatch.setenv("HOME", str(tmp))
+    monkeypatch.setattr(pi, "status", lambda *a: {"text": "it is read"})
+    units = [f"_SYSTEMD_USER_UNIT=signalweave-{kind}-porch.service" for kind in ("edge", "switch")]
+    assert [words[1:-3] for words in asked] == [units, units[:1]]
+    with (home / "install.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        monkeypatch.setattr(sys, "argv", ["pi_install.py", "status", "--node", "porch"])
+        assert pi.main() == 0 and "it is read" in capsys.readouterr().out
+        monkeypatch.setattr(sys, "argv", ["pi_install.py", "rollback", "--node", "porch"])
+        assert pi.main() == 1 and "Another command is working" in capsys.readouterr().err
+        (home / pi.SWITCH).write_text(f'{{"from": "{OLD}", "to": "{NEW}", "state": "trying"}}')
+        assert pi.main() == 1 and "is switching to another version" in capsys.readouterr().err
 
 
 def test_an_install_that_fails_takes_the_second_unit_back(installed, monkeypatch):

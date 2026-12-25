@@ -360,7 +360,8 @@ within half a minute after the first one, the node goes back to the version befo
 during that time, so update the server first and switch the nodes when it runs.
 
 A version that keeps its files in another way is not offered there: use the command above. So is every version from before this was
-built. `status` and `logs` on the Pi show how the last switch ended; `journalctl --user -u signalweave-switch-porch` has the details.
+built. `status` on the Pi shows how the last switch ended, and `logs` has the details. Both also work during a switch. Other commands have to wait until it is over, which
+takes up to about six minutes (more if a version hangs when it is stopped), and say so. If you stop the node's service during a switch, the version before is started; stop it again if it is to stay off.
 
 ### Back up
 
@@ -403,7 +404,7 @@ Start with `check` and `status`. They name most of these themselves.
 | `running  NO`, with a reason | Mostly a slip in `edge.toml`. Correct it, then on the Pi: `systemctl --user restart signalweave-edge-porch` |
 | `server_image` WARN, or `ATTENTION, the server may run other code` | The server image is from another version of this folder. First install: add `--rebuild`. Server in use: `python3 scripts/server_upkeep.py upgrade` |
 | a sensor is `degraded` or `failed` | `logs` names the reason, for example a missing driver, an unplugged device, or a setting in `edge.toml` that this sensor cannot use |
-| `Another command is working on this node` | Wait until the other one is done |
+| `Another command is working on this node`, `The node is switching to another version` | Wait until that is done |
 | Nothing helps | [When a node does not report](DEPLOYMENT.md#when-a-node-does-not-report) goes through every link of the chain |
 
 ### The server has a new address

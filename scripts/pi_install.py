@@ -21,6 +21,7 @@ import platform
 import pwd
 import re
 import shutil
+import signal
 import socket
 import sqlite3
 import ssl
@@ -65,6 +66,7 @@ SWITCH_S = 300  # how long a new version may take until the server confirms an e
 STEADY_S = 30  # how long the same process has to go on running after that
 KNOWN_S = 60  # how long it may take until it is clear which version a process is
 TRIES = 2  # so often a switch is begun: after the second interruption the old version comes back
+SIGNALS = ("SIGTERM", "SIGINT", "SIGHUP")  # systemd counts an end by one of these as clean, and starts nothing again
 STOP_S = 150  # systemd waits 90 seconds for a program to stop before it kills it
 UNFINISHED = ("asked", "trying", "delivered", "returning")
 MOVED = ("refusing to redirect an enrolled node: it was installed for another server address or port. If the same "
@@ -75,6 +77,10 @@ MIN_FREE_MIB = {False: 300, True: 1000}  # with the camera packages or without
 
 class Undelivered(ValueError):
     """The node holds events that the server has not confirmed."""
+
+
+class Stopped(BaseException):
+    """This process was told to end. No `except Exception` on the way may take it for a fault."""
 
 
 class BadConfig(ValueError):
@@ -166,6 +172,7 @@ Type=exec
 UMask=0077
 ExecStart=/usr/bin/python3 -I %h/.local/share/signalweave/{node}/{SWITCHER} switch --node {node}
 Restart=on-failure
+RestartForceExitStatus={" ".join(SIGNALS)}
 RestartSec=5
 NoNewPrivileges=yes
 
@@ -649,6 +656,23 @@ def remote_state(root):
     return None
 
 
+def found_again(root, before):
+    """The settings from before the trial, when the file is gone. What the new version answered since counts as
+    answered, or a command from then could be sent to the node once more."""
+    with contextlib.suppress(ValueError, TypeError, KeyError, AttributeError, sqlite3.Error):
+        with contextlib.closing(sqlite3.connect(f"{(root / 'spool.db').as_uri()}?mode=ro", uri=True, timeout=10)) as db:
+            row = db.execute("SELECT payload FROM spool WHERE payload LIKE '%\"node.command\"%' "
+                             "ORDER BY seq DESC LIMIT 1").fetchone()
+        state, told = json.loads(before), json.loads(row[0])["metadata"]
+        last = state.get("last_seq")
+        if told["seq"] > (last if isinstance(last, int) else 0):
+            # which others were carried out is not known: core may not send one of them again under a new number
+            state.update(last_seq=told["seq"], last_result=told["result"], last_reason=told["reason"], done=[],
+                         known_from=told["seq"] + 1)
+            return json.dumps(state, sort_keys=True).encode()
+    return before.encode()
+
+
 def settings_before(root, before):
     """The settings without what the version that did not work changed by itself: a choice that it gave up after a crash
     is on trial again, if it is still the same. Nothing else is touched, whoever changed it and however: a sensor that
@@ -657,7 +681,7 @@ def settings_before(root, before):
     if before is None:
         return None
     if not os.path.lexists(root / "remote.json"):  # with it every "off" would be lost
-        return None if os.path.lexists(root / "remote.json.unreadable") else before.encode()
+        return None if os.path.lexists(root / "remote.json.unreadable") else found_again(root, before)
     was, now, changed = json.loads(before), json.loads(remote_state(root) or "{}"), False
     kept = was.get("options")
     for sensor, choice in now["options"].items() if isinstance(now.get("options"), dict) else ():
@@ -812,6 +836,49 @@ def refuse_switch(root, s):
     return None
 
 
+def told_already(signum, frame):
+    """What is still done is short, and must not be cut off."""
+
+
+def stop_now(signum, frame):
+    for name in SIGNALS:
+        signal.signal(getattr(signal, name), told_already)
+    raise Stopped
+
+
+def hand_over(root, service):
+    """This process has to end at once, perhaps while the node is stopped: systemd starts the node again. It is not
+    waited for, because systemd first lets this unit end if it is the one that is being stopped. What is still to do is
+    done when this unit runs again: at the latest the node asks for that."""
+    s = unfinished(root)
+    if not s or s["state"] == "asked":  # nothing was touched yet, or all is done
+        return
+    if s["state"] != "delivered":  # else the new version runs and was confirmed
+        why = s["reason"] or why_ended(root)
+        with contextlib.suppress(OSError):
+            end_trial(root, why)
+        with contextlib.suppress(OSError):
+            note(root, s, state="returning", reason=why)
+    with contextlib.suppress(OSError, subprocess.SubprocessError):  # a machine that shuts down takes no order
+        systemctl("--no-block", "start" if s["state"] == "delivered" else "restart", service)
+
+
+@contextlib.contextmanager
+def finished(root, service):
+    """Whoever tells this process to end in here does not leave the node stopped."""
+    before = {}
+    try:
+        for name in SIGNALS:
+            before[name] = signal.signal(getattr(signal, name), stop_now)
+        yield
+    except Stopped:
+        hand_over(root, service)
+        raise
+    finally:
+        for name, handler in before.items():
+            signal.signal(getattr(signal, name), handler)
+
+
 def carry_out(root, service, s):
     if s["state"] == "returning":
         return go_back(root, service, s, s["reason"])
@@ -850,7 +917,8 @@ def switch_version(root, service):
         (root / SWITCH).unlink()
         s = None
     if s:
-        carry_out(root, service, s)
+        with finished(root, service):
+            carry_out(root, service, s)
     return s
 
 
@@ -864,7 +932,8 @@ def settle(root, service):
     elif s["state"] == "delivered" and arrived(root, service, s):
         keep_version(root, s)
     else:
-        with contextlib.suppress(subprocess.SubprocessError):  # perhaps this command brings one that starts
+        # perhaps this command brings one that starts
+        with finished(root, service), contextlib.suppress(subprocess.SubprocessError):
             go_back(root, service, s, s["reason"] or "interrupted")
 
 
@@ -1123,19 +1192,23 @@ def remove(root, service, path, discard):
                 systemctl("start", service)
     if not discard and not ran and not damaged() and left():
         start()
-    for _ in range(5):  # a running node often has an event or two on their way
-        if discard or not left():
-            break
-        time.sleep(2)
-    if not discard:
+    for patience in () if discard else (5, 15, 15):  # a sensor may have something to tell each time the node stops
+        for _ in range(patience):  # and a running node often has an event or two on their way
+            if not left():
+                break
+            time.sleep(2)
         why = left()
-        if not why and path.exists():
-            systemctl("stop", service)  # only now nothing can be added any more
-            why = left()
-            if why and (ran or not damaged()):
-                start()
-        if why:
-            raise Undelivered(f"{why}. Bring the server back and try again, or add --discard to delete them")
+        if why or not path.exists():
+            break
+        systemctl("stop", service)  # only now nothing can be added any more
+        why = left()
+        if why and (ran or not damaged()):
+            start()
+        if not why or damaged():
+            break
+    if not discard and why:
+        raise Undelivered(f"{why}. Bring the server back and try again (if it is there, in a minute), "
+                          "or add --discard to delete them")
     second = switch_unit_path(root.name)
     if second.exists():
         systemctl("disable", "--now", second.name)
@@ -1205,11 +1278,11 @@ def install(args):
         with (root / "install.lock").open("r" if (root / "install.lock").exists() else "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)  # waits for a person's command, which may end the switch
             return {"node": node, "switch": switch_version(root, service)}
+    if args.action == "status":  # only reads, so it does not wait for a switch, which takes minutes
+        return status(root, node, service)
     with (root / "install.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         old = selected(root, "current")
-        if args.action == "status":
-            return status(root, node, service)
         if path.is_symlink() or path.exists() and path.read_text() != unit(node):
             raise ValueError("existing unit is not managed by this installer")
         second = switch_unit_path(node)
@@ -1443,8 +1516,11 @@ def main():
         args.node = args.node or ("check" if args.action == "check" else only_node())
         if args.action == "logs":
             follow = ["-f"] if args.follow else []
-            return subprocess.run(["journalctl", f"_SYSTEMD_USER_UNIT=signalweave-edge-{check_node(args.node)}.service",
-                                   "--no-pager", "-n", str(args.lines), *follow]).returncode
+            units = [f"signalweave-edge-{check_node(args.node)}.service"]
+            if switch_unit_path(args.node).exists():
+                units.append(switch_unit_path(args.node).name)
+            return subprocess.run(["journalctl", *(f"_SYSTEMD_USER_UNIT={name}" for name in units), "--no-pager", "-n",
+                                   str(args.lines), *follow]).returncode
         got = install(args)
         print(json.dumps(got) if args.json else said(args.action, got))
         age = got.get("confirmed_s_ago")
@@ -1454,8 +1530,13 @@ def main():
         return 0 if got.get("ok", True) else 1
     except KeyboardInterrupt:
         return 130
+    except Stopped:
+        print("Told to stop. The node goes on with the version that worked.", file=sys.stderr)
     except BlockingIOError:
-        print("Another command is working on this node. Try again when it is done.", file=sys.stderr)
+        switching = unfinished(Path.home() / ".local/share/signalweave" / args.node)
+        print("The node is switching to another version, as asked in the dashboard. Try again in about six minutes; "
+              "status shows how far it is." if switching else
+              "Another command is working on this node. Try again when it is done.", file=sys.stderr)
     except (KeyError, TypeError, OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as exc:
         why = reason(exc)
         if args.action == "run" and isinstance(exc, BadConfig):

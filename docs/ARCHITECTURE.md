@@ -1962,6 +1962,11 @@ is out of reach for the dashboard, so the change has to undo itself.
    is deleted and the unit started again. After a reboot in the middle of it the old version starts by itself. `current` moves only when the new one has proved itself. How far it is, is in
    `switch.json`: `asked`, `trying`, `delivered`, `done`, or `returning`, `went_back`. After a kill it goes on from there. A version that is
    interrupted twice is given up, and one that a reboot interrupted at once. An account without such a directory is refused.
+   *If the second unit is told to stop* (SIGTERM, SIGINT or SIGHUP), systemd takes that for a clean end and would start nothing again. So it ends the trial, orders
+   systemd to start the node, and ends; it does not wait, because systemd first lets a unit end that is being stopped. The node then starts that unit again, which finishes the way back.
+   A new version that was confirmed already stays. The same holds for a person's command that ends a switch and is cut off.
+   *A person who stops the node itself during a trial* ends the trial, and the old version is started: from here that looks the same as a version that ended by itself. To keep it
+   stopped, stop it again afterwards.
 5. *A version is good once the server has confirmed an event that this version made*, within five minutes by the monotonic clock, *and the same process has gone on
    running for 30 seconds*. That it is the same process, and which version it is, is asked before and after the queue is read. The queue numbers its events, so
    "made since the switch" is a higher number. The plan had the time of the confirmation: a Pi without a clock battery can start with a wrong time,
@@ -1973,9 +1978,10 @@ is out of reach for the dashboard, so the change has to undo itself.
 7. *Before each start of the new version* its `STATE_FORMAT`, the checksum of the Python and JSON source files of both versions and the `edge.toml` are checked, also when the switch goes on after an
    interruption. The installed packages are not covered. A new version with other files among its sources, such as a compiled module, is refused.
    If a check fails, the old one stays or comes back. The installer that carries it out is checked before the node says "applied", and a switch that has not begun after five
-   minutes is given up.
+   minutes is given up. Until then the node asks systemd for the second unit once a minute: one refusal can be a busy moment.
 8. *Settings.* `edge.toml` is not touched. If the new version did not work, a prepared choice that fell back in the crash is on trial again. Nothing else in `remote.json` is put
-   back, so a sensor that was switched off meanwhile stays off. The record of crashes is cleared at each change, or the node would wait up to
+   back, so a sensor that was switched off meanwhile stays off. If that file is gone, the one from before the trial comes back, with the number of the last command that the node has answered
+   since: what was sent before it is not accepted again. The record of crashes is cleared at each change, or the node would wait up to
    five minutes before it starts the other version.
 9. *In the API*: admins only, the password again (and a code, with a second step: ADR-0034), audited, and only what the node has reported. Shut to API tokens (ADR-0033). A switch that waits is dropped when an "off" goes ahead of
    it, and is not sent again by itself. "Applied" means that it has begun; how it ended is in the node's next report.

@@ -156,8 +156,8 @@ class Software:
         if self._nudged is not None and self.monotonic() - self._nudged < AGAIN_S:
             return
         self._nudged = self.monotonic()
-        started = self._start(self.node_id)
-        if self._asked is not None and (not started or self.monotonic() - self._asked >= GIVE_UP_S):
+        self._start(self.node_id)  # systemd may be busy: one refusal says nothing yet
+        if self._asked is not None and self.monotonic() - self._asked >= GIVE_UP_S:
             self._give_up()
 
     def _give_up(self) -> None:
