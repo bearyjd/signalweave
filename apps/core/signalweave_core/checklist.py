@@ -222,11 +222,11 @@ def checklist(c, now: datetime, tz: tzinfo) -> dict[str, Any]:
             step = {"text": f"{node} does not take settings from the dashboard. Add the zones of {sensor} to its block "
                             "in the node's edge.toml, then restart the node."}
         else:
-            step = {"text": f"Under Property zones below, choose {node}/{sensor}, press Edit zones, draw at least one "
-                            "zone and send it to the node.", "view": "Overview"}
+            step = {"text": f"Under Zones and lines below, choose {node}/{sensor}, press Edit zones and lines, "
+                            "draw at least one zone and send it to the node.", "view": "Overview"}
     elif todo == "walk_test":
         node, sensor = unwalked[0]
-        step = {"text": f"Under Property zones below, choose {node}/{sensor}, press Start walk test and walk through "
+        step = {"text": f"Under Zones and lines below, choose {node}/{sensor}, press Start walk test and walk through "
                         "every zone within five minutes.", "view": "Overview"}
     elif todo == "retention":
         step = {"text": "In Admin, Privacy controls, choose a retention level and press Apply. Applying the level you "

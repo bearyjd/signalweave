@@ -272,10 +272,11 @@ async function editRule(rule) {
     $(id).value = value;
   };
   const zones = choices.zones.map((z) => [`=${z}`, z]);  // "=": a zone's name cannot be taken for "any"
-  if (rule?.zone && !choices.zones.includes(rule.zone)) zones.push([`=${rule.zone}`, `${rule.zone} (not reported now)`]);
+  zones.push(...choices.lines.filter((l) => !choices.zones.includes(l)).map((l) => [`=${l}`, `${l} (line)`]));
+  if (rule?.zone && !zones.some(([v]) => v === `=${rule.zone}`)) zones.push([`=${rule.zone}`, `${rule.zone} (not reported now)`]);
   $("#alertform").reset();
   fill("#alerttype", choices.types.map((t) => [t, eventName(t)]), rule?.type || "vision.vehicle.entered");
-  fill("#alertzone", [["", "Any zone"], ...zones], rule?.zone ? `=${rule.zone}` : "");
+  fill("#alertzone", [["", "Any"], ...zones], rule?.zone ? `=${rule.zone}` : "");
   fill("#alertcooldown", choices.cooldowns.map((m) => [String(m), alertSpan(m)]), String(rule?.cooldown ?? 30));
   if (rule) {
     $("#alertkind").value = rule.kind;

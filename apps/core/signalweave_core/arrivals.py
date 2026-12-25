@@ -52,26 +52,43 @@ def arrivals(core: CoreService, since: datetime, now: datetime, tz: tzinfo, synt
 WAYS = {f"{column}_{way}": (kind, way) for column, kind in (("people", "person"), ("vehicles", "vehicle"),
                                                             ("animals", "animal")) for way in ("in", "out")}
 assert {kind for kind, _ in WAYS.values()} == set(CROSSERS)
+PASSAGES = tuple(f"vision.{kind}.crossed_{way}" for kind, way in WAYS.values())
 
 
-def lines_json(a: Arrivals, tz: tzinfo) -> dict[str, dict[str, Any]]:
+def lines_json(a: Arrivals, tz: tzinfo, core: CoreService | None = None) -> dict[str, dict[str, Any]]:
     """The passages at each line: of the whole period, of today, and of each day that had one. As in `totals`, a count
-    is None if nothing was counted and nobody is known to have been watching."""
+    is None if nothing was counted and nobody is known to have been watching. `watched_today`: the coverage of today;
+    that of the period is with the coverage. Like that one it is only there for who is told of the lines. `core`: a day
+    of 25 hours can begin before a period of 24 does, and what is missing of it is read there (in its snapshot).
+    `gone`: no camera has a line of this name any more. A viewer is never told of such a line."""
     counts, cov = crossings_by_day(a.crossings, tz), a.coverage
     days = sorted({day for day, *_ in counts})
     start = local_midnight(date.fromisoformat(a.today), tz)
+    of_today, whole = counts, cov
+    if core is not None and start < cov.since:
+        scope = a.scope
+        whole = coverage(core, start, cov.now, cov.now, scope)
+        found = core.events(prefix="vision.", since=format_ts(whole.counted_from), synthetic=scope.synthetic,
+                            zones=scope.viewer_zones)
+        of_today = crossings_by_day((e for e in found if crossing_of(e["event_type"])), tz)
 
-    def of(line: str, which: Iterable[str]) -> dict[str, int]:
+    def of(line: str, which: Iterable[str], counts: Counter = counts) -> dict[str, int]:
         which = list(which)
         return {column: sum(counts[day, line, *what] for day in which) for column, what in WAYS.items()}
     out = {}
-    for line in sorted({*cov.lines_to_list, *(line for _, line, *_ in counts)}):
-        seen = over(cov.of_line(line), [("all", cov.since, cov.until), ("today", start, cov.until)])
+    named = {line for c in (counts, of_today) for _, line, *_ in c}
+    for line in sorted({*cov.lines_to_list, *whole.lines_to_list, *named}):
+        seen = {**over(cov.of_line(line), [("all", cov.since, cov.until)]),
+                **over(whole.of_line(line), [("today", start, cov.until)])}
 
         def known(n: dict[str, int], times: Times) -> dict[str, int | None]:
             return {column: v if v or times.seconds()["some_s"] else None for column, v in n.items()}
-        out[line] = {"total": known(of(line, days), seen["all"]), "today": known(of(line, [a.today]), seen["today"]),
-                     "by_day": {day: n for day in days if any((n := of(line, [day])).values())}}
+        out[line] = {"total": known(of(line, days), seen["all"]),
+                     "today": known(of(line, [a.today], of_today), seen["today"]),
+                     "by_day": {day: n for day in days if any((n := of(line, [day])).values())},
+                     **({"gone": True} if cov.lines is not None and line not in cov.lines_now else {}),
+                     **({} if cov.lines is None else {
+                         "watched_today": {"state": seen["today"].state, **seen["today"].seconds()}})}
     return out
 
 
@@ -134,11 +151,15 @@ def periods(since: date, until: date, by: str, now: datetime, tz: tzinfo) -> lis
     return out
 
 
-def _in_parts(core: CoreService, since: datetime, until: datetime, synthetic: bool, viewer_zones) -> Iterator[dict]:
+VISITS = (*(f"vision.{kind}.entered" for kind in KINDS), "vision.person.detected")
+
+
+def _in_parts(core: CoreService, since: datetime, until: datetime, synthetic: bool, viewer_zones,
+              kinds: tuple[str, ...] = VISITS) -> Iterator[dict]:
     """What the cameras saw, a day at a time: a year of it need not fit into memory."""
     while since < until:
         end = min(since + DAY, until)
-        for kind in (*(f"vision.{kind}.entered" for kind in KINDS), "vision.person.detected"):
+        for kind in kinds:
             yield from core.events(kind, since=format_ts(since), until=format_ts(end), synthetic=synthetic,
                                    zones=viewer_zones)
         since = end
@@ -149,7 +170,8 @@ def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, sy
            hours: tzinfo | None = None) -> list[dict[str, Any]]:
     """The visits in each period, one row for the site and one for each zone, with what was watched of it. A count that
     is not known is None: nothing was counted, and nobody is known to have been watching. Any other is what was counted,
-    so in a period that was only partly watched the real number may be higher."""
+    so in a period that was only partly watched the real number may be higher. After them a row for each line (`area`
+    "line", ADR-0038), with the passages under `WAYS` and no visits: only these rows have those keys."""
     if not asked:
         return []
     with core.snapshot():
@@ -163,33 +185,55 @@ def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, sy
         cars = coverage(core, since, until, now, replace(scope, any_kind=False)) if cov.no_vehicles else cov
         again: Counter[tuple[str, str | None, str]] = Counter()
         visits = visits_by_day(_in_parts(core, cov.counted_from, until, synthetic, viewer_zones), tz, again)
+        crossed = tuple(kind for kind in PASSAGES if core.events(
+            kind, since=format_ts(cov.counted_from), until=format_ts(until), limit=1, synthetic=synthetic,
+            zones=viewer_zones))
+        passages = crossings_by_day(_in_parts(core, cov.counted_from, until, synthetic, viewer_zones, crossed), tz)
     spans = [(p.name, p.start, p.end) for p in asked]
     areas = []
     for zone in (None, *sorted({*cov.to_list, *(zone for _, zone, _ in visits if zone)})):
         site = cov.site if zone is None else cov.of_zone(zone)
         areas.append((zone, over(site, spans), reasons_in(site, spans), cov.pending_in(zone),
                       over(cars.site if zone is None else cars.of_zone(zone), spans), cov.notes_in(zone)))
+    lines = []
+    for line in sorted({*cov.lines_to_list, *(line for _, line, *_ in passages)}):
+        site, pending, notes = cov.about_line(line)
+        lines.append((line, over(site, spans), reasons_in(site, spans), pending, notes))
     out = []
+
+    def row(p: Period, area: str, name: str | None, counts: dict[str, int | None], times: Times, why: Iterable[str],
+            changed: set[str], pending: Spans, notes: list) -> dict[str, Any]:
+        return {
+            "period": p.name, "starts": p.start.astimezone(tz).isoformat(" ", "seconds"),
+            "ends": p.end.astimezone(tz).isoformat(" ", "seconds"), "timezone": str(tz), "ended": p.end <= now,
+            "area": area, "zone": name, "data": "simulated" if synthetic else "real", **counts,
+            "state": times.state, **times.seconds(), "reasons": sorted(why), "setup_changes": sorted(changed),
+            # what a node saw in the last minutes, or while it was not heard, may still come
+            # (`pending`: also where another reason stands before "not_heard", such as a fault or a deletion)
+            "may_change": now - p.end < GAP or "not_heard" in why or pending.hits(p.start, p.end),
+            "figures": "all" if viewer_zones is None else "limited",
+            "view_notes": sorted({n.what for n in notes if n.start < p.end and n.end > p.start})}
+
     for p in asked:
         changes = [c for c in cov.changes if p.start <= parse_ts(c["at"]) < p.end]
         for zone, times, reasons, pending, of_cars, notes in areas:
-            lasted, why = times[p.name].seconds(), reasons[p.name]
             # a visit is one of each day on which it was seen, but one of the week
             counts = {column: sum(visits[day.isoformat(), zone, kind] for day in p.days)
                       - (again[p.name, zone, kind] if len(p.days) > 1 else 0)
                       for column, kind in COUNTS.items()}
+            out.append(row(
+                p, "site" if zone is None else "zone", zone,
+                {column: n if n or (of_cars if column == "vehicles" else times)[p.name].seconds()["some_s"] else None
+                 for column, n in counts.items()}, times[p.name], reasons[p.name],
+                {c["what"] for c in changes if zone is None or (
+                    c["zone"] == zone and not c["what"].startswith("line_"))}, pending, notes))
+        for line, times, reasons, pending, notes in lines:
+            some = times[p.name].seconds()["some_s"]
+            ways = {column: sum(passages[day.isoformat(), line, *what] for day in p.days)
+                    for column, what in WAYS.items()}
             out.append({
-                "period": p.name, "starts": p.start.astimezone(tz).isoformat(" ", "seconds"),
-                "ends": p.end.astimezone(tz).isoformat(" ", "seconds"), "timezone": str(tz), "ended": p.end <= now,
-                "area": "site" if zone is None else "zone", "zone": zone, "data": "simulated" if synthetic else "real",
-                **{column: n if n or (of_cars if column == "vehicles" else times)[p.name].seconds()["some_s"] else None
-                   for column, n in counts.items()},
-                "state": times[p.name].state, **lasted, "reasons": sorted(why),
-                "setup_changes": sorted({c["what"] for c in changes if zone is None or (
-                    c["zone"] == zone and not c["what"].startswith("line_"))}),
-                # what a node saw in the last minutes, or while it was not heard, may still come
-                # (`pending`: also where another reason stands before "not_heard", such as a fault or a deletion)
-                "may_change": now - p.end < GAP or "not_heard" in why or pending.hits(p.start, p.end),
-                "figures": "all" if viewer_zones is None else "limited",
-                "view_notes": sorted({n.what for n in notes if n.start < p.end and n.end > p.start})})
+                **row(p, "line", line, dict.fromkeys(COUNTS), times[p.name], reasons[p.name],
+                      {c["what"] for c in changes if c["zone"] == line and c["what"].startswith("line_")},
+                      pending, notes),
+                **{column: n if n or some else None for column, n in ways.items()}})
     return out

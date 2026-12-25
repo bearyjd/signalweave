@@ -379,7 +379,10 @@ in `~/signalweave.before-<stamp>`.
 An admin can switch adapters on and off and redraw camera zones from the dashboard (ADR-0010). Each change is
 a command signed with a per-node key (`secrets/commands/<node>.key`, made by `scripts/init_secrets.py`),
 sent through the broker, applied by the node and confirmed back; it shows under Admin, "Settings sent to
-nodes". A command that is not answered within an hour of being sent expires.
+nodes". A command that is not answered expires: after an hour, or, if others for the same node were waiting when it was sent, an hour after the last of those.
+So with several waiting it can take some hours.
+- **The editor needs to know what the camera has**, because what it sends replaces all of it. It does not open while the camera has been silent for over two hours, while its last
+  report is not certain, or while another admin's change of the same camera has no answer. An empty map of a silent camera does not mean that it has no zones.
 - **Switching a sensor off does not wait** for earlier changes. An earlier change of the same sensor that has no answer yet is marked
   "Replaced" and not carried out any more; what it said about other sensors follows as a new row with the time of the old one, and is good for no longer. Send it again if you still want it.
 - **"Refused by the node" (failed) for a sensor that you switched off:** it is off, but the node could not save that (its disk is probably full)
@@ -419,7 +422,7 @@ nodes". A command that is not answered within an hour of being sent expires.
 ## Detection overlay and suggested zones (experimental)
 
 Both need the camera preview (`preview_path` on the camera and the same path as `SW_PREVIEW_PATH` for the API, one
-camera) and are in "Edit zones" of the "Property zones" card, admins only. Nothing here says how well the camera
+camera) and are in "Edit zones and lines" of the "Zones and lines" card, admins only. Nothing here says how well the camera
 detects; every part is labelled "experimental, a suggestion, check it", and the limits below are not measured.
 
 - **Detections on the frame.** After ticking "Draw over the camera preview", a second option (off by default) draws the
@@ -437,11 +440,11 @@ detects; every part is labelled "experimental, a suggestion, check it", and the 
 
 ## Zone presets and the walk test (experimental)
 
-Both are in the dashboard's "Property zones" card (operators see them, admins change things). They are setup aids,
+Both are in the dashboard's "Zones and lines" card (operators see them, admins change things). They are setup aids,
 not a measurement of the camera: nothing here says how well it detects, only whether it produced events in each zone
 during one walk.
 
-- **Presets.** In "Edit zones", the preset list (Driveway, Porch, Yard, Street edge, Gate; a closed list in
+- **Presets.** In "Edit zones and lines", the preset list (Driveway, Porch, Yard, Street edge, Gate; a closed list in
   `signalweave_events/zone_presets.py`, served by `GET /api/zones/presets`) places a ready shape as the corners being
   drawn and fills the name. The shapes are design judgement for a typical front view: undo or clear corners and click
   the real ones before adding the zone. A preset is sent like any zone (ADR-0010) and the node checks it again. Names
@@ -901,10 +904,20 @@ to end. Experimental.
 
 ### Counting at a line (experimental)
 
-A camera with `detector = "yolox"` can count who crosses a line, and which way (ADR-0038). Nothing is counted until somebody defines a line. The editor cannot draw
-one yet: write `lines` in `edge.toml`, or let an admin send them, `POST /api/nodes/<node>/settings` with
+A camera with `detector = "yolox"` can count who crosses a line, and which way (ADR-0038). Nothing is counted until somebody defines a line.
+An admin draws one on the Overview: **Zones and lines**, **Edit zones and lines**, a name, **Add a line** (see the
+[handbook](OPERATOR-HANDBOOK.md)). A camera that only sees motion, or a node that is too old for lines, says so there and is offered none.
+`lines` in `edge.toml` does the same, and so does `POST /api/nodes/<node>/settings` with
 `{"lines": {"porch": [{"name": "gate", "points": [[0.3, 0.6], [0.8, 0.6]]}]}}`. That replaces all lines of the camera; `[]` takes them away.
-`GET /api/lines` (operators) shows what each camera reports. Upgrade the server before the nodes.
+Without more, it replaces whatever is there, also what somebody drew a minute ago, or what a silent camera has that the server does not show. To be safe do as the editor does.
+Read `GET /api/zones/drawn?node=<node>&sensor=porch` (operators): the camera's zones and lines, and in `stamps` a short stamp of each. Send the stamps along, one for each camera and
+kind that you change: `"started_from": {"lines": {"porch": "<stamp>"}}`; if one is missing the answer is 422. The server answers 409 and sends nothing if the camera has something
+else now, if it is not known what it has, or if somebody else's change of it has no answer yet. A kind without a stamp is in `unknown`, with the reason: `silent`, `uncertain`,
+`waiting`, or `unsaid` (a node that says nothing of lines). The answer to your change has the stamps to go on with.
+`GET /api/lines` (operators) shows what each camera reports, and `GET /api/lines/cameras` which cameras can have a line. Upgrade the server before
+the nodes. A camera that can count at lines says so every hour, also with none (`sensor.lines` with the count 0). A server from before lines refuses that one event an hour for
+each camera and writes it to its audit log; its counts and the watched time stay the same. That is why the server goes first: with 8 cameras these are 192 records a day, and the list
+of the audit log shows the newest 200, so other records are soon out of sight there.
 - **In** is towards your right hand if you go from the first point to the second in the picture. The line above, from left to right, counts "in" for
   who comes down the picture. Swap the points to swap in and out.
 - 0 to 4 lines a camera, each at least 0.05 long, named like a zone and not like a zone of that camera. The feet have to go over the line itself, not past its ends.
@@ -920,7 +933,7 @@ one yet: write `lines` in `edge.toml`, or let an admin send them, `POST /api/nod
 - A line that goes up and down in the picture does better than a level one where people walk to and fro along it.
 - Who turns, sits down or gets up just at the line may be missed. Who goes away and turns there may be told only when they leave the picture, with the right time. A stop, a fault or new lines before that lose it.
 - A shadow is allowed for beside a hidden place. A strong reflection, or a box that shows one side of somebody at the edge, is not: it can still make a crossing of somebody who stayed in the hidden place.
-- The summary (`GET /api/summary`, `lines`) has for each line the total, today and each day. The events are in History, and an alert rule can name a line.
+- The Overview shows each line's passages of today, Activity those of 90 days, and the CSV report those of each day or week. `GET /api/summary` has them under `lines`. The events are in History, and an alert rule can name a line.
   Viewers read 0, and not "not known", for the time before the line was drawn.
 - **In minus out is not the number inside.** Every passage that was missed stays in that sum. SignalWeave does not show it.
 - An older server refuses these events, and what it refused is lost. If you go back to one: delete rules for a line first, and `sensor.lines` events too, because the old server shows

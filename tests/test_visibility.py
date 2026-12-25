@@ -220,7 +220,8 @@ def test_the_status_passes_the_policy_and_nothing_else_does():
 # counted by running the same scenario on main before node.status existed
 EVENTS_WITHOUT_STATUS = {
     "gps.fix": 288, "rf.band_power": 576, "rf.spectrum": 384, "sensor.adapter": 192, "sensor.health": 1152,
-    "sensor.zones": 96, "vision.person.detected": 7, "vision.vehicle.entered": 16, "vision.vehicle.exited": 15,
+    "sensor.lines": 48, "sensor.zones": 96, "vision.person.detected": 7, "vision.vehicle.entered": 16,
+    "vision.vehicle.exited": 15,
     "weather.observation": 288}
 
 
