@@ -834,6 +834,34 @@ class CoreService:
             "SELECT settings FROM node_commands WHERE node_id=? AND state='pending' AND expires>?",
             (node, sort_key(format_ts(now)))).fetchall()]
 
+    def unanswered_changes(self, node: str, now: datetime, since: datetime) -> list[tuple[str, dict]]:
+        """(who sent it, what it says), oldest first, of each command of this node of which it is not known what became.
+        `since`: when the node made its last report that is here. A command that was sent is settled by the node's
+        answer, or by a report made after it ran out: until then the node may have carried it out after the report.
+        One that ran out and was never sent was not carried out. One that a switch-off took the place of may have been,
+        before that: it is settled like any other, or by the answer to what was left of it. What it says of a sensor
+        that a later command changed is settled too: the node does nothing older after that."""
+        rows = [(seq, actor, json.loads(raw), state, expires, sent is not None)
+                for seq, actor, raw, state, expires, sent in self.db.execute(
+                    "SELECT seq, actor, settings, state, expires, published_at FROM node_commands WHERE node_id=? "
+                    "AND seq>=(SELECT MIN(seq) FROM node_commands WHERE node_id=? AND state IN ('pending', 'expired') "
+                    "AND expires>=?) ORDER BY seq",
+                    (node, node, min(sort_key(format_ts(t)) for t in (now, since)))).fetchall()]
+        answered = {n for _, _, said, state, _, sent in rows if state == "applied" or state == "rejected" and sent
+                    for n in said.get("was", [])}
+        out: list[tuple[str, dict]] = []
+        done: set[tuple[str, str]] = set()  # what a later command changed
+        for seq, actor, said, state, expires, sent in reversed(rows):
+            if state == "applied":
+                done |= _touched(said)
+            waits = state == "pending" and expires > sort_key(format_ts(now))
+            maybe = state in ("pending", "expired") and sent and expires >= sort_key(format_ts(since))
+            if waits or maybe and seq not in answered:
+                left = {kind: {s: v for s, v in said.get(kind, {}).items() if (kind, s) not in done}
+                        for kind in ("zones", "lines")}
+                out.append((actor, {kind: of for kind, of in left.items() if of}))
+        return out[::-1]
+
     def real_choices(self, node: str, settings: dict) -> list[str]:
         """The sensors for which a choice in here starts a real one. What the node has not called simulated counts as
         real."""
@@ -855,7 +883,8 @@ class CoreService:
 
     def commands(self, limit: int = 50) -> list[dict[str, Any]]:
         """Recent commands, newest first, each with its per-node result (`PUSH_RESULTS`), the sequence number it
-        reverts (if it is a revert) and whether an admin could revert it now."""
+        reverts (if it is a revert) and whether an admin could revert it now. `no_previous`: it never can be, because
+        it was not known what the command replaced."""
         rows = self.db.execute(
             "SELECT c.seq, c.node_id, c.settings, c.issued, c.expires, c.actor, c.state, c.reason, m.reverts, "
             "m.previous IS NOT NULL FROM node_commands c LEFT JOIN node_command_meta m "
@@ -867,7 +896,8 @@ class CoreService:
                         "settings": {k: v for k, v in json.loads(r[2]).items() if k != "was"}, "expires": r[4],
                         "actor": r[5], "state": r[6], "reason": None if result == "replaced" else r[7],
                         "result": result, "result_text": PUSH_RESULTS[result], "reverts": r[8],
-                        "revertable": bool(r[9]) and self.revert_blocker(r[1], r[0]) is None})
+                        "revertable": bool(r[9]) and self.revert_blocker(r[1], r[0]) is None,
+                        "no_previous": not r[9]})
         return out
 
     @staticmethod

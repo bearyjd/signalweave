@@ -543,6 +543,35 @@ def test_a_clock_that_stays_a_day_behind_is_never_taken_for_no_zones(site):
     assert uncertain(site) and mapped(site) == {("a-cam", "Porch"): 0.1}
 
 
+def test_a_camera_is_known_while_it_reports_and_when_its_last_report_is_all_here(site):
+    """An empty map can mean "none" or "not known": this tells the two apart."""
+    def heard(sensor="a-cam", minutes=0):
+        return AlertRules(site.core).heard_lately(site.ago(minutes=minutes)).get(("pi", sensor))
+    assert heard() is None
+    site.report(300, "Porch", "Drive")
+    assert heard() is None and heard(minutes=290) == (site.ago(minutes=300), True)
+    assert heard(minutes=180) == (site.ago(minutes=300), True)  # two hours are not yet too long
+    assert heard(minutes=179) is None
+    site.report(30, "Porch", "Drive", arrived=20)
+    assert heard() == (site.ago(minutes=30), True)  # when it was made, not when it came
+    site.report(10, "Drive")
+    assert heard() == (site.ago(minutes=10), False)  # Porch was masked, or it is on its way
+    site.ok(9, node="other")
+    assert heard() == (site.ago(minutes=10), False)
+    site.ok(8, sensor="b-cam")
+    assert heard() == (site.ago(minutes=10), True)  # a node delivers in order
+    site.report(5, "Drive", "Gate")
+    assert heard() == (site.ago(minutes=5), True) and heard("b-cam") is None
+    site.report(150, "Drive", "Gate", sensor="b-cam", arrived=3)
+    assert heard("b-cam") == (site.ago(minutes=150), True)  # it came just now, so the camera is not silent
+    site.report(200, "Drive", "Gate", sensor="c-cam", arrived=160)
+    site.report(100, "Drive", "Gate", sensor="c-cam", arrived=150)
+    assert heard("c-cam") == (site.ago(minutes=150), True)  # a clock that is ahead
+    site.report(2, "Drive", "Gate", sensor="d-cam")
+    site.report(1, "Drive", sensor="d-cam")
+    assert heard("d-cam") == (site.ago(minutes=1), False)  # with only two reports as well
+
+
 def test_a_camera_that_masks_every_zone_has_none_on_the_map(site):
     site.report(60, "Porch")
     site.report(40)

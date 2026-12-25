@@ -660,7 +660,8 @@ class EdgeNode:
             masked = self.privacy.policy.masked_zones
             lines = [x for x in a.describe_lines() if x[0] not in masked] if "lines" in a.remote_settings else []
             # how many there are goes before the zones and the lines: core can tell then that a part is missing
-            out += [make("sensor.lines", {"count": len(lines)})] if lines else []
+            # 0 is said too: that is how the server knows that this camera can count at lines
+            out += [make("sensor.lines", {"count": len(lines)})] if "lines" in a.remote_settings else []
             out += [make("sensor.zones", {"polygon": polygon}, zone=name)
                     for name, polygon in a.describe_zones() if name not in masked]
             return out + [make("sensor.lines", {"points": points}, zone=name) for name, points in lines]

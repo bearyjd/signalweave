@@ -522,26 +522,32 @@ def zone_editor(page) -> None:
     """Two cameras (made up): what is drawn is for, and goes to, the camera that the form names."""
     shape = [[0.1, 0.1], [0.5, 0.1], [0.5, 0.5]]
     zones = [{"node_id": n, "sensor_id": "cam", "zone": z, "polygon": shape} for n, z in (("one", "A"), ("two", "B"))]
+
+    def drawn(route, why: str = "") -> None:
+        node = "one" if "node=one" in route.request.url else "two"
+        both = ("zones", "lines")
+        answer(route, {"zones": [{"name": z["zone"], "polygon": shape} for z in zones if z["node_id"] == node],
+                       "lines": [], "sent": [], "unknown": dict.fromkeys(both, why) if why else {},
+                       "stamps": {} if why else dict.fromkeys(both, "made-up")})
     page.route("**/api/zones", lambda r: answer(r, zones))
     pushes = hold(page, "**/api/nodes/*/settings", "POST")
     page.click("#reload")
     page.wait_for_function("() => [...document.querySelector('#zonecam').options].some((o) => o.value === 'two/cam')")
     pick = page.locator("#zonecam")
     pick.select_option("one/cam")
-    page.unroute("**/api/zones")
-    held = hold(page, "**/api/zones")
+    held = hold(page, "**/api/zones/drawn*")
     page.click("#zoneedit")
     came(page, held)
     pick.select_option("two/cam")
     for r in held:
-        answer(r, zones)
+        drawn(r)
     page.wait_for_selector("#zonedraft:not([hidden])")
     listed = text(page, "#zonelist li")
     check("zone editor: it names the camera whose zones it shows, and that cannot be changed while they are edited",
           listed.startswith("A") and pick.input_value() == "one/cam" and pick.is_disabled(),
           (listed, pick.input_value(), pick.is_disabled()))
-    page.unroute("**/api/zones")
-    page.route("**/api/zones", lambda r: answer(r, zones))
+    page.unroute("**/api/zones/drawn*")
+    page.route("**/api/zones/drawn*", lambda r: drawn(r, "uncertain" if "node=one" in r.request.url else ""))
     page.click("#zonesend")
     came(page, pushes)
     page.click("#zonelist button")
@@ -576,7 +582,7 @@ def zone_editor(page) -> None:
     check("zone editor: a draft that was refused because the zones are not certain is not sent again",
           not pushes and "press Cancel" in text(page, "#zonemsg"), len(pushes))
     page.click("#zonecancel")
-    for pattern in ("**/api/zones", "**/api/nodes/*/settings"):
+    for pattern in ("**/api/zones", "**/api/zones/drawn*", "**/api/nodes/*/settings"):
         page.unroute(pattern)
 
 
@@ -803,7 +809,8 @@ def one_sign_in(browser, url: str) -> None:
     page.fill("input[name=password]", PASSWORD)
     page.click("#login button")
     came(page, held)
-    check("sign-in: a second one cannot be sent while one is under way", page.locator("#login button").is_disabled())
+    check("sign-in: a second one cannot be sent while one is under way",
+          page.locator("#login button:not([type])").is_disabled())
     held[0].continue_()
     page.wait_for_selector("#whoname:not(:empty)")
     page.context.close()

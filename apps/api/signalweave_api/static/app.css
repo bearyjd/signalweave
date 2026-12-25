@@ -38,6 +38,15 @@ canvas, #preview { width:100%; display:block; border-radius:6px; } canvas { heig
 .zonemap.editing { cursor: crosshair; }
 .zonemap .draft { fill: none; stroke: currentColor; stroke-dasharray: 4 3; stroke-width: 2; }
 .zonemap circle { fill: currentColor; }
+.zonemap .halo { stroke: #fff; stroke-width: 6; } .zonemap .stroke { stroke: #b5006b; stroke-width: 3; stroke-dasharray: 9 5; }
+.zonemap .arrowrim { fill: none; stroke: #fff; stroke-width: 6; } .zonemap .arrow { fill: none; stroke: #b5006b; stroke-width: 3; }
+.zonemap .linetop, .zonemap .linenames { pointer-events: none; }
+.zonemap .lineword, .zonemap .linename { paint-order: stroke; stroke: #fff; stroke-width: 4px; fill: #b5006b; font-weight: 700; transform: none; }
+.zonemap .linename { fill: #3a3a44; font-weight: 400; font-style: italic; }
+.zonemap .lineend { cursor: move; outline: none; } .zonemap .lineend, .zonemap .lineend circle { touch-action: none; } .zonemap .lineend .dot { fill: #b5006b; stroke: #fff; stroke-width: 1.5; }
+.zonemap .lineend .grip { fill: #fff; fill-opacity: .35; stroke: #b5006b; stroke-width: 1.5; } .zonemap .lineend:focus-visible .grip { stroke-width: 5; fill-opacity: .7; }
+#linesaid { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
+#linelist { padding-left: 1.2rem; margin: .3rem 0; }
 #zonelist { padding-left: 1.2rem; margin: .3rem 0; }
 #zonelist button { margin-left: .5rem; padding: 0 .4rem; }
 td button { padding: .1rem .5rem; }
@@ -136,10 +145,10 @@ section.unloaded > :not(.ownstate) { display:none; }
   .striprow { flex-direction:column; align-items:stretch; gap:.15rem; margin:.5rem 0; } .stripname { flex:none; } .strip { flex:none; }
   .stripaxis .stripname { display:none; }
   /* the map is drawn at about half its size here, its names with it */
-  .zonemap text { font-size:24px; transform:translateY(8px); } .zonemap .detlabel, .zonemap .suggestlabel { font-size:22px; transform:none; }
+  .zonemap text { font-size:24px; transform:translateY(8px); } .zonemap .lineword, .zonemap .linename { transform:none; } .zonemap .detlabel, .zonemap .suggestlabel { font-size:22px; transform:none; }
   .swipe { display:block; } .heat th:first-child { position:sticky; left:0; background:var(--card); }
   .tall { max-height:70vh; }
-  button, select { min-height:2.4rem; } td button, #zonelist button, .loadstate button { padding:.3rem .7rem; }
+  button, select { min-height:2.4rem; } td button, #zonelist button, #linelist button, .loadstate button { padding:.3rem .7rem; }
   #histform label { flex:1 1 100%; display:flex; gap:.5rem; align-items:center; justify-content:space-between; } #histform select, #histform input { flex:0 1 13rem; min-width:0; }
   .row label { max-width:100%; } select { max-width:100%; }
   .stack, .stack tbody, .stack caption { display:block; }

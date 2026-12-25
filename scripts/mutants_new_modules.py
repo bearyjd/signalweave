@@ -63,7 +63,9 @@ TARGETS: dict[str, Target] = {
     "cursors": Target("apps/api/signalweave_api/cursors.py", ("tests/test_event_history.py",)),
     "exporting": Target("apps/api/signalweave_api/exporting.py",
                         ("tests/test_event_history.py", "tests/test_event_export_large.py", "tests/test_reports.py")),
-    "reports": Target("apps/core/signalweave_core/arrivals.py", ("tests/test_reports.py",), ("periods", "totals")),
+    "reports": Target("apps/core/signalweave_core/arrivals.py",
+                      ("tests/test_reports.py", "tests/test_lines_api.py", "tests/test_lines.py"),
+                      ("periods", "totals", "_in_parts")),
     "report_counts": Target("packages/analytics/signalweave_analytics/metrics.py", ("tests/test_reports.py",),
                             ("visits_by_day", "week_of", "weekly", "counted_again")),
     "restart_guard": Target("apps/edge/signalweave_edge/restart_guard.py",
@@ -125,7 +127,11 @@ TARGETS: dict[str, Target] = {
                                                          "tests/test_gaps_init_profile.py"),
                            ("parse", "choices", "main", "write_env", "read_env", "wanted_names", "used_node_ids",
                             "nearest_existing",
-                            "disk_checks", "set_retention", "next_step_for", "secrets_state")),
+                            "disk_checks", "set_retention", "next_step_for", "secrets_state",
+                            "usable", "binds_of", "is_public", "is_address", "address", "served", "need_consent",
+                            "listen_on", "not_allowed", "how_to_allow", "statement",
+                            "odd_lines", "by_compose", "pairs", "fits", "work",
+                            "ports_check")),
     "nodecare": Target("apps/core/signalweave_core/nodecare.py",
                        ("tests/test_node_views.py", "tests/test_node_care_api.py", "tests/test_gaps_node_care.py")),
     "forget": Target("apps/core/signalweave_core/attention.py",
@@ -201,7 +207,8 @@ TARGETS: dict[str, Target] = {
     "lines_count": Target("packages/analytics/signalweave_analytics/metrics.py", ("tests/test_lines.py",),
                           ("crossing_of", "crossings_by_day")),
     "lines_core": Target("apps/core/signalweave_core/arrivals.py",
-                         ("tests/test_lines.py", "tests/test_arrivals.py", "tests/test_coverage_shown.py"),
+                         ("tests/test_lines.py", "tests/test_lines_api.py", "tests/test_arrivals.py",
+                          "tests/test_coverage_shown.py"),
                           ("lines_json", "coverage_json")),
 }
 
@@ -411,6 +418,10 @@ EQUIVALENT: dict[str, str] = {
         "the callers ask whether it is true, and None is not",
     "alertrules:check:const:7#1":
         "there are 7 days, and a day that is given twice is refused",
+    "reports:totals:const:1#3":
+        "it only asks whether there is any passage of that kind: two answer that as well as one",
+    "alertrules:AlertRules.scopes:cmp:r['type'] in CROSSED#1":
+        "the flag only keeps passages apart from visits, whichever of the two has which value",
     "alertrules:in_hours:ret:return False#1":
         "the only caller asks whether it is true, and None is not",
     "alertrules:site_clock.read:const:16#1":
@@ -568,6 +579,8 @@ EQUIVALENT: dict[str, str] = {
         "two independent updates; the order does not matter",
     "maintenance:Attention._leave_out_maintained:guard:if not node:     continue#1":
         "a group with no node is never in maintenance, so it is kept either way",
+    "init_profile:listen_on:const:0#1": "the first or the second of two addresses that were just found to be equal",
+    "init_profile:how_to_allow:const:0#1": "the first or the second of two addresses that were just found to be equal",
     "init_profile:used_node_ids:const:2#1": "a longer or shorter wait for a lock that nothing holds",
     "init_profile:used_node_ids:drop:db.close()#1": "the connection is closed when it is collected, one line later",
     "privacy_surface:consent_sweep:const:1#1":
@@ -983,7 +996,7 @@ def copy_tree(dest: Path) -> None:
                                                     "docs", "research"} | {"pyproject.toml", "AGENTS.md"}:
             (dest / p).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / p, dest / p)
-    for extra in ("pyproject.toml",):
+    for extra in ("pyproject.toml", "compose.secure.yml"):
         shutil.copy2(ROOT / extra, dest / extra)
 
 
