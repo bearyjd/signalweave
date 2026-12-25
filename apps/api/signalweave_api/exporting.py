@@ -7,6 +7,7 @@ import json
 from datetime import tzinfo
 from typing import Any, Callable, Iterable, Iterator
 
+from signalweave_core.arrivals import WAYS
 from signalweave_events import parse_ts
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import StreamingResponse
@@ -17,6 +18,7 @@ REPORT_COLUMNS = (
     "period", "starts", "ends", "timezone", "ended", "area", "zone", "data", "vehicles", "people", "animals",
     "packages", "state", "length_s", "watched_s", "not_watched_s", "unknown_s", "some_s", "reasons", "setup_changes",
     "may_change", "figures", "made_utc", "view_notes")
+LINE_COLUMNS = tuple(WAYS)  # after those, and only in a file with a line in it
 # A spreadsheet takes a cell that starts with one of these for a formula (the wide forms too, in some locales), and may
 # skip blanks and control characters in front of it.
 FORMULA = tuple("=+-@\uff1d\uff0b\uff0d\uff20")
@@ -81,7 +83,10 @@ def as_csv(batches: Iterable[list[dict]], tz: tzinfo) -> Iterator[str]:
 
 
 def report_csv(rows: Iterable[dict[str, Any]], made: str) -> str:
-    """The rows of `arrivals.totals`. A count that is not known is an empty cell, never 0."""
+    """The rows of `arrivals.totals`. A count that is not known is an empty cell, never 0. Without a line the file is
+    the same as before there were any (ADR-0038)."""
+    rows = list(rows)
+    columns = REPORT_COLUMNS + (LINE_COLUMNS if any(row["area"] == "line" for row in rows) else ())
     def text(value: Any) -> Any:
         if isinstance(value, bool):
             return "yes" if value else "no"
@@ -89,9 +94,9 @@ def report_csv(rows: Iterable[dict[str, Any]], made: str) -> str:
 
     out = io.StringIO()
     writer = csv.writer(out)
-    writer.writerow(REPORT_COLUMNS)
+    writer.writerow(columns)
     for row in rows:
-        writer.writerow([text({**row, "made_utc": made}[column]) for column in REPORT_COLUMNS])
+        writer.writerow([text({**row, "made_utc": made}.get(column)) for column in columns])
     return out.getvalue()
 
 

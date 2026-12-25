@@ -1,4 +1,6 @@
 """Lines at the API (ADR-0038): who may read them, what a push is refused for, and what the summary says."""
+import csv
+import io
 import json
 from datetime import datetime, timezone
 
@@ -9,6 +11,7 @@ from signalweave_core.service import CoreService
 from signalweave_events.commands import SAME_NAME
 
 pytest.importorskip("fastapi")
+from signalweave_api.exporting import LINE_COLUMNS, REPORT_COLUMNS  # noqa: E402
 from test_lines import GATE, POINTS, TURNED, YARD  # noqa: E402
 from test_viewer_zones import H, Site, stop_clock  # noqa: E402
 
@@ -200,3 +203,109 @@ def test_a_rule_can_name_a_line(site):
             "start": 0, "end": 0, "source": "all", "cooldown": 30, "enabled": True}
     made = [admin.post("/api/alerts/rules", json={**rule, "zone": z}, headers=H).status_code for z in ("Gate", "Drive")]
     assert made[0] in (200, 201) and made[1] == 422
+
+
+def test_which_cameras_can_count_at_a_line(site):
+    def can():
+        return {c["sensor_id"]: c["can"] for c in site.client("operator").get("/api/lines/cameras").json()}
+    site.report(10, "Drive", sensor="b-cam")  # its node says nothing of lines
+    report(site, 10, "Yard", sensor="c-cam", count=0)
+    site.store("sensor.adapter", 10, sensor="d-cam", adapter="motion", synthetic=False, vision_events=True,
+               vehicle_events=False, version="1", requires_hardware=True, timestamp_precision_ms=1.0)
+    site.store("sensor.adapter", 10, sensor="rf", adapter="sdr", synthetic=False, vision_events=False,
+               vehicle_events=False, version="1", requires_hardware=True, timestamp_precision_ms=1.0)
+    assert can() == {"a-cam": "yes", "b-cam": "older", "c-cam": "yes", "d-cam": "motion"}
+    assert site.client("viewer").get("/api/lines/cameras").status_code == 403
+    assert [x["line"] for x in site.client("operator").get("/api/lines").json()] == ["Gate"]  # none of "no lines"
+    site.report(1, "Drive")  # the node was put back to an older version: what it said before does not count
+    assert can()["a-cam"] == "older"
+
+
+def test_no_lines_said_is_the_same_as_nothing_said(site):
+    """After an update a camera without lines says so for the first time: its zones stay certain and can be changed."""
+    site.report(5, "Drive", sensor="b-cam")
+    report(site, 5, "Drive", sensor="b-cam", count=0)
+    assert not any("uncertain" in z for z in site.client("operator").get("/api/zones").json())
+    push(site.client("admin"), {"zones": {"b-cam": [YARD]}}, 200)
+
+
+def rows_of(client, days, by="day"):
+    got = client.get(f"/api/report?by={by}&{days}")
+    assert got.status_code == 200, got.text
+    return list(csv.DictReader(io.StringIO(got.text)))
+
+
+def test_the_report_has_rows_for_lines_and_leaves_the_others_as_they_were(site):
+    cameras.update(site.core, site.now)
+    client, days = site.client("operator"), f"since={site.now:%Y-%m-%d}&until={site.ago(days=-1):%Y-%m-%d}"
+    before = rows_of(client, days)
+    for _ in range(2):
+        site.store("vision.person.crossed_in", 0.1, zone="Gate")
+    site.store("vision.vehicle.crossed_out", 0.1, zone="Gate")
+    rows = rows_of(client, days)
+    old = [{k: v for k, v in row.items() if k != "made_utc"} for row in before if row["area"] != "line"]
+    assert [{k: v for k, v in row.items() if k != "made_utc"} for row in rows if row["area"] != "line"] == old
+    assert old and all(row[column] == "" for row in old for column in LINE_COLUMNS)
+    line, = (row for row in rows if row["area"] == "line")
+    assert tuple(line) == REPORT_COLUMNS + LINE_COLUMNS and line["zone"] == "Gate"
+    assert [line[k] for k in ("vehicles", "people", "animals", "packages")] == [""] * 4
+    assert [line[k] for k in LINE_COLUMNS] == ["2", "0", "0", "1", "0", "0"]
+    assert float(line["some_s"]) > 0 and line["figures"] == "all"
+    week, = (row for row in rows_of(client, days, "week") if row["area"] == "line")
+    assert week["people_in"] == "2"
+
+
+def test_a_report_without_a_line_is_as_it_was(tmp_path):
+    s = Site(tmp_path)
+    try:
+        report(s, 20, "Drive", count=0)
+        s.status(3)
+        cameras.update(s.core, s.now)
+        text = s.client("operator").get(f"/api/report?since={s.now:%Y-%m-%d}&until={s.ago(days=-1):%Y-%m-%d}").text
+        assert text.splitlines()[0].lstrip("\ufeff").split(",") == list(REPORT_COLUMNS)
+    finally:
+        s.core.close()
+
+
+def test_a_line_that_nobody_watched_has_no_number(site):
+    cameras.update(site.core, site.now)
+    client = site.client("operator")
+    first = f"{site.ago(days=3):%Y-%m-%d}"
+    row, *_ = (r for r in rows_of(client, f"since={first}&until={site.ago(days=-1):%Y-%m-%d}") if r["area"] == "line")
+    assert [row[k] for k in LINE_COLUMNS] == [""] * 6 and row["some_s"] in ("0", "0.0")
+    today = client.get("/api/summary?days=1").json()["lines"]["Gate"]["watched_today"]
+    assert today.keys() == {"state", "length_s", "watched_s", "not_watched_s", "unknown_s", "some_s"}
+    assert "watched_today" not in json.dumps(site.client("viewer").get("/api/summary").json())
+
+
+def test_a_viewer_cannot_tell_whether_a_line_that_is_not_shown_had_passages(tmp_path, monkeypatch):
+    """Two sites that differ only in passages at a line that no camera has any more."""
+    from test_api_tokens import make, reader
+    now = datetime.now(timezone.utc)
+    stop_clock(monkeypatch, now)
+
+    def answers(passed):
+        (tmp_path / str(passed)).mkdir()
+        s = Site(tmp_path / str(passed), now)
+        try:
+            for minutes in range(2000, 0, -60):
+                report(s, minutes, "Porch", lines=("Gate", "Old") if minutes > 1000 else ("Gate",))
+            for minutes in range(2000, 0, -4):
+                s.ok(minutes)
+            s.status(3)
+            s.store("vision.person.crossed_in", 400, zone="Gate")
+            for minutes in (1500, 1400) if passed else ():
+                s.store("vision.person.crossed_out", minutes, zone="Old")
+            cameras.update(s.core, s.now)
+            days = f"since={s.ago(days=2):%Y-%m-%d}&until={s.ago(days=-1):%Y-%m-%d}"
+            admin = s.client("admin")
+            readers = [s.client("viewer"), reader(s, make(admin, "few", view="viewer", events=False).token)]
+            seen = [c.get(path) for path in ("/api/summary?days=1", "/api/summary", f"/api/report?{days}",
+                                             f"/api/report?by=week&{days}") for c in readers]
+            assert "Old" in s.client("operator").get(f"/api/report?{days}").text
+            return [(r.status_code, r.text) for r in seen]
+        finally:
+            s.core.close()
+    with_, without = answers(True), answers(False)
+    assert with_ == without and "Old" not in str(with_)
+    assert "line" in with_[4][1] and ",Gate," in with_[4][1]

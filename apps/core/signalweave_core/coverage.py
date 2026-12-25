@@ -384,7 +384,7 @@ class Coverage:
     lines_to_list: tuple[str, ...]  # the same for the lines: neither list ever names what is only in the other
     _zone_names: tuple[str, ...] | None
     _of_zone: Callable[[str], tuple[list[SiteStretch], Spans, list[Note]]]
-    _of_line: Callable[[str], list[SiteStretch]]
+    _of_line: Callable[[str], tuple[list[SiteStretch], Spans, list[Note]]]
     pending: Spans = field(default_factory=Spans)  # of which a silent node may still hold something back
     notes: list[Note] = field(default_factory=list)  # newest first; they change no state and no time
     by_hour: bool = False  # `notes` are by whole hours
@@ -417,6 +417,10 @@ class Coverage:
 
     def of_line(self, line: str) -> list[SiteStretch]:
         """The same as `site` for the passages at one line. A zone of the same name, on another camera, is not in it."""
+        return self.about_line(line)[0]
+
+    def about_line(self, line: str) -> tuple[list[SiteStretch], Spans, list[Note]]:
+        """`of_line` with the `pending` and the `notes` of the cameras of that line."""
         return self._of_line(line)
 
     def pending_in(self, zone: str | None) -> Spans:
@@ -518,6 +522,10 @@ def _whole_hours(core: CoreService, cov: Coverage, scope: Scope) -> Coverage:
         site, pending, notes = cov._of_zone(name)
         return site, pending, widened([notes, *(end.notes_in(name) for end in ends)])
 
+    def of_line(name: str) -> tuple[list[SiteStretch], Spans, list[Note]]:
+        site, pending, notes = cov._of_line(name)
+        return site, pending, widened([notes, *(end.about_line(name)[2] for end in ends)])
+
     def hour(change: dict[str, Any]) -> dict[str, Any]:
         at, after = (hour_floor(parse_ts(change[k]), tz) for k in ("at", "after"))
         return {**change, "at": format_ts(max(at, cov.since)), "after": format_ts(after)}
@@ -526,6 +534,7 @@ def _whole_hours(core: CoreService, cov: Coverage, scope: Scope) -> Coverage:
     for change in (hour(c) for part in (cov, *ends) for c in part.changes if c["what"] == "view_taken"):
         taken += [change] if change not in taken else []
     return replace(cov, by_hour=True, notes=widened([cov.notes, *(end.notes for end in ends)]), _of_zone=cache(of_zone),
+                   _of_line=cache(of_line),
                    changes=sorted([*(c for c in cov.changes if c["what"] != "view_taken"), *taken],
                                   key=lambda c: parse_ts(c["at"]), reverse=True))
 
@@ -869,10 +878,11 @@ class _Reader:
         # if no camera names it, any may have sent what was counted there
         return site, self._pending(self.found[key] for key in parts or self.found), self._noted(parts)
 
-    def _of_line(self, name: str) -> list[SiteStretch]:
+    def _of_line(self, name: str) -> tuple[list[SiteStretch], Spans, list[Note]]:
         """Another question than that of a zone: other events are counted, so other deletions and refusals matter."""
-        return _Reader(self.core, self.since, self.until, self.now, replace(self.scope, types=CROSSED, zone=name),
-                       self.shared).read().site
+        one = _Reader(self.core, self.since, self.until, self.now, replace(self.scope, types=CROSSED, zone=name),
+                      self.shared).read()
+        return one.site, one.pending, one.notes
 
     def _pending(self, sensors: Iterable[_Sensor]) -> Spans:
         return Spans(x for s in sensors for x in self._unsettled(s))
