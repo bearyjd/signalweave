@@ -61,7 +61,6 @@ RESTORED = "signalweave.restore"    # label of a volume that a restore made
 NOT_RUN = 125                  # podman's exit status when the container did not start
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 IMAGE_RE = re.compile(r"[a-z0-9][A-Za-z0-9._/:-]{0,200}")  # `source_version` can end in a time, with a T
-VERSION_TAG = si.VERSION_TAG
 
 # Run inside a container of the image. Fixed text; arguments follow as argv.
 PROBE = """import json, os
@@ -321,6 +320,7 @@ class Upkeep:
         self.touched = False                  # whether anything was stopped or switched
         self.unwell: str | None = None        # said at the end, with exit status 3, whatever else went wrong
         self.kept_image = False               # whether an image was built or named
+        self.from_bundle = False              # whether it was installed from one, also if it may download now
         self.bundled = ""                     # what to do instead, if this server may not download
         self.logs_kept = False                # those of core and of the dashboard, before going back
 
@@ -602,7 +602,7 @@ class Upkeep:
         """A name for exactly this image, so that going back runs what ran before."""
         if self.name_for(name, ident):
             return name
-        if self.image_id(ident) is None:
+        if self.known_id(ident) is None:
             raise Stop(f"The image of the earlier version ({name}) is gone. Check out that version's source and use "
                        "`restore` with this backup, in a new project.")
         kept = f"signalweave:kept-{ident[:12]}"
@@ -739,6 +739,25 @@ class Upkeep:
         went away between the last look and the start."""
         full = f"localhost/{name}"
         return full if self.bundled and "/" not in name and self.image_id(full) == self.image_id(name) else name
+
+    def chosen(self, name: str) -> str:
+        """The name that is started and written to the settings. Init refuses a server from a bundle whose image is
+        another one than its name says, so it is refused here before anything is stopped."""
+        name = self.local(name)
+        if self.from_bundle:
+            state, why = self.startable(name)
+            if state == "other" or state == "gone" and not self.dry:  # a dry run names and builds none
+                raise Stop(f"{BUNDLED} But {why}. " + (self.bundled or "Nothing was changed." if state == "gone" else
+                           "Nothing was changed. If you want that image all the same, take the name away, then repeat "
+                           f"this, and it gets a name of its own: podman untag {name} {name}"))
+        return name
+
+    def startable(self, name: str) -> tuple[str, str]:
+        state, why = si.startable(self.host, "podman", name)
+        if state == "unclear":
+            self.signals.check()
+            raise Stop(f"{why}. Nothing was changed.")
+        return state, why
 
     def up(self, env: dict[str, str], *extra: str) -> bool:
         """Whether compose says that it worked. With a start this is no proof either way: a version that never gets
@@ -962,11 +981,14 @@ class Upkeep:
     # -- upgrade and the way back ----------------------------------------------------------------------
     def nothing_to_download(self, env: dict[str, str], instead: str) -> None:
         """Compose stops what runs before it finds out that an image is missing. So a server from a bundle, which
-        downloads nothing, is refused here if its broker is gone or another one. The server image is looked at where it
-        is chosen."""
+        downloads nothing, is refused here if its broker is gone or another one. The server image: `chosen`."""
         self.bundled = instead if env.get(si.PULL_KEY) == "never" else ""
-        faults = si.unusable(self.host, "podman", env, self.root, server=False)
-        self.signals.check()
+        self.from_bundle |= bool(self.bundled)
+        try:
+            faults = si.unusable(self.host, "podman", env, self.root)
+        except si.NoAnswer as exc:
+            self.signals.check()
+            raise Stop(f"{exc} Nothing was changed.") from None
         if faults:
             raise Stop(f"{BUNDLED} But {'; '.join(faults)}. {instead}")
 
@@ -978,8 +1000,9 @@ class Upkeep:
     def build(self) -> str:
         version = si.source_version(self.host, self.root)
         image = f"signalweave:{version}"
-        there = self.known_id(image) is not None  # only a clean commit gets the same name twice
-        if there and self.image_version(image) == version:
+        state, _ = self.startable(image)
+        there = state != "gone"  # only a clean commit gets the same name twice
+        if state == "fits":
             self.say(f"  The image {image} was built before and is used.")
             return image
         if there:  # the cache can be the reason
@@ -1002,12 +1025,11 @@ class Upkeep:
         return image
 
     def given_image(self, name: str) -> str:
-        if not IMAGE_RE.fullmatch(name) or self.image_id(name) is None:
+        state, why = self.startable(name) if IMAGE_RE.fullmatch(name) else ("gone", "")
+        if state == "gone":
             raise Stop("The image given with --image is not on this machine, and none is pulled. Nothing was changed.")
-        claims = VERSION_TAG.fullmatch(name)
-        if claims and self.image_version(name) != claims[1]:
-            raise Stop("The image given with --image says that it is another version than its name does. Nothing was "
-                       "changed.")
+        if state == "other":
+            raise Stop(f"The image given with --image cannot be used: {why}. Nothing was changed.")
         return name
 
     def why_unhealthy(self, image: str) -> str | None:
@@ -1038,7 +1060,7 @@ class Upkeep:
                            "to. Nothing was changed. " + self.how_to_go_on(parent, env))
             self.nothing_to_download(env, self.go_online())
             self.say(f"Upgrade of the project {self.project}:")
-            new = self.local(self.given_image(image) if image else self.build())
+            new = self.chosen(self.given_image(image) if image else self.build())
             old, old_id = self.current_image(env)
             if self.image_id(new) == old_id:
                 self.say(f"The server already runs {new}. Nothing was changed.")
@@ -1050,7 +1072,7 @@ class Upkeep:
                 return 0
             if not self.dry or self.image_id(new) is not None:
                 self.probe(new)
-            old = self.local(self.keep_image(si.image_of(env) if old == old_id else old, old_id))
+            old = self.chosen(self.keep_image(si.image_of(env) if old == old_id else old, old_id))
             active = {service: c["id"] for service, c in found.items()}
             newest = self.newest_backup(parent)
             self.recorded = newest[1].get("profile") if newest else None
@@ -1412,7 +1434,7 @@ class Upkeep:
             if not os.access(source, os.W_OK | os.X_OK):
                 raise Stop(f"{source} cannot be written to, and a rollback keeps what it replaces there. {advice} "
                            "Nothing was changed.")
-            old = self.local(self.keep_image(manifest["image"], manifest["image_id"]))
+            old = self.chosen(self.keep_image(manifest["image"], manifest["image_id"]))
             self.need_space(source, self.room_for(self.probe(manifest["image_id"])), advice)
             with self.signals.held():
                 self.go_back(source, manifest, old, self.active())
@@ -1462,6 +1484,7 @@ class Upkeep:
         said = {k: "" if online else v for k, v in ({si.BROKER_KEY: "", si.PULL_KEY: ""}
                                                      | si.by_compose(text)).items()
                 if k in (si.BROKER_KEY, si.PULL_KEY)}
+        self.from_bundle = si.by_compose(text).get(si.PULL_KEY, "") in ("never", None)  # also with --online
         if odd := [k for k, v in said.items() if v is None]:
             raise Stop(f"The settings in this backup do not say plainly what {' and '.join(odd)} is, so it is not "
                        "known whether this server may download. With internet: repeat this with --online. Nothing was "
@@ -1502,7 +1525,7 @@ class Upkeep:
         else:
             self.say("  The image that made this backup is not on this machine.")
             image = self.build()
-        env["SW_IMAGE"] = image = self.local(image)
+        env["SW_IMAGE"] = image = self.chosen(image)
         text = "# Written by scripts/server_upkeep.py restore. Holds no secret.\n" + "".join(
             f"{k}={v}\n" for k, v in env.items()) + "".join(f"{line}\n" for line in odd)
         for note in self.about_settings(text, env):

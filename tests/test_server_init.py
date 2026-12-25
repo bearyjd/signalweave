@@ -91,7 +91,7 @@ class FakeHost(si.Host):
         if c.startswith("podman run") and "zoneinfo" in c:
             return (0, "known\n") if cmd[-1] in self.image_zones else (1, "")
         if c.startswith("podman image inspect"):
-            return 0, "{}"
+            return 0, "a" * 64 + "\n" if "{{.Id}}" in c else "{}"
         if c.startswith("podman restart"):
             return 0, ""
         if c.startswith("podman inspect"):
@@ -258,7 +258,7 @@ def with_image(host, version, commit="a" * 12, changes=""):
     def answer(cmd, *a, **kw):
         if cmd[0] == "git":
             return 0, (commit if "rev-parse" in cmd else changes) + "\n"
-        if cmd[1:3] == ["image", "inspect"]:
+        if cmd[1:3] == ["image", "inspect"] and "{{.Id}}" not in cmd:
             return 0, json.dumps(["PATH=/bin"] + [f"SW_VERSION={version}"] * (version is not None))
         return run(cmd, *a, **kw)
     host.run = answer
@@ -287,7 +287,7 @@ def test_an_image_is_not_judged_without_git_or_engine_and_a_missing_one_is_built
     run = h.run
     h.run = lambda cmd, *a, **kw: (1, "") if cmd[1:3] == ["image", "inspect"] else run(cmd, *a, **kw)
     assert one(h, cfg(tmp_path), "server_image").status == "pass"
-    h.run = lambda cmd, *a, **kw: (1, "permission denied") if cmd[1] == "image" else run(cmd, *a, **kw)
+    h.run = lambda cmd, *a, **kw: (125, "permission denied") if cmd[1] == "image" else run(cmd, *a, **kw)
     assert one(h, cfg(tmp_path), "server_image").status == "not_checked"  # the engine does not let us in
 
 
@@ -870,7 +870,8 @@ def test_a_settings_file_that_another_init_made_meanwhile_is_kept(tmp_path, monk
 def test_the_image_of_a_settings_file_made_meanwhile_counts(tmp_path, monkeypatch, there):
     """It can name a release: that is what is started, and nothing is ever built over its name."""
     h, path, real = FakeHost(tmp_path), tmp_path / "signalweave.env", si.write_env
-    monkeypatch.setattr(si, "image_exists", lambda _h, _e, image=si.IMAGE: there and image == "signalweave:1-abc")
+    monkeypatch.setattr(si, "image_id", lambda _h, _e, image:
+                        "a" * 64 if there and image == "signalweave:1-abc" else None)
 
     def write(cfg, *a, **k):
         path.write_text(f"SW_SECRETS={tmp_path}/of-the-restore\nSW_IMAGE=signalweave:1-abc\nSW_API_PORT=9443\n")
@@ -901,7 +902,7 @@ def test_the_settings_of_the_shell_do_not_reach_compose_and_are_named(tmp_path, 
     monkeypatch.setenv("SW_IMAGE", "signalweave:1-abc")
     monkeypatch.setenv("SW_HOMEASSISTANT", "1")
     monkeypatch.setenv("SW_NOT_OF_COMPOSE", "1")
-    monkeypatch.setattr(si, "image_exists", lambda *_: False)
+    monkeypatch.setattr(si, "image_id", lambda *_: None)
     monkeypatch.setattr(h, "which", lambda name: None if name not in h.tools else str(tmp_path / "tools" / name))
     fake = h.run
     monkeypatch.setattr(h, "run", lambda cmd, *a, **k: fake(cmd, *a, **k) if cmd[0] != "podman-compose" else (

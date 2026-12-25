@@ -198,9 +198,13 @@ CASES: dict[tuple[str, str], tuple[str, str]] = {
     ("bundle", "processor"): (
         "The server image in a bundle is for amd64 (x86_64), and this machine is another kind.",
         "Use an amd64 computer as the server, or install with internet, without --bundle."),
+    ("bundle", "no_answer"): (
+        "podman does not say which images it has. That is no fault of the bundle.",
+        "See what podman image ls says, and repair that. Then run this again with the same bundle."),
     ("bundle", "changed"): (
         "Files of this folder are not as in the bundle's version, and they decide what would run.",
-        "Look at them with git status and git diff. Undo the changes, or install from a fresh clone of the bundle."),
+        "Look at them with git status, git diff and git ls-files -v (a small letter or S: git does not look at it). "
+        "Undo the changes, or install from a fresh clone of the bundle."),
     ("bundle", "no_room"): (
         "There is not enough free disk space to load the images of the bundle.",
         "Free space where podman keeps its images (podman info) and in /var/tmp."),
@@ -431,10 +435,11 @@ def stack_running(host: Host, engine: str, project: str = PROJECT) -> bool:
     return container_id(host, engine, "api", project) is not None
 
 
-def own_ports(host: Host, engine: str, project: str) -> set[int]:
-    """The ports that running containers of this install hold, also before its dashboard runs."""
+def own_ports(host: Host, engine: str, project: str) -> set[tuple[str, int]]:
+    """(address, port) that running containers of this install hold, also before its dashboard runs."""
     got = host.run([engine, "ps", "--filter", f"label=com.docker.compose.project={project}", "--format", "{{.Ports}}"])
-    return {int(port) for port in re.findall(r":(\d+)->", got[1])} if got and got[0] == 0 else set()
+    found = re.findall(r"([0-9a-f.:]*|\[[0-9a-f:]*\]):(\d+)->", got[1]) if got and got[0] == 0 else []
+    return {(address.strip("[]"), int(port)) for address, port in found}
 
 
 # ---------------------------------------------------------------- the preflight (read only)
@@ -656,8 +661,13 @@ def changed_files(host: Host, root: Path) -> list[str]:
                     env={"GIT_OPTIONAL_LOCKS": "0"})
     if not said or said[0]:
         return ["git did not say"]
+    marked = host.run(["git", "-C", str(root), "ls-files", "-v"])  # as not to be looked at: status leaves them out
+    if not marked or marked[0]:
+        return ["git did not say"]
     return [ascii(line[3:]) for line in said[1].splitlines()
-            if not line.startswith("??") or line[3:].startswith("scripts/")]
+            if not line.startswith("??") or line[3:].startswith("scripts/")] + [
+        f"{ascii(line[2:])} (git does not look at it)" for line in marked[1].splitlines()
+        if line[0] == "S" or line[0].islower()]
 
 
 def bundle_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None) -> Result:
@@ -677,6 +687,8 @@ def bundle_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None) -> 
         load = found.loads()
         size = sum(path.stat().st_size for path, *_ in load)
         here = {image: image_id(host, "podman", image) for _, ident, name in load for image in (ident, name)}
+    except NoAnswer as exc:
+        return Result("bundle", "fail", str(exc), case="no_answer")
     except (ValueError, OSError) as exc:
         return Result("bundle", "fail", str(exc))
     if changed := changed_files(host, cfg.root):
@@ -722,11 +734,12 @@ def ports_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None, list
     else:  # only where each will listen, if that is here: another program may have the port on another address
         places = [(a, p) for a, p in zip(listen.binds, (mqtt_port, api_port), strict=True)
                   if a == "0.0.0.0" or host.own_address(a)]
-    busy = [p for a, p in places if not host.port_free(a, p)]
-    data = {"api_port": api_port, "mqtt_port": mqtt_port, "busy": sorted(set(busy))}
+    busy = [(a, p) for a, p in places if not host.port_free(a, p)]
+    data = {"api_port": api_port, "mqtt_port": mqtt_port, "busy": sorted({p for _, p in busy})}
     if not busy:
         return Result("ports", "pass", data=data)
-    others = set(busy) - own_ports(host, eng[0], cfg.project) if eng else set(busy)  # ours: a start that was cut off
+    ours = own_ports(host, eng[0], cfg.project) if eng else set()  # of a start that was cut off
+    others = {p for a, p in busy if not ours & {(every, p) for every in (a, "0.0.0.0", "::", "")}}
     if eng and (not others or stack_running(host, eng[0], cfg.project)):
         return Result("ports", "warn", data=data)
     return Result("ports", "fail", ", ".join(str(p) for p in sorted(others)), data)
@@ -825,9 +838,9 @@ def image_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None) -> R
         image = IMAGE
     if not eng:
         return Result("server_image", "not_checked")
-    if not image_exists(host, eng[0], image):
-        answers = host.run([eng[0], "image", "ls", "-q"])  # an engine that refuses us is no missing image
-        known = image == IMAGE and answers and answers[0] == 0
+    state, _ = startable(host, eng[0], image)
+    if state in ("gone", "unclear"):  # an engine that refuses us is no missing image
+        known = image == IMAGE and state == "gone"
         return Result("server_image", "pass" if known else "not_checked", "no image yet" if known else "")
     try:
         has, source = image_version(host, eng[0], image), source_version(host, cfg.root)
@@ -1232,11 +1245,30 @@ def broker_pin(root: Path) -> tuple[str, str]:
     return pin[1], known[1]
 
 
-def unusable(host: Host, engine: str, env: dict[str, str], root: Path, server: bool = True) -> list[str]:
-    """Why a server from a bundle must not be started with these settings: an image is gone, or is another one than the
-    source or its name says. To be asked before every start: compose stops what runs before it finds out."""
-    never = env.get(PULL_KEY) == "never"
-    if not never and not env.get(BROKER_KEY):
+def startable(host: Host, engine: str, image: str) -> tuple[str, str]:
+    """Whether a server may be started from this server image under this name, and why not. For init, upgrade, rollback
+    and restore, before anything is stopped or written.
+
+    fits     it is there, and is what its name says, if that says a version or the begin of an id
+    other    it is there, but is another one than its name says. A server without a bundle may have that
+    gone     the engine says that there is none: only then may one be built
+    unclear  the engine gave no clear answer, so nothing may be built, named or started"""
+    try:
+        found = image_id(host, engine, image)
+        if not found:
+            return "gone", f"the server image {image} is not on this machine"
+        version, kept = VERSION_TAG.fullmatch(image), KEPT_TAG.fullmatch(image)
+        if version and image_version(host, engine, image, sure=True) != version[1] or kept and found[:12] != kept[1]:
+            return "other", f"the server image {image} is another one than its name says"
+    except NoAnswer as exc:
+        return "unclear", str(exc).rstrip(".")
+    return "fits", ""
+
+
+def unusable(host: Host, engine: str, env: dict[str, str], root: Path) -> list[str]:
+    """Why a server from a bundle must not be started with its broker: that image is gone, or is another one than the
+    source says. To be asked before every start, as `startable`: compose stops what runs before it finds out."""
+    if env.get(PULL_KEY) != "never" and not env.get(BROKER_KEY):
         return []
     faults = []
     try:
@@ -1246,15 +1278,13 @@ def unusable(host: Host, engine: str, env: dict[str, str], root: Path, server: b
         if not found:
             faults.append(f"the broker's image {broker} is not on this machine")
         elif found != wanted and broker != pinned:
-            faults.append(f"the broker's image {broker} is not the one that this folder names")
-        if server and never:
-            image = image_of(env)
-            found = image_id(host, engine, image)
-            version, kept = VERSION_TAG.fullmatch(image), KEPT_TAG.fullmatch(image)
-            if not found:
-                faults.append(f"the server image {image} is not on this machine")
-            elif version and image_version(host, engine, image) != version[1] or kept and found[:12] != kept[1]:
-                faults.append(f"the server image {image} is another one than its name says")
+            version = VERSION_TAG.fullmatch(image_of(env))
+            commit = version[1].split("-")[1] if version else "nogit"
+            faults.append(f"the broker's image {broker} is not the one that this folder names. If the folder was "
+                          "updated, the way without internet is to put it back on the version of the bundle"
+                          + (f" (git checkout {commit})" if commit != "nogit" else ""))
+    except NoAnswer:
+        raise
     except ValueError as exc:
         faults.append(str(exc))
     return faults
@@ -1289,22 +1319,34 @@ def load_images(host: Host, cfg: Config, out) -> bool:
     return True
 
 
-def image_trouble(host: Host, engine: str, cfg: Config, env: dict[str, str], outcome: str) -> str | None:
-    """Why the images of these settings cannot be started, if it is known. Only the one that init builds may be
-    missing, and nothing may be if the server does not download."""
-    image = image_of(env)
-    if faults := unusable(host, engine, env, cfg.root):
+def image_trouble(host: Host, engine: str, cfg: Config, env: dict[str, str], outcome: str,
+                  bundled: bool) -> tuple[str | None, bool]:
+    """(why the images of these settings cannot be started, whether the server image is to be built first). Only the one
+    that init builds may be missing, and nothing may be if the server does not download. `bundled`: it came from a
+    bundle, also if --online has just taken that out of `env`."""
+    image, never = image_of(env), env.get(PULL_KEY) == "never"
+    state, why = startable(host, engine, image)
+    try:
+        faults = unusable(host, engine, env, cfg.root)
+    except NoAnswer as exc:
+        state, why, faults = "unclear", str(exc).rstrip("."), []
+    if state == "unclear":
+        return (f"  {why}; {outcome}, and nothing was built. See what {engine} image ls says, and repair that. Then "
+                "run this again.\n"), False
+    if state == "other" and bundled or state == "gone" and never:
+        faults.append(why)
+    if faults:
         return (f"  {'; '.join(faults)}. This server was installed from a bundle, so nothing is "
-                f"downloaded; {outcome}. Run this again with --bundle and the same bundle, or, with internet, with "
-                "--online.\n")
-    if not image_exists(host, engine, image):
-        return None if image == IMAGE else (
+                f"downloaded; {outcome}. Run this again with --bundle and the same bundle"
+                + (", or, with internet, with --online" if state != "other" else "") + ".\n"), False
+    if state == "gone":
+        return (None, True) if image == IMAGE else (
             f"  the image {image}, which {cfg.env_path} names, is gone; {outcome}. To build {IMAGE} from this source "
-            "tree instead, take the SW_IMAGE line out of that file and run this again.\n")
+            "tree instead, take the SW_IMAGE line out of that file and run this again.\n", False)
     if cfg.timezone and not image_knows_timezone(host, engine, cfg.timezone, image):
         return (f"  the server image does not know the time zone {cfg.timezone}; {outcome}. "
-                "Use its current name, such as America/New_York for US/Eastern.\n")
-    return None
+                "Use its current name, such as America/New_York for US/Eastern.\n"), False
+    return None, False
 
 
 RESTART_DUE = ".broker-restart"  # in the secrets directory while the running broker may not know every account
@@ -1372,6 +1414,7 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     before = secrets_state(cfg.secrets_dir)
     kept = read_env(cfg.env_path) if cfg.env_path.exists() else {}
     image, local = image_of(kept), {k: None for k in (BROKER_KEY, PULL_KEY) if k in kept}
+    bundled = bool(cfg.load) or kept.get(PULL_KEY) == "never"
     if rebuild and kept.get(PULL_KEY) == "never":
         out.write("  --rebuild downloads, and this server was installed from a bundle. With internet, run this with "
                   "--online first. Nothing was changed.\n")
@@ -1386,11 +1429,12 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
         if not load_images(host, cfg, out):
             return 1
         kept |= cfg.pins
-    if start and eng and not rebuild and (
-            trouble := image_trouble(host, eng[0], cfg, kept, "nothing was changed" if not cfg.load else
-                                    "the images were loaded, nothing else was changed")):
-        out.write(trouble)
-        return 1
+    if start and eng and not rebuild:
+        trouble, _ = image_trouble(host, eng[0], cfg, kept, "nothing was changed" if not cfg.load else
+                                   "the images were loaded, nothing else was changed", bundled)
+        if trouble:
+            out.write(trouble)
+            return 1
     if online and local:
         out.write("  downloading the broker's image...\n")
         if not eng or not fetch_image(host, eng[0], broker_pin(cfg.root)[0]):  # else compose would stop what runs first
@@ -1448,13 +1492,16 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
         return 0
 
     image = image_of(env)
-    if not rebuild and (trouble := image_trouble(host, eng[0], cfg, env, "the stack was not started")):
+    bundled |= env.get(PULL_KEY) == "never"
+    trouble, missing = (None, True) if rebuild else image_trouble(host, eng[0], cfg, env, "the stack was not started",
+                                                                  bundled)
+    if trouble:
         out.write(trouble)
         return 1
     if rebuild and in_use(host, eng[0], cfg.project):  # another init was quicker
         out.write("  This server was started meanwhile, so the image was not built anew and nothing was restarted.\n")
         return 1
-    if image == IMAGE and (rebuild or not image_exists(host, eng[0], image)):  # never over the name of a release
+    if image == IMAGE and missing:  # never over the name of a release
         out.write("  building the image: this downloads the python base image and its packages from the network, "
                   "and takes a while on a first run...\n")
         version = source_version(host, cfg.root)
@@ -1463,7 +1510,8 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
             out.write(f"The image build failed. Run it by hand to see why: SW_BUILD_VERSION={version} "
                       f"{' '.join(eng[1])} -f compose.secure.yml --profile {cfg.profile} build\n")
             return 1
-        if trouble := image_trouble(host, eng[0], cfg, env, "the stack was not started"):
+        trouble, _ = image_trouble(host, eng[0], cfg, env, "the stack was not started", bundled)
+        if trouble:
             out.write(trouble)
             return 1
     else:
@@ -1471,7 +1519,8 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
                   "scripts/server_upkeep.py upgrade\n")
         if (look := image_check(host, cfg, eng)).status == "warn":
             out.write(f"  ATTENTION, the server may run other code than this folder: {look.detail}.\n  {look.fix}\n")
-    done = compose(host, eng, cfg, "up", "-d", *["--no-build"] * (env.get(PULL_KEY) == "never"), env=env)
+    # it is there. Compose would look again, and takes an unclear answer for a missing image that it has to build
+    done = compose(host, eng, cfg, "up", "-d", "--no-build", env=env)
     if not done or done[0] != 0:
         out.write("The stack did not start. " + (
             "What ran before may be stopped; no data was lost. Run this again with --bundle and the same bundle: that "
@@ -1578,15 +1627,22 @@ def in_use(host: Host, engine: str, project: str) -> bool:
     return bool(boxes[1].strip()) or any(v.startswith(f"{project}_") for v in volumes[1].split())
 
 
-def image_version(host: Host, engine: str, image: str) -> str | None:
-    """The source version that the image was built with; None if it carries none."""
+class NoAnswer(ValueError):
+    """The engine did not say what was asked, which is no "no"."""
+
+
+def image_version(host: Host, engine: str, image: str, sure: bool = False) -> str | None:
+    """The source version that the image was built with; None if it carries none, or, unless `sure`, if the engine
+    does not say."""
     got = host.run([engine, "image", "inspect", "--format", "{{json .Config.Env}}", image])
+    if sure and (not got or got[0]):
+        raise NoAnswer(f"{engine} did not say which version the image {image} is.")
     found = re.search(r'"SW_VERSION=([0-9A-Za-z.-]{1,60})"', got[1]) if got and got[0] == 0 else None
     return found[1] if found and found[1] != "unknown" else None
 
 
 def image_id(host: Host, engine: str, image: str) -> str | None:
-    """None only if the engine says that there is no such image. ValueError if it gives no clear answer: whoever took
+    """None only if the engine says that there is no such image. NoAnswer if it gives no clear answer: whoever took
     that for a free name would move somebody's image."""
     got = host.run([engine, "image", "inspect", "--format", "{{.Id}}", image])
     if got and got[0] == 0 and (found := re.match(r"(?:sha256:)?([0-9a-f]{64})\s", got[1] + "\n")):
@@ -1595,14 +1651,12 @@ def image_id(host: Host, engine: str, image: str) -> str | None:
         gone = (host.run([engine, "image", "exists", image]) or (None,))[0] == 1
     else:
         gone = bool(got and "no such image" in got[1].lower())
+        if got and got[0] and not gone:  # the words differ between versions, and where docker is podman
+            listed = host.run([engine, "image", "ls", "-q", "--filter", f"reference={image}"])
+            gone = bool(listed and listed[0] == 0 and not listed[1].strip())
     if not gone:
-        raise ValueError(f"{engine} did not say whether it has the image {image}.")
+        raise NoAnswer(f"{engine} did not say whether it has the image {image}.")
     return None
-
-
-def image_exists(host: Host, engine: str, image: str = IMAGE) -> bool:
-    got = host.run([engine, "image", "inspect", image])
-    return bool(got and got[0] == 0)
 
 
 # ---------------------------------------------------------------- command line

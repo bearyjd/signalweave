@@ -202,6 +202,56 @@ def test_an_archive_holds_nothing_that_podman_did_not_write(tmp_path):
     assert ob.image_in(path) is None
 
 
+HIDDEN = {"oci-layout": b'{"imageLayoutVersion": "1.0.0"}', "index.json": b"{}", "blobs/sha256/" + "a" * 64: b"{}"}
+
+
+def raw(name, content=b"", kind=tarfile.REGTYPE, size=None, link="", v7=False):
+    """One entry as bytes. `v7`: an old header, with letters in a field that it does not use."""
+    entry = tarfile.TarInfo(name)
+    entry.type, entry.size, entry.linkname = kind, len(content) if size is None else size, link
+    head = bytearray(entry.tobuf(tarfile.USTAR_FORMAT))
+    if v7:
+        head[257:265], head[329:337] = bytes(8), b"letters\0"
+        head[148:156] = b" " * 8
+        head[148:156] = f"{sum(head):06o}\0 ".encode()
+    return bytes(head) + content + bytes(-len(content) % 512)
+
+
+@pytest.mark.parametrize("case", ["a second gzip member", "headers that Python takes for the end",
+                                  "a link that says it has data", "a sparse file", "too many zeros", "text behind"])
+def test_an_archive_ends_for_podman_where_it_ends_for_us(tmp_path, case):
+    """podman 5.7.0 reads on in the first two, and gives the name in them to an image."""
+    ours, path, end = config("1.2-0"), tmp_path / "a", bytes(1024)
+    clean = archive(ours).rstrip(b"\0")
+    clean += bytes(-len(clean) % 512)
+    more = b"".join(raw(n, c) for n, c in HIDDEN.items())
+    old = b"".join(raw(n, c, v7=True) for n, c in HIDDEN.items())
+    link = "f" * 64 + "/layer.tar"
+    path.write_bytes(gzip.compress(clean + end))
+    assert ob.image_in(path).ident == sha(ours)
+    path.write_bytes(gzip.compress(clean + bytes(ob.SMALL)))
+    assert ob.image_in(path).ident == sha(ours)
+    path.write_bytes(gzip.compress(clean + raw(link, kind=tarfile.SYMTYPE, link="../" + LAYER) + end))
+    assert ob.image_in(path).ident == sha(ours)
+    path.write_bytes({
+        "a second gzip member": gzip.compress(clean) + gzip.compress(more + end),
+        "headers that Python takes for the end": gzip.compress(clean + old + end),
+        "a link that says it has data": gzip.compress(
+            clean + raw(link, kind=tarfile.SYMTYPE, link="../" + LAYER, size=len(old)) + old + end),
+        "a sparse file": gzip.compress(clean + raw("f" * 64 + ".tar", b"x", tarfile.GNUTYPE_SPARSE) + end),
+        "too many zeros": gzip.compress(clean + bytes(ob.SMALL + 1)),
+        "text behind": gzip.compress(clean + end + b"x")}[case])
+    assert ob.image_in(path) is None
+
+
+def test_every_layer_that_an_archive_names_is_in_it(tmp_path):
+    path = tmp_path / "a"
+    for layers, good in (([LAYER, LAYER], True), ([LAYER, "f" * 64 + ".tar"], False), ([[LAYER]], False),
+                         (["e" * 64 + "/layer.tar"], False)):
+        path.write_bytes(gzip.compress(archive(config("1.2-0"), Layers=layers)))
+        assert (ob.image_in(path) is not None) is good, layers
+
+
 def test_nothing_that_git_ignores_gets_into_the_image(maker, tmp_path):
     (maker / ".gitignore").write_text("*.env\n__pycache__/\n")
     (maker / "apps/edge/__pycache__").mkdir(parents=True)
@@ -660,7 +710,9 @@ def test_what_a_start_asks_of_the_images(new):
     env, ident = settings(h), bundle.loads()[0][1]
 
     def faults(**more):
-        return si.unusable(h, "podman", {**env, **more}, ob.ROOT)
+        now = {**env, **more}
+        state, why = si.startable(h, "podman", si.image_of(now))
+        return si.unusable(h, "podman", now, ob.ROOT) + [why] * (state != "fits")
     assert faults() == [] == si.unusable(h, "podman", {}, ob.ROOT)
     for kept, good in ((ident[:12], True), ("0" * 12, False)):
         h.images[f"signalweave:kept-{kept}"] = ident
@@ -669,8 +721,7 @@ def test_what_a_start_asks_of_the_images(new):
     assert faults(SW_IMAGE="mine") == []
     assert len(faults(SW_IMAGE="gone")) == 1 and len(faults(SW_IMAGE="gone", SW_BROKER_IMAGE="gone")) == 2
     # the line about downloads is gone, and compose would still look for the local broker
-    assert faults(SW_IMAGE="gone", SW_BROKER_IMAGE="gone", SW_PULL="") == [
-        "the broker's image gone is not on this machine"]
+    assert faults(SW_BROKER_IMAGE="gone", SW_PULL="") == ["the broker's image gone is not on this machine"]
     h.images[PINNED] = "a" * 64  # on arm64 it has another id, and the digest in the name says enough
     assert faults(SW_BROKER_IMAGE="") == []
 
@@ -699,6 +750,51 @@ def test_a_folder_that_was_changed_is_not_installed_from(new, monkeypatch, chang
     code, text = init(h, "--check", "--bundle", bundle.path)
     assert code == 1 and change in text and "setup.toml" not in text
     assert init(h, "--bundle", bundle.path)[0] == 1 and not h.changes()
+
+
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+def test_a_change_that_git_was_told_not_to_see_is_named(new, flag):
+    h, bundle = new
+    git(ob.ROOT, "update-index", flag, "compose.secure.yml")
+    with (ob.ROOT / "compose.secure.yml").open("a") as f:
+        f.write("# another image\n")
+    assert git(ob.ROOT, "status", "--porcelain") in (None, "")
+    code, text = init(h, "--bundle", bundle.path)
+    assert code == 1 and "compose.secure.yml" in text and "git ls-files -v" in text and not h.changes()
+
+
+def test_a_git_that_does_not_list_its_files(new, monkeypatch):
+    h, bundle = new
+    run = h.run
+    for answer in (None, (1, "")):
+        monkeypatch.setattr(h, "run", lambda cmd, *a, answer=answer, **k:
+                            answer if "ls-files" in cmd else run(cmd, *a, **k))
+        code, text = init(h, "--check", "--bundle", bundle.path)
+        assert code == 1 and "git did not say" in text
+
+
+def test_a_podman_without_an_answer_is_no_fault_of_the_bundle(new, monkeypatch):
+    h, bundle = new
+    run = h.run
+    monkeypatch.setattr(h, "run", lambda cmd, *a, **k: (125, "locked") if cmd[1] == "image" else run(cmd, *a, **k))
+    code, text = init(h, "--bundle", bundle.path)
+    assert code == 1 and "podman did not say" in text and "podman image ls" in text and not h.changes()
+    assert "Copy the bundle again" not in text
+
+
+@pytest.mark.parametrize(("holds", "detail"), [
+    ("127.0.0.1:8883->8883/tcp", "8883"), ("127.0.0.2:8883->8883/tcp", None), ("0.0.0.0:8883->8883/tcp", None),
+    ("[::]:8883->8883/tcp", None), (":::8883->8883/tcp", None), ("0.0.0.0:8884->8883/tcp", "8883"),
+    ("127.0.0.2:8884->8883/tcp, 127.0.0.1:8883->1/tcp", "8883")])
+def test_a_port_is_ours_only_on_the_address_that_we_hold(tmp_path, monkeypatch, holds, detail):
+    h = FakeHost(tmp_path)
+    h.own |= {"127.0.0.2"}
+    h.busy, run = {("127.0.0.2", 8883)}, h.run
+    monkeypatch.setattr(h, "run", lambda cmd, *a, **k: (0, holds) if "{{.Ports}}" in cmd else run(cmd, *a, **k))
+    row = next(r for r in si.preflight(h, si.Config(tmp_path / "s", env_file=tmp_path / "e", bind="127.0.0.2"))
+               if r.id == "ports")
+    assert (row.status, row.data["busy"]) == ("fail" if detail else "warn", [8883])
+    assert not detail or row.detail == detail
 
 
 def test_a_first_start_that_was_cut_off_holds_its_own_ports(new, monkeypatch):
@@ -749,9 +845,108 @@ def test_online_fetches_the_broker_first(new):
     assert code == 0 and "may download again" in text and h.changes()[0] == f"podman pull {PINNED}"
     now = settings(h)
     assert "SW_PULL" not in now and "SW_BROKER_IMAGE" not in now and now["SW_IMAGE"] == bundle.loads()[0][2]
-    assert "SW_PULL" not in h.envs[-1] and h.changes()[-1].endswith("up -d")
+    assert "SW_PULL" not in h.envs[-1] and h.changes()[-1].endswith("up -d --no-build")
     h.argv.clear()
     assert init(h, "--online")[0] == 0 and not any("pull" in c for c in h.changes())
+
+
+def test_an_image_that_is_not_what_its_name_says_is_not_started(new):
+    """Also not with --online, which would take away the settings that say where the server came from."""
+    h, bundle = new
+    init(h, "--bundle", bundle.path)
+    before = (h.tmp / "signalweave.env").read_bytes()
+    h.version = "9.9.9-" + "0" * 12
+    for words in ([], ["--online"]):
+        h.argv.clear()
+        code, text = init(h, *words)
+        assert code == 1 and "is another one than its name says" in text and "nothing was changed" in text, text
+        assert "with --online" not in text
+        assert not h.changes() and (h.tmp / "signalweave.env").read_bytes() == before
+    # a server without a bundle is told, and goes on as before
+    for key in ("SW_PULL", "SW_BROKER_IMAGE"):
+        si.set_env_value(h.tmp / "signalweave.env", key, None)
+    code, text = init(h)
+    assert code == 0 and "ATTENTION" in text
+
+
+@pytest.mark.parametrize("engine", ["podman", "docker"])
+@pytest.mark.parametrize("named", [None, "signalweave:1-abc"])
+def test_an_unclear_answer_never_leads_to_a_build(tmp_path, monkeypatch, engine, named):
+    """The image is there, but the engine cannot read it now. Also on a server without a bundle."""
+    h = FakeHost(tmp_path)
+    h.tools = h.tools - {"podman", "podman-compose"} | {engine, f"{engine}-compose"}
+    if named:
+        init(h, "--no-start")
+        si.set_env_value(tmp_path / "signalweave.env", "SW_IMAGE", named)
+    run = h.run
+
+    def locked(cmd, *a, **k):
+        if cmd == ["docker", "compose", "version"]:
+            return 0, "2"
+        if cmd[1:3] == ["image", "ls"]:
+            return 0, "0123456789ab\n"
+        return (125, "Error: storage") if cmd[1] == "image" else run(cmd, *a, **k)
+    monkeypatch.setattr(h, "run", locked)
+    h.argv.clear()
+    code, text = init(h)
+    assert code == 1 and f"{engine} did not say whether it has the image" in text and "nothing was built" in text, text
+    assert not [a for a in h.argv if "build" in a or "up" in a]
+
+
+def test_compose_does_not_look_for_the_image_again(tmp_path):
+    """It takes an error for a missing image, and would build over the name."""
+    h = FakeHost(tmp_path)
+    assert init(h)[0] == 0
+    assert [a[-3:] for a in h.argv if "up" in a] == [["up", "-d", "--no-build"]]
+
+
+@pytest.mark.parametrize(("inspect", "ls", "gone"), [
+    ((1, "Error: No such image: x"), None, True), ((1, "Error: x: image not known"), (0, "\n"), True),
+    ((1, "Error: storage"), (0, "0123456789ab\n"), False), ((1, "Error: storage"), (1, ""), False),
+    ((1, "Error: storage"), None, False), ((0, "odd"), (0, ""), False), (None, (0, ""), False)])
+def test_docker_says_in_two_ways_that_an_image_is_not_there(tmp_path, inspect, ls, gone):
+    h = SimpleNamespace(run=lambda cmd, **k: inspect if cmd[2] == "inspect" else ls)
+    assert (si.startable(h, "docker", "x")[0] == "gone") is gone
+
+
+def test_what_the_shared_check_answers():
+    ident, name = "1" * 64, "signalweave:1.2-" + "a" * 12
+
+    def asked(image, env=(0, '["SW_VERSION=1.2-aaaaaaaaaaaa"]')):
+        host = SimpleNamespace(run=lambda cmd, **k: env if "Env" in cmd[4] else (0, ident))
+        return si.startable(host, "podman", image)
+    for prefix in ("", "localhost/"):
+        assert asked(prefix + name) == ("fits", "")
+        assert asked(prefix + name, (0, "[]"))[0] == "other"
+        assert asked(prefix + name, (125, ""))[0] == asked(prefix + name, None)[0] == "unclear"
+        assert asked(f"{prefix}signalweave:kept-{'1' * 12}")[0] == "fits"
+        assert asked(f"{prefix}signalweave:kept-{'2' * 12}")[0] == "other"
+    assert asked("mine", (125, ""))[0] == "fits"
+    for silent in (None, (125, '["SW_VERSION=1.2-aaaaaaaaaaaa"]')):
+        assert si.image_version(SimpleNamespace(run=lambda *a, silent=silent, **k: silent), "podman", name) is None
+
+
+def test_a_folder_that_does_not_name_its_broker_starts_no_server_from_a_bundle(new):
+    h, bundle = new
+    init(h, "--bundle", bundle.path)
+    (ob.ROOT / "infrastructure/docker/broker-images.txt").write_text("")
+    h.argv.clear()
+    code, text = init(h)
+    assert code == 1 and "does not say which broker image it uses" in text and not h.changes()
+
+
+def test_a_folder_with_a_newer_broker_names_the_way_without_internet(new):
+    h, bundle = new
+    init(h, "--bundle", bundle.path)
+    h.images[bundle.loads()[1][2]] = "7" * 64
+    h.argv.clear()
+    code, text = init(h)
+    commit = bundle.version.split("-")[1]
+    assert code == 1 and "without internet" in text and f"(git checkout {commit})" in text and not h.changes()
+    si.set_env_value(h.tmp / "signalweave.env", "SW_IMAGE", "signalweave:1.2-nogit")
+    h.images["signalweave:1.2-nogit"] = "7" * 64
+    code, text = init(h)
+    assert code == 1 and "without internet" in text and "git checkout" not in text
 
 
 def test_online_does_nothing_if_the_server_image_is_gone(new):
@@ -937,6 +1132,119 @@ def test_another_broker_under_our_name_is_not_started(bundled):
         code, text = cli(bundled, *words)
         assert code == 1 and "not the one that this folder names" in text
         untouched(bundled, before, text)
+
+
+LIAR = "signalweave:1.2-" + "b" * 12  # an image under the name of a version that it does not have
+
+
+def test_a_name_with_the_begin_of_another_id_is_not_taken(server):  # noqa: F811
+    """Also on a server without a bundle: it was asked for by name."""
+    server.images["signalweave:kept-" + "0" * 12] = server.images[NEW]
+    before = server.state_of(), (server.tmp / "signalweave.env").read_bytes()
+    code, text = cli(server, "upgrade", "--image", "signalweave:kept-" + "0" * 12)
+    assert code == 1 and "is another one than its name says" in text and "Nothing was changed" in text
+    untouched(server, before, text)
+    server.images["signalweave:kept-" + "2" * 12] = server.images[NEW]
+    assert cli(server, "upgrade", "--image", "signalweave:kept-" + "2" * 12)[0] == 0
+
+
+def test_an_interrupt_while_the_older_image_is_looked_for(server):  # noqa: F811
+    assert cli(server, "upgrade", "--image", NEW)[0] == 0
+    [backup] = (server.tmp / "backups").iterdir()
+    server.images["its name moved"], server.images[OLD] = server.images[OLD], ("8" * 64, None, True, None)
+
+    def press(h):
+        if h.argv[-1][-1] == "1" * 64:
+            os.kill(os.getpid(), signal.SIGINT)
+            return 125, ""
+    server.fail["podman image"] = press
+    text = cli(server, "rollback", backup)[1]
+    assert "Interrupted" in text and "did not say" not in text
+
+
+def test_an_image_that_goes_away_after_it_was_chosen(bundled, monkeypatch):
+    before = bundled.state_of(), (bundled.tmp / "signalweave.env").read_bytes()
+    assert "none is pulled" in cli(bundled, "upgrade", "--image", "signalweave:none")[1]
+    monkeypatch.setattr(su.Upkeep, "given_image", lambda self, name: name)
+    code, text = cli(bundled, "upgrade", "--image", "signalweave:none")
+    assert code == 1 and "signalweave:none is not on this machine. Nothing was changed. With internet" in text
+    untouched(bundled, before, text)
+    cli(bundled, "backup")
+    [backup] = (bundled.tmp / "backups").iterdir()
+    bundled.services = {}
+    code, text = cli(bundled, "restore", backup, "--project", "again", "--secrets", bundled.tmp / "s2", "--api-port",
+                     "9443", "--mqtt-port", "9883", "--online", "--image", "signalweave:none", env="new.env")
+    assert code == 1 and "signalweave:none is not on this machine. Nothing was changed." in text
+    assert "With internet" not in text and not (bundled.tmp / "s2").exists()
+
+
+@pytest.mark.parametrize("from_bundle", [True, False])
+@pytest.mark.parametrize("dry", [[], ["--dry-run"]])
+def test_no_way_back_to_an_image_that_is_not_what_its_name_says(bundled, from_bundle, dry):
+    bundled.images[LIAR] = ("3" * 64, "0.1-" + "c" * 12, True, None)
+    path = bundled.tmp / "signalweave.env"
+    if not from_bundle:
+        for key in ("SW_PULL", "SW_BROKER_IMAGE"):
+            si.set_env_value(path, key, None)
+    si.set_env_value(path, "SW_IMAGE", LIAR)
+    bundled.begin(LIAR)
+    before = bundled.state_of(), path.read_bytes()
+    code, text = cli(bundled, "upgrade", "--image", NEW, *dry)
+    assert code == (1 if from_bundle else 0), text
+    if from_bundle:
+        assert "is another one than its name says" in text and f"podman untag localhost/{LIAR}" in text
+        untouched(bundled, before, text)
+
+
+def test_a_rollback_to_an_image_that_lost_its_version(bundled):
+    path = bundled.tmp / "signalweave.env"
+    bundled.images[LIAR] = ("3" * 64, LIAR.partition(":")[2], True, None)
+    si.set_env_value(path, "SW_IMAGE", LIAR)
+    bundled.begin(LIAR)
+    assert cli(bundled, "upgrade", "--image", NEW)[0] == 0
+    [backup] = (bundled.tmp / "backups").iterdir()
+    bundled.images[LIAR] = ("3" * 64, "0.1-" + "c" * 12, True, None)
+    before = bundled.state_of(), path.read_bytes()
+    bundled.argv.clear()
+    code, text = cli(bundled, "rollback", backup)
+    assert code == 1 and "is another one than its name says" in text and "Nothing was changed" in text
+    untouched(bundled, before, text)
+    # the way that the message names: the image without that name gets one of its own
+    bundled.images["other"] = bundled.images.pop(LIAR)
+    bundled.fail["podman tag"] = lambda h: h.images.update({"signalweave:kept-" + "3" * 12: h.images["other"]})
+    code, text = cli(bundled, "rollback", backup)
+    assert code == 0 and settings(bundled)["SW_IMAGE"] == "localhost/signalweave:kept-" + "3" * 12, text
+
+
+@pytest.mark.parametrize("words", [[], ["--online"], ["--image", "signalweave:kept-" + "0" * 12]])
+def test_a_restore_writes_no_image_that_init_refuses(bundled, words):
+    bundled.images[LIAR] = ("3" * 64, "0.1-" + "c" * 12, True, None)
+    bundled.images["signalweave:kept-" + "0" * 12] = bundled.images[NEW]
+    si.set_env_value(bundled.tmp / "signalweave.env", "SW_IMAGE", LIAR)
+    bundled.begin(LIAR)
+    cli(bundled, "backup")
+    [backup] = (bundled.tmp / "backups").iterdir()
+    bundled.services = {}
+    code, text = cli(bundled, "restore", backup, "--project", "again", "--secrets", bundled.tmp / "s2", "--api-port",
+                     "9443", "--mqtt-port", "9883", *words, env="new.env")
+    assert code == 1 and "is another one than its name says" in text and "Nothing was changed" in text, text
+    assert not (bundled.tmp / "s2").exists() and not (bundled.tmp / "new.env").exists()
+
+
+@pytest.mark.parametrize(("words", "silent"), [
+    (["upgrade", "--image", NEW], "localhost/signalweave-broker:9"), (["upgrade", "--image", NEW], NEW),
+    (["rollback"], "localhost/signalweave-broker:9"), (["rollback"], OLD)])
+def test_a_podman_without_an_answer_stops_every_command(bundled, words, silent):
+    if words == ["rollback"]:
+        assert cli(bundled, "upgrade", "--image", NEW)[0] == 0
+        words = [*words, *(bundled.tmp / "backups").iterdir()]
+    before = bundled.state_of(), (bundled.tmp / "signalweave.env").read_bytes()
+    bundled.argv.clear()
+    bundled.fail["podman image"] = lambda h: (125, "locked") if h.argv[-1][-1].removeprefix(
+        "localhost/") in (silent.removeprefix("localhost/"), h.images[silent][0]) else None
+    code, text = cli(bundled, *words)
+    assert code == 1 and "podman did not say" in text and "Nothing was changed" in text, text
+    untouched(bundled, before, text)
 
 
 def test_the_commands_to_type_never_build(bundled):

@@ -222,9 +222,11 @@ TARGETS: dict[str, Target] = {
                              ("remote", "ask_the_pi", "from_bundle", "detector_model", "bundle")),
     "offline_init": Target("scripts/signalweave_init.py", ("tests/test_offline_server.py",),
                            ("bundle_check", "pins", "broker_pin", "unusable", "fetch_image", "load_images",
-                            "set_env_values", "image_id", "own_ports", "changed_files")),
+                            "set_env_values", "image_id", "image_version", "own_ports", "changed_files", "startable",
+                            "image_trouble")),
     "offline_upkeep": Target("scripts/server_upkeep.py", ("tests/test_offline_server.py",),
-                             ("nothing_to_download", "go_online", "known_id", "local", "start_line")),
+                             ("nothing_to_download", "go_online", "known_id", "local", "start_line", "chosen",
+                              "startable", "given_image")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
@@ -235,6 +237,7 @@ EQUIVALENT: dict[str, str] = {
     **{f"lines_camera:CameraAdapter.apply_remote:{how}:self._tell_tracker(*self.tracker.zones, *zones)#1":
        "each look at a picture tells the tracker before it uses it, and pushed zones are never among the protected"
        for how in ("drop", "swap")},
+    "offline_bundle:image_in:const:1#1": "one byte more than allowed is enough to see, two are as good",
     "lines:<module>:const:1e-09#1": "how much the arithmetic may be off: any tiny number will do",
     **{f"lines:Line.between:cmp:-END <= along <= 1 + END#{k}": "the tiny room for the arithmetic, to its last digit"
        for k in (1, 2)},

@@ -634,7 +634,7 @@ def test_an_image_that_was_refused_is_not_used_by_the_next_try(server):
         assert code == 1 and "does not carry the version" in text and server.started == 0, text
     name = f"signalweave:{su.si.source_version(server)}"
     code, text = cli(server, "upgrade", "--image", name)
-    assert code == 1 and "says that it is another version" in text and server.started == 0, text
+    assert code == 1 and "is another one than its name says" in text and server.started == 0, text
     del server.git["stale"]
     code, text = cli(server, "upgrade")
     assert code == 0 and f"reports version {name.partition(':')[2]}" in text, text
@@ -646,7 +646,8 @@ def test_a_restore_does_not_use_a_refused_image_either(server, made):
     server.git["stale"] = True
     for extra in ([], [], ["--image", f"signalweave:{su.si.source_version(server)}"]):
         code, text = restore(server, made, *extra)
-        assert code == 1 and "version" in text and not server.services and not (server.tmp / "s2").exists(), text
+        assert code == 1 and ("another one than its name says" if extra else "version") in text and not server.services
+        assert not (server.tmp / "s2").exists(), text
 
 
 def newer(h, numbers, marker):

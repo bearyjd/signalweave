@@ -249,26 +249,39 @@ TEXT = re.compile(r"manifest\.json|repositories|[0-9a-f]{64}(\.json|/json|/VERSI
 def image_in(path: Path) -> Image | None:
     """The one image without a name in an archive of podman; None if it is anything else. A name in it would take that
     name away from an image of this machine. So there may be nothing but what `podman save` writes: podman also reads
-    ./manifest.json, and a second format beside this one. That the layers are those of this id, it checks itself."""
-    texts, names = {}, set()
+    ./manifest.json, and a second format beside this one. That the layers are those of this id, it checks itself.
+
+    podman and Python do not agree on where an archive ends or on every header. So each entry has to be one plain
+    header and its data, right behind the one before, and behind the last there may be only a few zeros."""
+    texts, names, layers, end = {}, set(), set(), 0
     try:
-        with tarfile.open(path, "r|gz") as tar:
-            for entry in tar:
-                if entry.name in names or entry.pax_headers:
-                    return None
-                names.add(entry.name)
-                if entry.isfile() and TEXT.fullmatch(entry.name) and entry.size <= 16 * SMALL:
-                    texts[entry.name] = tar.extractfile(entry).read()
-                elif not (entry.isfile() and re.fullmatch(r"[0-9a-f]{64}\.tar", entry.name)
-                          or entry.issym() and re.fullmatch(r"[0-9a-f]{64}/layer\.tar", entry.name)
-                          and re.fullmatch(r"\.\./[0-9a-f]{64}\.tar", entry.linkname)):
-                    return None
+        with gzip.open(path) as whole:
+            with tarfile.open(fileobj=whole, mode="r|") as tar:
+                for entry in tar:
+                    if entry.name in names or (entry.offset, entry.offset_data) != (end, end + tarfile.BLOCKSIZE):
+                        return None
+                    names.add(entry.name)
+                    end = entry.offset_data + -(-entry.size // tarfile.BLOCKSIZE) * tarfile.BLOCKSIZE
+                    plain = entry.type == tarfile.REGTYPE
+                    if plain and TEXT.fullmatch(entry.name) and entry.size <= 16 * SMALL:
+                        texts[entry.name] = tar.extractfile(entry).read()
+                    elif plain and re.fullmatch(r"[0-9a-f]{64}\.tar", entry.name):
+                        layers.add(entry.name)
+                    elif not (entry.issym() and not entry.size and re.fullmatch(r"[0-9a-f]{64}/layer\.tar", entry.name)
+                              and re.fullmatch(r"\.\./[0-9a-f]{64}\.tar", entry.linkname)):
+                        return None
+            whole.seek(end)  # reads it a second time
+            rest = whole.read(SMALL + 1)
+            if len(rest) > SMALL or rest.strip(b"\0"):
+                return None
         if json.loads(texts["repositories"]) != {}:  # names, as older programs write them
             return None
         [listed] = json.loads(texts["manifest.json"])
         config = texts[listed["Config"]]
         ident, about = hashlib.sha256(config).hexdigest(), json.loads(config)
         if set(listed) != {"Config", "RepoTags", "Layers"} or listed["RepoTags"] or listed["Config"] != f"{ident}.json":
+            return None
+        if not set(listed["Layers"]) <= layers:
             return None
         says = [v.removeprefix("SW_VERSION=") for v in about["config"]["Env"] if v.startswith("SW_VERSION=")]
         return Image(ident, f"{about['os']}/{about['architecture']}", says[0] if says else None)
