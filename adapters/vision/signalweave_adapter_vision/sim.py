@@ -11,10 +11,12 @@ from datetime import datetime, timedelta, timezone
 from signalweave_sdk import Capabilities
 from signalweave_sdk.simulated import SimulatedAdapter
 
+from .lines import parse_lines
 from .zones import parse_zones
 
 # Relative arrival weight by UTC hour (a commuter-ish household).
 HOUR_WEIGHT = [0.1] * 6 + [1, 3, 4, 1, 1, 1, 2, 1, 1, 2, 3, 4, 3, 2, 1, 0.5, 0.3, 0.2]
+TO_LINE = timedelta(seconds=4)  # between a line and the zone
 CATEGORIES = ["sedan", "suv", "pickup", "van", "motorcycle"]
 COLORS = ["white", "black", "gray", "blue", "red", "silver"]
 
@@ -27,28 +29,36 @@ class SimVision(SimulatedAdapter):
         self._pending: list[tuple[datetime, str, dict, str]] = []
         self._planned_days: set = set()
         self._inside: set[str] = set()  # entries reported, exit still owed
+        self._lines = parse_lines(self.config.get("lines", []))
+        self._leaving: list[datetime] = []  # when a vehicle that has left passes the lines
 
     def capabilities(self) -> Capabilities:
         return Capabilities(
             ("vision.vehicle.entered", "vision.vehicle.exited", "vision.person.detected"),
             timestamp_precision_ms=200.0, notes="simulated; no identity, no plates")
 
-    remote_settings = frozenset({"zones"})
+    remote_settings = frozenset({"zones", "lines"})
     _DEFAULT_ZONES = (("driveway", [0, 0.5, 1, 0.5, 1, 1, 0, 1]), ("walkway", [0.6, 0.2, 0.9, 0.2, 0.9, 0.5, 0.6, 0.5]))
 
     def check_remote(self, key, value):
-        if key != "zones":
+        if key not in self.remote_settings:
             raise ValueError(f"{key} cannot be changed remotely")
-        parse_zones(value)
+        (parse_lines if key == "lines" else parse_zones)(value)
 
     def apply_remote(self, key, value):
         self.check_remote(key, value)
+        if key == "lines":
+            self._lines = parse_lines(value)
+            return
         kept = [z for z in self.describe_zones() if z[0] in self.protected_zones]
         self._zones = kept + [(z.name, [v for p in z.polygon for v in p]) for z in parse_zones(value)
                               if z.name not in self.protected_zones]
 
     def describe_zones(self):
         return list(getattr(self, "_zones", self._DEFAULT_ZONES))
+
+    def describe_lines(self):
+        return [(line.name, [*line.start, *line.end]) for line in self._lines]
 
     def _plan_day(self, day) -> None:
         if day in self._planned_days:
@@ -81,6 +91,7 @@ class SimVision(SimulatedAdapter):
 
     def on_outage(self, now: datetime) -> None:
         self._plan_day(now.date())
+        self._leaving.clear()
         # detections during an outage are lost, except exits of vehicles already reported present
         self._pending = [p for p in self._pending if p[0] > now
                          or (p[1] == "vision.vehicle.exited" and p[2]["track_id"] in self._inside)]
@@ -93,15 +104,26 @@ class SimVision(SimulatedAdapter):
         self._pending = [p for p in self._pending if p[0] > now]
         events = []
         for t, etype, meta, zone in due:
-            if any(start <= t < end for start, end in self._outages):
+            if late := any(start <= t < end for start, end in self._outages):
                 t = now  # noticed only after recovery
             if etype == "vision.vehicle.entered":
                 self._inside.add(meta["track_id"])
+                events += [] if late else self._pass_lines("crossed_in", t - TO_LINE)
             elif etype == "vision.vehicle.exited":
                 self._inside.discard(meta["track_id"])
+                self._leaving += [] if late else [t + TO_LINE]
             events.append(self.mk(
                 etype, t, zone=zone, confidence=round(self.rng.uniform(0.7, 0.99), 2),
                 stage="derived", retention_category="standard", privacy_class="sensitive",
                 timestamp_uncertainty_ms=200.0, metadata=meta))
+        gone = [t for t in self._leaving if t <= now]
+        self._leaving = [t for t in self._leaving if t > now]
+        events += [e for t in gone for e in self._pass_lines("crossed_out", t)]
         self.health.events_emitted += len(events)
         return events
+
+    def _pass_lines(self, way: str, when: datetime) -> list:
+        """A vehicle passes every line. Nothing here draws from `rng`: the visits are the same without a line."""
+        return [self.mk(f"vision.vehicle.{way}", when, zone=line.name, confidence=0.9, stage="derived",
+                        retention_category="standard", privacy_class="sensitive", timestamp_uncertainty_ms=200.0,
+                        metadata={}) for line in self._lines]

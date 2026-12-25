@@ -9,7 +9,8 @@ Tracking compares consecutive frames, so it needs several a second: once a poll 
 processed one frame per `poll`, stamped with the poll's time.
 
 config: source (device index, path or URL), detector ("yolox" | "motion"), model (ONNX path),
-zones / masks ([{name, polygon}]), preview_path, preview_period_s, min_hits, max_age_s,
+zones / masks ([{name, polygon}]), lines ([{name, points}], EXPERIMENTAL: lines.py),
+preview_path, preview_period_s, min_hits, max_age_s,
 hit_period_s (the seconds one `min_hits` frame stands for, default 1; files count
 frames, default 0), max_fps (live sources only), view_checks (any of "frozen", "blocked" and "moved", default []; live
 sources only, EXPERIMENTAL: view.py).
@@ -33,6 +34,7 @@ from signalweave_sdk import Capabilities, Reason, SensorAdapter, not_after, seco
 
 from .coverage import Coverage, box_masked
 from .detector import MotionDetector, YoloxDetector
+from .lines import parse_lines
 from .tracker import Tracker, Transition
 from .view import CHECKS, FAULTS, PERIOD_S, REPEATS, REPEATS_STREAM, Frozen, View
 from .zones import Blackout, Zone, parse_zones
@@ -188,6 +190,13 @@ class CameraAdapter(SensorAdapter):
                                hit_period_s=float(self.config.get("hit_period_s", 1.0 if self._is_live() else 0.0)))
         if not 0 <= self.tracker.hit_period_s < float("inf"):
             raise ValueError("hit_period_s must be a number of seconds, 0 or more")
+        if lines := parse_lines(self.config.get("lines", [])):
+            if self._only_motion():
+                log.warning("%s: a camera that only looks for motion counts at no line", self.sensor_id)
+                lines = []
+            if {line.name for line in lines} & {z.name for z in zones}:
+                raise ValueError("a line needs another name than a zone")
+        self.tracker.lines.lines = lines
         self._detector = detector
         self._reader: _LiveReader | None = None
         self._worker: _LiveWorker | None = None
@@ -232,20 +241,32 @@ class CameraAdapter(SensorAdapter):
         return self._fault is not None
 
     def capabilities(self) -> Capabilities:
-        kinds = ("motion.detected",) if self.config.get("detector") == "motion" else (
+        kinds = ("motion.detected",) if self._only_motion() else (
             "person.entered", "person.exited", "vehicle.entered", "vehicle.exited")
         return Capabilities(tuple(f"vision.{k}" for k in kinds), timestamp_precision_ms=200.0,
                             requires_hardware=True, notes="no identity, plates or faces")
 
-    remote_settings = frozenset({"zones"})
+    def _only_motion(self) -> bool:
+        return self.config.get("detector") == "motion"
+
+    @property
+    def remote_settings(self) -> frozenset[str]:
+        return frozenset({"zones"} if self._only_motion() else {"zones", "lines"})
 
     def check_remote(self, key, value):
-        if key != "zones":
+        if key not in self.remote_settings:
             raise ValueError(f"{key} cannot be changed remotely")
-        parse_zones(value)
+        (parse_lines if key == "lines" else parse_zones)(value)
 
     def apply_remote(self, key, value):
         self.check_remote(key, value)
+        if key == "lines":
+            with self._lock:
+                self._queue(self.tracker.settle())  # what was seen until now belongs to the lines of until now
+                self.tracker.lines.lines = parse_lines(value)
+            if self._started:  # else `start` does it
+                self._look_for_hidden_lines()
+            return
         # Masked zones stay, and stay first: the tracker picks the first zone that holds a track, so a pushed
         # zone covering a masked area never takes its activity. Tracks in a removed zone leave through the
         # usual debounce.
@@ -263,13 +284,26 @@ class CameraAdapter(SensorAdapter):
         `zones`, and not if nobody has told this camera which they are (an isolated one is not told)."""
         told = "protected_zones" in vars(self)
         self.tracker.protected = frozenset(self.protected_zones) if told else None
-        self.tracker.guess = told and not any(z.name in self.protected_zones for z in zones)
+        hidden = [z for z in zones if z.name in self.protected_zones]
+        self.tracker.guess = told and not hidden
+        self.tracker.lines.hidden = self.masks + hidden if told else None
+
+    def _look_for_hidden_lines(self) -> None:
+        """Said here and nowhere else: a refusal, or a word to the server, could be used to feel for the masks."""
+        with self._lock:
+            self._tell_tracker(*self.tracker.zones)
+            if self.tracker.lines.touches_hidden():
+                log.warning("%s: a line touches a hidden place, or is above one: not everybody is counted there",
+                            self.sensor_id)
 
     def describe_zones(self):
         return [(z.name, [round(v, 4) for p in z.polygon for v in p]) for z in self.tracker.zones]
 
+    def describe_lines(self):
+        return [(line.name, [round(v, 4) for v in (*line.start, *line.end)]) for line in self.tracker.lines.lines]
+
     def _make_detector(self):
-        if self.config.get("detector", "yolox") == "motion":
+        if self._only_motion():
             return MotionDetector()
         return YoloxDetector(self.config["model"], threshold=float(self.config.get("threshold", 0.35)))
 
@@ -288,6 +322,7 @@ class CameraAdapter(SensorAdapter):
 
     def start(self) -> None:
         self._started = True
+        self._look_for_hidden_lines()
         super().start()
 
     def _open(self) -> None:
@@ -317,6 +352,8 @@ class CameraAdapter(SensorAdapter):
             self._events.clear()  # switched off: nothing is left over for a later start
             # but what was held back only until it was known whose it is
             self._last = [e for t in self.tracker.settle() if (e := self._event(t))]
+            for t in self.tracker.tracks:
+                t.walk = None
             self.tracker.faults = 0  # a later start is a new try
             self._coverage.clear()
             self._boxes = []
@@ -549,6 +586,8 @@ class CameraAdapter(SensorAdapter):
             event_type = "vision.motion.detected"
             x1, y1, x2, y2 = view.box
             meta = {"area_fraction": round((x2 - x1) * (y2 - y1), 4)}
+        elif t.action.startswith("crossed_"):  # which line, which way and when: nothing that leads to a visit
+            event_type, meta = f"vision.{track.kind}.{t.action}", {}
         else:
             event_type = f"vision.{track.kind}.{t.action}"
             meta = {"track_id": track.track_id, "direction": t.direction}
