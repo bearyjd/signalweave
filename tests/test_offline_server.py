@@ -349,7 +349,7 @@ def test_ctrl_c_at_any_moment_ends_what_is_fed(monkeypatch, moment, ctrl_c_works
         if moment == "waiting":
             timer = threading.Timer(0.2, os.kill, (os.getpid(), signal.SIGINT))
             timer.start()
-        else:
+        elif moment != "starting":  # that one has to be enough by itself
             ctrl_c()
 
     def cancel(self, really=threading.Timer.cancel):
@@ -415,8 +415,8 @@ def test_what_a_program_that_went_well_leaves_running_stays(tmp_path):
     script = f"sleep 20 <&- >/dev/null 2>&1 & echo $! > {pid}; cat"
     assert si.Host().feed(["sh", "-c", script], lambda f: f.write(b"x")) == (0, "x")
     left = int(pid.read_text())
+    time.sleep(0.3)  # a kill needs a moment
     try:
-        os.kill(left, 0)
         assert Path(f"/proc/{left}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
     finally:
         os.kill(left, signal.SIGKILL)

@@ -852,7 +852,14 @@ EQUIVALENT: dict[str, str] = {
         "the mode of a file and the end of a line in memory have nothing to do with each other",
     "offline_bundle:build:const:3600#1": "a slightly longer wait for the build",
     "offline_bundle:build:const:2000#1": "one more character of what podman said",
-    "offline_bundle:save:const:0#1": "any fixed date gives the same file each time",
+    "offline_bundle:build_again:bool:said and (not said[0])#1":
+        "what git printed although it failed: only the ids of commits that it then confirms count",
+    "offline_init:bundle_check:const:0#6": "no byte or one byte free are both too little",
+    "offline_init:Host.feed:drop:process.stdin.close()#2": "the program has ended: the pipe is closed with the object",
+    "offline_init:Host.feed:swap:with contextlib.suppress(BrokenPipeError):     process.stdin.close()#1":
+        "the group has been killed before both, so the wait does not depend on the pipe",
+    "offline_init:Host.feed:swap:end()#1": "the group is ended before or after the clock is stopped",
+    "offline_bundle:save:const:0#3": "any fixed date gives the same file each time",
     "offline_bundle:server_parts:const:600#1": "a slightly longer wait for git",
     "offline_bundle:server_parts:swap:save(server, dest / SERVER)#1": "two files that do not depend on each other",
 }
