@@ -339,13 +339,19 @@ class Host:
 
     def feed(self, cmd: list[str], write, timeout: float = 1800) -> tuple[int, str] | None:
         """Run a command as `run` does, with what `write` puts into its standard input. It does not outlive this: podman
-        runs itself a second time, so its whole process group, which is made here, is ended."""
-        process, stop = None, False
+        runs itself a second time, so its whole process group, which is made here, is ended, also when the first of them
+        is gone already. Until that one is waited for, its number, which is the group's, is nobody else's."""
+        process, stop, expired, over = None, False, False, False
 
         def end() -> None:
-            if process and process.poll() is None:
+            if process and not over:
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(process.pid, signal.SIGKILL)
+
+        def too_late() -> None:
+            nonlocal expired
+            expired = True
+            end()
 
         def interrupted(*_) -> None:
             """The command goes first, whatever this program is doing then: also at a second Ctrl-C while it cleans up.
@@ -361,7 +367,7 @@ class Host:
             with tempfile.TemporaryFile() as said:  # a pipe that nobody reads yet would stop it
                 if usual:
                     signal.signal(signal.SIGINT, interrupted)
-                late = threading.Timer(timeout, end)
+                late = threading.Timer(timeout, too_late)
                 late.daemon = True
                 try:
                     process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=said, stderr=subprocess.STDOUT,
@@ -372,17 +378,21 @@ class Host:
                     with contextlib.suppress(BrokenPipeError):  # it ended early, and says why
                         write(process.stdin)
                         process.stdin.close()
-                    process.wait()
+                    os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+                    over = not expired  # what it leaves running then, such as podman's own helper, is meant to stay
                 finally:
                     end()
                     late.cancel()
+                    over = True
                     if process:
                         with contextlib.suppress(BrokenPipeError):
                             process.stdin.close()
                         process.wait()
                 said.seek(0)
-                return process.returncode, said.read().decode(errors="replace")
+                return process.returncode or -9 * expired, said.read().decode(errors="replace")
         except OSError:
+            if stop:
+                raise KeyboardInterrupt from None
             return None
         finally:
             if usual:
@@ -1339,7 +1349,7 @@ def unusable(host: Host, engine: str, env: dict[str, str], root: Path) -> list[s
             version = VERSION_TAG.fullmatch(image_of(env))
             commit = version[1].split("-")[1] if version else "nogit"
             faults.append(f"the broker's image {broker} is not the one that this folder names. If the folder was "
-                          "updated, the way without internet is to put it back on the version of the bundle"
+                          "updated, the way without internet is to put it back on the version that this server runs"
                           + (f" (git checkout {commit})" if commit != "nogit" else ""))
     except NoAnswer:
         raise
@@ -1534,10 +1544,9 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
         set_env_values(cfg.env_path, cfg.pins)
     out.write(f"  compose settings file:    {env_state}\n")
     if env_state == "differs":
-        # without the file nothing says any more that this server came from a bundle and downloads nothing
-        again = (f"To change it, edit its lines, and keep {PULL_KEY}, {BROKER_KEY} and SW_IMAGE as they are"
-                 if read_env(cfg.env_path).get(PULL_KEY) == "never" else "Delete it to have it rewritten")
-        out.write(f"  (the file differs from what this run would write; it was kept. {again}.)\n")
+        # never "delete it": what an upgrade, a restore or a bundle wrote into it is nowhere else
+        out.write("  (the file differs from what this run would write; it was kept. To change a setting, edit its line "
+                  "and run this again. Do not delete the file: it also says which images this server uses.)\n")
     # From here on this counts, and it is not read again: compose gets these values, also from a person who starts it by
     # hand. A second line behind the lock: somebody can have edited the file meanwhile.
     env = read_env(cfg.env_path)

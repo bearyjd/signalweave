@@ -325,11 +325,11 @@ def test_ctrl_c_at_any_moment_ends_what_is_fed(monkeypatch, moment):
             if moment == "starting":
                 ctrl_c()
 
-        def poll(self):
-            if moment == "ending" and self.returncode is None and len(ran) == 1:
-                ran.append("second")
-                ctrl_c()
-            return super().poll()
+    def killpg(group, sig, really=os.killpg):
+        if moment == "ending" and len(ran) == 1:
+            ran.append("second")
+            ctrl_c()
+        really(group, sig)
 
     def write(f):
         if moment == "waiting":
@@ -343,6 +343,7 @@ def test_ctrl_c_at_any_moment_ends_what_is_fed(monkeypatch, moment):
         if moment == "again" and self.function is not os.kill:
             ctrl_c()
     monkeypatch.setattr(si.subprocess, "Popen", Popen)
+    monkeypatch.setattr(si.os, "killpg", killpg)
     monkeypatch.setattr(threading.Timer, "cancel", cancel)
     before = time.monotonic()
     with pytest.raises(KeyboardInterrupt):
@@ -355,6 +356,79 @@ def test_ctrl_c_at_any_moment_ends_what_is_fed(monkeypatch, moment):
     else:
         pytest.fail("a clock is left")
     assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+
+
+def gone(pid):
+    """Whether the process has ended, also when nobody waited for it yet."""
+    for _ in range(250):
+        try:
+            if Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                return True
+        except (FileNotFoundError, ProcessLookupError):
+            return True
+        time.sleep(0.02)
+    return False
+
+
+@pytest.mark.parametrize("why", ["limit", "ctrl_c"])
+def test_a_second_process_is_ended_when_the_first_is_gone(tmp_path, why):
+    """It holds the input and reads nothing, so that the writing never ends by itself."""
+    pid = tmp_path / "pid"
+    script = f"exec 3<&0; sleep 20 <&3 3<&- & echo $! > {pid}; exit 0"
+
+    def write(f):
+        if why == "ctrl_c":
+            threading.Timer(0.4, os.kill, (os.getpid(), signal.SIGINT)).start()
+        f.write(b"x" * 2**20)
+    before = time.monotonic()
+    if why == "limit":
+        assert si.Host().feed(["sh", "-c", script], write, timeout=0.4) == (-9, "")
+    else:
+        with pytest.raises(KeyboardInterrupt):
+            si.Host().feed(["sh", "-c", script], write)
+    assert time.monotonic() - before < 5 and gone(int(pid.read_text()))
+
+
+def test_what_a_program_that_went_well_leaves_running_stays(tmp_path):
+    """podman starts a helper of its own that has to outlive it."""
+    pid = tmp_path / "pid"
+    script = f"sleep 20 <&- >/dev/null 2>&1 & echo $! > {pid}; cat"
+    assert si.Host().feed(["sh", "-c", script], lambda f: f.write(b"x")) == (0, "x")
+    left = int(pid.read_text())
+    try:
+        os.kill(left, 0)
+        assert Path(f"/proc/{left}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    finally:
+        os.kill(left, signal.SIGKILL)
+
+
+def test_ctrl_c_is_not_told_as_a_program_that_cannot_start(monkeypatch):
+    class Popen(subprocess.Popen):
+        def _execute_child(self, *a, **kw):
+            os.kill(os.getpid(), signal.SIGINT)
+            time.sleep(0.01)
+            raise FileNotFoundError("podman")
+    monkeypatch.setattr(si.subprocess, "Popen", Popen)
+    with pytest.raises(KeyboardInterrupt):
+        si.Host().feed(["podman"], lambda f: None)
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+
+
+def test_an_interrupt_ends_the_podman_that_saves(tmp_path, monkeypatch):
+    pid = tmp_path / "pid"
+    (tmp_path / "podman").write_text(f"#!/bin/sh\necho $$ > {pid}\nexec sleep 20\n")
+    (tmp_path / "podman").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+
+    def interrupted(*_):
+        while not pid.exists() or not pid.read_text():
+            time.sleep(0.01)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(ob.shutil, "copyfileobj", interrupted)
+    before = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        ob.save("sha256:1", tmp_path / "image")
+    assert time.monotonic() - before < 5 and gone(int(pid.read_text()))
 
 
 def test_feeding_leaves_the_signals_alone():
@@ -780,14 +854,14 @@ def test_nobody_is_told_to_delete_the_settings_of_a_server_from_a_bundle(new, st
     assert init(h, "--bundle", bundle.path, "--api-port", "9443", *([] if started else ["--no-start"]))[0] == 0
     code, text = init(h, "--no-start")
     assert code == 0 and "differs" in text and "elete it" not in text
-    assert "keep SW_PULL, SW_BROKER_IMAGE and SW_IMAGE as they are" in text
+    assert "edit its line and run this again. Do not delete the file" in text
     si.set_env_value(h.tmp / "signalweave.env", "SW_API_PORT", "9444")  # as the text says
     h.argv.clear()
     assert init(h, "--api-port", "9444")[0] == 0 and "build" not in {a[-1] for a in h.argv}
     assert settings(h)["SW_PULL"] == "never" and settings(h)["SW_API_PORT"] == "9444"
-    for key in ("SW_PULL", "SW_BROKER_IMAGE"):
+    for key in ("SW_PULL", "SW_BROKER_IMAGE"):  # as on a server without a bundle: an upgrade wrote SW_IMAGE there too
         si.set_env_value(h.tmp / "signalweave.env", key, None)
-    assert "it was kept. Delete it to have it rewritten.)" in init(h, "--no-start")[1]
+    assert "Do not delete the file" in init(h, "--no-start")[1]
 
 
 def test_the_guide_restarts_a_server_without_a_build():

@@ -355,7 +355,11 @@ def save(ident: str, dest: Path) -> None:
     """The image without its name, and compressed without a date, so that the same image gives the same file."""
     with dest.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as out, subprocess.Popen(
             ["podman", "save", "--format", "docker-archive", ident], stdout=subprocess.PIPE) as podman:
-        shutil.copyfileobj(podman.stdout, out)
+        try:
+            shutil.copyfileobj(podman.stdout, out)
+        except BaseException:
+            podman.terminate()  # not a kill: podman hands this on to its second self
+            raise
     if podman.returncode:
         raise ValueError("podman could not save an image: see above")
 
