@@ -61,7 +61,7 @@ RESTORED = "signalweave.restore"    # label of a volume that a restore made
 NOT_RUN = 125                  # podman's exit status when the container did not start
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 IMAGE_RE = re.compile(r"[a-z0-9][A-Za-z0-9._/:-]{0,200}")  # `source_version` can end in a time, with a T
-VERSION_TAG = re.compile(r"(?:localhost/)?signalweave:([0-9][0-9a-z.]*-(?:[0-9a-f]{12,40}|nogit)(?:-\w+)?)", re.I)
+VERSION_TAG = si.VERSION_TAG
 
 # Run inside a container of the image. Fixed text; arguments follow as argv.
 PROBE = """import json, os
@@ -368,6 +368,14 @@ class Upkeep:
 
     def image_id(self, name: str) -> str | None:
         return self.ask("image", "inspect", "--format", "{{.Id}}", name)
+
+    def known_id(self, name: str) -> str | None:
+        """For where "not there" leads to a build or to a new name: podman has to say so."""
+        try:
+            return si.image_id(self.host, "podman", name)
+        except ValueError as exc:
+            self.signals.check()
+            raise Stop(f"{exc} Nothing was changed.") from None
 
     def image_version(self, name: str) -> str | None:
         text = self.ask("image", "inspect", "--format", "{{json .Config.Env}}", name)
@@ -721,6 +729,17 @@ class Upkeep:
         return (f"podman-compose --env-file {quoted(self.env_file)} -p {self.project} -f compose.secure.yml --profile "
                 f"{profile}")
 
+    def start_line(self, profile: str) -> str:
+        """Compose alone would build an image that is missing, which downloads."""
+        never = self.bundled or self.env.get(si.PULL_KEY) == "never"
+        return f"{self.compose_line(profile)} up -d" + " --no-build" * bool(never)
+
+    def local(self, name: str) -> str:
+        """For a server that may not download, a name that no registry answers to: podman would ask one if the image
+        went away between the last look and the start."""
+        full = f"localhost/{name}"
+        return full if self.bundled and "/" not in name and self.image_id(full) == self.image_id(name) else name
+
     def up(self, env: dict[str, str], *extra: str) -> bool:
         """Whether compose says that it worked. With a start this is no proof either way: a version that never gets
         healthy keeps it waiting, and containers that it could not replace may run on. So the caller has to look at
@@ -897,7 +916,7 @@ class Upkeep:
 
     def start_again(self, active: dict[str, str]) -> None:
         """If they do not get healthy, `unwell` says so, and the command ends with that whatever else happens."""
-        start = f"To start them, in the source tree: {self.compose_line(self.profile())} up -d"
+        start = f"To start them, in the source tree: {self.start_line(self.profile())}"
         if not active:
             self.say(f"  Core and the dashboard were not running before, and are left stopped. {start}")
         elif not self.change("start core and the dashboard again and wait until they are healthy",
@@ -943,11 +962,13 @@ class Upkeep:
     # -- upgrade and the way back ----------------------------------------------------------------------
     def nothing_to_download(self, env: dict[str, str], instead: str) -> None:
         """Compose stops what runs before it finds out that an image is missing. So a server from a bundle, which
-        downloads nothing, is refused here if one is."""
-        if env.get(si.PULL_KEY) == "never":
-            self.bundled = instead
-            if self.image_id(broker := env.get(si.BROKER_KEY) or si.broker_pin(self.root)[0]) is None:
-                raise Stop(f"The broker's image {broker} is not on this machine. {BUNDLED} {instead}")
+        downloads nothing, is refused here if its broker is gone or another one. The server image is looked at where it
+        is chosen."""
+        self.bundled = instead if env.get(si.PULL_KEY) == "never" else ""
+        faults = si.unusable(self.host, "podman", env, self.root, server=False)
+        self.signals.check()
+        if faults:
+            raise Stop(f"{BUNDLED} But {'; '.join(faults)}. {instead}")
 
     def go_online(self) -> str:
         words = ["python3", "scripts/signalweave_init.py", "--online", "--env-file", self.env_file, "--secrets",
@@ -957,7 +978,7 @@ class Upkeep:
     def build(self) -> str:
         version = si.source_version(self.host, self.root)
         image = f"signalweave:{version}"
-        there = self.image_id(image) is not None  # only a clean commit gets the same name twice
+        there = self.known_id(image) is not None  # only a clean commit gets the same name twice
         if there and self.image_version(image) == version:
             self.say(f"  The image {image} was built before and is used.")
             return image
@@ -1017,7 +1038,7 @@ class Upkeep:
                            "to. Nothing was changed. " + self.how_to_go_on(parent, env))
             self.nothing_to_download(env, self.go_online())
             self.say(f"Upgrade of the project {self.project}:")
-            new = self.given_image(image) if image else self.build()
+            new = self.local(self.given_image(image) if image else self.build())
             old, old_id = self.current_image(env)
             if self.image_id(new) == old_id:
                 self.say(f"The server already runs {new}. Nothing was changed.")
@@ -1029,7 +1050,7 @@ class Upkeep:
                 return 0
             if not self.dry or self.image_id(new) is not None:
                 self.probe(new)
-            old = self.keep_image(si.image_of(env) if old == old_id else old, old_id)
+            old = self.local(self.keep_image(si.image_of(env) if old == old_id else old, old_id))
             active = {service: c["id"] for service, c in found.items()}
             newest = self.newest_backup(parent)
             self.recorded = newest[1].get("profile") if newest else None
@@ -1149,7 +1170,7 @@ class Upkeep:
     def how_to_go_on(self, parent: Path, env: dict[str, str]) -> str:
         """The next command for a server that does not run as it should, from what is there: a run before this one can
         have ended halfway."""
-        start = f"o start it, in the source tree: {self.compose_line(self.profile())} up -d"
+        start = f"o start it, in the source tree: {self.start_line(self.profile())}"
         images = {c["image_id"] for c in self.containers(*USING)} | {self.image_id(si.image_of(env))}
         newest = self.newest_backup(parent)
         if not newest:
@@ -1174,7 +1195,7 @@ class Upkeep:
         if not ours and not others:
             return ""
         full = "edge" in ours or any(c["service"] == "edge" for c in there)
-        start = [f"{self.compose_line('full' if full else 'server')} up -d"] if ours else []
+        start = [f"{self.start_line('full' if full else 'server')}"] if ours else []
         start += [f"podman start {' '.join(others.values())}"] if others else []
         return (f"\nNot running now: {', '.join(sorted({*ours, *others}))}. If it should run, in the source tree: "
                 + " && ".join(start))
@@ -1266,7 +1287,7 @@ class Upkeep:
                            "ps -a.")
             if not self.dry and (missing := self.absent(self.needed())):
                 raise Stop(f"{old} runs, but {missing} ran before or belongs to it, and does not run now. Look at "
-                           f"podman ps -a, then in the source tree: {self.compose_line(self.profile())} up -d")
+                           f"podman ps -a, then in the source tree: {self.start_line(self.profile())}")
         except Exception as exc:
             what = self.reason_of(exc)
             same_data = data is None or self.data_files(old) == data
@@ -1391,7 +1412,7 @@ class Upkeep:
             if not os.access(source, os.W_OK | os.X_OK):
                 raise Stop(f"{source} cannot be written to, and a rollback keeps what it replaces there. {advice} "
                            "Nothing was changed.")
-            old = self.keep_image(manifest["image"], manifest["image_id"])
+            old = self.local(self.keep_image(manifest["image"], manifest["image_id"]))
             self.need_space(source, self.room_for(self.probe(manifest["image_id"])), advice)
             with self.signals.held():
                 self.go_back(source, manifest, old, self.active())
@@ -1437,6 +1458,16 @@ class Upkeep:
         text = (source / SETTINGS).read_text()
         kept = si.pairs(text)
         self.refuse_postgres(kept)
+        # as compose reads them: in quotes they are not plain, and passing over them would allow a download
+        said = {k: "" if online else v for k, v in ({si.BROKER_KEY: "", si.PULL_KEY: ""}
+                                                     | si.by_compose(text)).items()
+                if k in (si.BROKER_KEY, si.PULL_KEY)}
+        if odd := [k for k, v in said.items() if v is None]:
+            raise Stop(f"The settings in this backup do not say plainly what {' and '.join(odd)} is, so it is not "
+                       "known whether this server may download. With internet: repeat this with --online. Nothing was "
+                       "changed.")
+        if said[si.PULL_KEY] == "never":
+            self.bundled = "Nothing was changed. With internet: repeat this with --online."
         if self.containers() or self.ask("volume", "inspect", self.volume) is not None:
             raise Stop(f"The project {self.project} has containers or data already, and a restore never writes over "
                        "them. Give a new name with --project. Nothing was changed."
@@ -1450,9 +1481,8 @@ class Upkeep:
         if not si.fits(secrets):
             raise Stop(si.NO_PLACE)
         ours = moved | {"SW_SECRETS": str(secrets)}
-        dropped = {si.BROKER_KEY, si.PULL_KEY} if online else set()
-        env, odd, notes = self.taken_over(text, {*ours, "SW_IMAGE", *dropped}, secrets, manifest)
-        env = {k: v for k, v in env.items() if k not in dropped} | ours
+        env, odd, notes = self.taken_over(text, {*ours, "SW_IMAGE", *said}, secrets, manifest)
+        env = {k: v for k, v in env.items() if k not in said} | {k: v for k, v in said.items() if v} | ours
         self.nothing_to_download(env, "Nothing was changed. With internet: repeat this with --online.")
         for bind, port, default in (("SW_MQTT_BIND", "SW_MQTT_PORT", 8883), ("SW_API_BIND", "SW_API_PORT", 8443)):
             if start and not self.host.port_free(env.get(bind, "127.0.0.1"), int(env.get(port, default))):
@@ -1467,12 +1497,12 @@ class Upkeep:
             image = self.given_image(image)
         elif self.name_for(manifest["image"], manifest["image_id"]):
             image = manifest["image"]
-        elif self.image_id(manifest["image_id"]) is not None:  # its name was given to another one since
+        elif self.known_id(manifest["image_id"]) is not None:  # its name was given to another one since
             image = self.keep_image(manifest["image"], manifest["image_id"])
         else:
             self.say("  The image that made this backup is not on this machine.")
             image = self.build()
-        env["SW_IMAGE"] = image
+        env["SW_IMAGE"] = image = self.local(image)
         text = "# Written by scripts/server_upkeep.py restore. Holds no secret.\n" + "".join(
             f"{k}={v}\n" for k, v in env.items()) + "".join(f"{line}\n" for line in odd)
         for note in self.about_settings(text, env):
@@ -1531,7 +1561,8 @@ class Upkeep:
             raise NeedsPerson(
                 f"{what}\nThe data was restored completely and is still there: the volume {self.volume}, the secrets "
                 f"in {secrets} (every key of the server) and the settings file {self.env_file}. The containers may be "
-                f"there and running.\n  To start it, in the source tree: {compose} up -d\n  To remove it: {compose} "
+                f"there and running.\n  To start it, in the source tree: {self.start_line(env['_profile'])}\n"
+                f"  To remove it: {compose} "
                 f"down -v && {quoted('rm', '-r', secrets, self.env_file)}\nNo other project was touched.") from exc
         if self.dry:
             self.say("Dry run: nothing was changed.")
@@ -1612,9 +1643,9 @@ class Upkeep:
     def begun_restore(self, manifest: dict, secrets: Path) -> str:
         """What to do if the project that is in the way is what an earlier try of this restore left."""
         if self.env_file.is_file():  # it is written last
-            line = self.compose_line(manifest.get("profile", "server"))
+            line = self.start_line(manifest.get("profile", "server"))
             return ("\nIf this is the restore that you began before, its data is complete. To start it, in the source "
-                    f"tree: {line} up -d")
+                    f"tree: {line}")
         if self.containers() or not self.restored_by():  # never for a volume that can be a server's only one
             return ""
         left = [secrets] if (secrets / UNFINISHED).exists() else []
@@ -1707,7 +1738,7 @@ class Upkeep:
                 "The server is not as it was: other containers run than before, one is not healthy, or the settings "
                 "file was changed.")
                 + " Look at podman ps -a. To start it, in the source tree: "
-                + self.compose_line(self.kind or "<profile>") + " up -d" + (
+                + self.start_line(self.kind or "<profile>") + (
                     "" if self.kind else " (<profile>: server, or full with an edge in the same stack)"))
             return 3
         self.say(f"\n{text}" + (" The server is as it was." if stopped else ""))

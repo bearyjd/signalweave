@@ -2223,11 +2223,13 @@ Tried with podman 5.7.0 in empty stores; a layer swapped under an unchanged conf
 1. *The same folder*, with `source.bundle` (git, with the history), `server-amd64.tar.gz` and `broker-amd64.tar.gz`. All three or none.
 2. *The image id says what an image is.* `infrastructure/docker/broker-images.txt` has the broker's id beside the pinned digest, and CI asks for it. The server image has the id in
    `bundle.json` and says itself that it is of the bundle's version.
-3. *Archives without names.* A load with a name takes that name away from an image of the machine. So the images are saved without one, an archive with one is refused, and each
-   image gets its name only after its id was compared. A name that another image has is refused, never moved.
+3. *Archives without names.* A load with a name takes that name away from an image of the machine. So the images are saved without one, an archive with one, or with anything that `podman save` does not write, is refused, and each
+   image gets its name only after its id was compared. A name that another image has is refused, never moved; so is one of which podman does not say whether it is free.
 4. *Three lines in the settings file:* `SW_IMAGE`, `SW_BROKER_IMAGE` and `SW_PULL=never`, written at once and before the first start. Without them the compose file means what it
-   meant before. The services with a `build` section have no `pull_policy`, because there each value changes what Docker does; our scripts ask for the image first instead.
-5. *Compose stops what runs before it finds that an image is missing.* So every command that starts the server asks for both images first and refuses while nothing is changed.
+   meant before. The services with a `build` section have no `pull_policy`, because there each value changes what Docker does; our scripts ask for the image first instead, and its
+   name begins with `localhost/`, for which podman asks no registry on the network.
+5. *Compose stops what runs before it finds that an image is missing.* So every command that starts the server asks for both images first and refuses while nothing is changed. The broker has
+   to have the id that the source pins, the server image the version or the id that its name says.
 6. *First install only.* A project with containers or data, or a settings file that names another image, is refused. The same bundle again is not: that completes a cut and brings
    back a lost image.
 7. *`--online` is the only way back.* It fetches the broker first and only then takes the two lines out, so that a failed download leaves the server as it was.
@@ -2240,7 +2242,8 @@ is documented and not built. Open as before: who holds a signing key.
 the pin names. *Going online by itself when an image is missing:* that is the silent fallback that this is against.
 
 **Limits.** amd64 and podman only; no arm64 broker id is recorded. No update or restore from a bundle yet. For a first install the source that checks the bundle comes out of the bundle, so everything
-hangs on the fingerprint. `podman-compose up` by hand without `--no-build` would still build a missing server image, and a checkout from before this decision does not know the two
+hangs on the fingerprint. `source.bundle` is
+the history of the source, with the names and addresses of those who committed: what ADR-0039 says, that a bundle tells nothing about who made it, holds for the rest of it. `podman-compose up` by hand without `--no-build` would still build a missing server image, and a checkout from before this decision does not know the two
 settings. podman keeps a copy in `/var/tmp` while it loads and can leave it there if it is killed.
 
 **Cost of reversing.** Low for servers with internet: the compose file has two variables more. A server from a bundle goes back with `--online`.

@@ -220,10 +220,10 @@ TARGETS: dict[str, Target] = {
     "offline_deploy": Target("scripts/pi_deploy.py", ("tests/test_offline_pi.py",),
                              ("remote", "ask_the_pi", "from_bundle", "detector_model", "bundle")),
     "offline_init": Target("scripts/signalweave_init.py", ("tests/test_offline_server.py",),
-                           ("bundle_check", "pins", "broker_pin", "not_loaded", "fetch_image", "load_images",
-                            "set_env_values", "image_id")),
+                           ("bundle_check", "pins", "broker_pin", "unusable", "fetch_image", "load_images",
+                            "set_env_values", "image_id", "own_ports", "changed_files")),
     "offline_upkeep": Target("scripts/server_upkeep.py", ("tests/test_offline_server.py",),
-                             ("nothing_to_download", "go_online")),
+                             ("nothing_to_download", "go_online", "known_id", "local", "start_line")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
@@ -841,12 +841,11 @@ EQUIVALENT: dict[str, str] = {
     "offline_pi:unusable:const:180#1": "a slightly longer wait for the import",
     "offline_pi:unusable:const:300#1": "one more character of what Python said",
     "offline_pi:room:const:512#1": "an estimate in MiB, off by a five-hundredth",
-    "offline_init:bundle_check:const:0#4": "neither 0 bytes nor 1 is enough room",
-    "offline_init:not_loaded:ret:return []#1": "None counts as nothing missing for every caller",
+    "offline_init:bundle_check:const:0#5": "neither 0 bytes nor 1 is enough room",
     "offline_init:fetch_image:const:1800#1": "a slightly longer wait for podman",
     "offline_init:load_images:const:1800#1": "a slightly longer wait for podman",
     "offline_init:load_images:ret:return False#1": "None counts as no for the only caller",
-    "offline_init:load_images:ret:return False#2": "None counts as no for the only caller",
+    "offline_bundle:not_for_the_image:const:3#2": "a cache is told by the end of the path, not by its first letter",
     "offline_bundle:save:const:0#1": "any fixed date gives the same file each time",
     "offline_bundle:server_parts:const:600#1": "a slightly longer wait for git",
     "offline_bundle:server_parts:swap:save(server, dest / SERVER)#1": "two files that do not depend on each other",
@@ -1043,7 +1042,8 @@ def copy_tree(dest: Path) -> None:
                            check=True).stdout.split(b"\0")
     for f in filter(None, files):
         p = Path(f.decode())
-        if (ROOT / p).is_file() and p.parts[0] in {"apps", "packages", "adapters", "simulations", "scripts", "tests",
+        if (ROOT / p).is_file() and p.parts[0] in {".dockerignore", ".gitignore", "apps", "packages", "adapters",
+                                                    "simulations", "scripts", "tests",
                                                     "docs", "research", "infrastructure", "pyproject.toml",
                                                     "AGENTS.md"}:
             (dest / p).parent.mkdir(parents=True, exist_ok=True)

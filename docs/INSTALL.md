@@ -540,8 +540,8 @@ python3 scripts/offline_bundle.py make
 
 It also builds the server's image, downloads the broker's, and adds the source with its history. It is then about 155 MB, and has what the Pis need too.
 
-**2. Carry it, and compare the fingerprint** as for a Pi, before anything else. Here everything hangs on it: the folder that checks the bundle
-comes out of the bundle. `START.txt` in it has these steps too.
+**2. Carry it, and compare the fingerprint** as for a Pi, before anything else. Here everything hangs on it: the programs that check the bundle
+come out of it. If the fingerprint is another one, or you have none to compare with, do not go on. `START.txt` in it has these steps too.
 
 ```sh
 cd ~/signalweave-<version> && sha256sum SHA256SUMS     # the first 20 characters are the fingerprint

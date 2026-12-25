@@ -37,7 +37,7 @@ pytestmark = [pytest.mark.sqlite_only(reason="SQLite file operations; the comman
 NOW = datetime(2026, 1, 6, tzinfo=timezone.utc)
 PW = "correct horse battery"
 OLD, NEW = "signalweave:local", "signalweave:new"
-READS = {"ps", "inspect", "image inspect", "volume inspect", "exec", "logs", "run", "info"}
+READS = {"ps", "inspect", "image inspect", "image exists", "volume inspect", "exec", "logs", "run", "info"}
 
 
 def event(n):
@@ -108,7 +108,8 @@ class Podman(su.Host):
         return port != 1
 
     def ident(self, name):
-        return next((n for n, v in self.images.items() if name in (n, v[0])), None)
+        name = name.removeprefix("localhost/")  # podman finds both
+        return next((n for n, v in self.images.items() if name in (n.removeprefix("localhost/"), v[0])), None)
 
     def make(self, image, full, running):
         """New containers, with ids of their own."""
@@ -155,6 +156,8 @@ class Podman(su.Host):
                                    "Image": c["image"],
                                    "ImageID": self.images[c["image"]][0],
                                    "Labels": {"com.docker.compose.service": s}} for s, c in self.services.items()])
+        if verb == "image exists":
+            return (0 if self.ident(last) else 1), ""
         if verb == "image inspect":
             name = self.ident(last)
             if not name:

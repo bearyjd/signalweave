@@ -161,7 +161,7 @@ Where the host cannot be probed it says **NOT CHECKED** with the reason; that is
 | `rootless` | the engine runs without root | pass, warn, not_checked |
 | `openssl` | openssl present for certificates | pass, fail |
 | `git` | git present, to know the version of the folder; an install from a bundle needs it | pass, warn, fail |
-| `bundle` | with `--bundle DIR`: everything that would stop an install from it: damage, version, images, podman, processor, room, a server with data | pass, fail, not_checked |
+| `bundle` | with `--bundle DIR`: everything that would stop an install from it: damage, version, changed files of this folder, images, podman, processor, room, a server with data | pass, fail, not_checked |
 | `ports` | dashboard and broker ports free (or held by this install's stack) | pass, warn, fail |
 | `disk` | free space where the install lives (2 GiB, 500 MiB) | pass, warn, fail |
 | `storage_path` | install and secrets directories writable | pass, fail |

@@ -22,6 +22,7 @@ import argparse
 import contextlib
 import gzip
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -81,7 +82,7 @@ class Bundle:
     def loads(self) -> list[tuple[Path, str, str]]:
         """What a server needs loaded: the archive, the image's id, and the name that it gets here."""
         server, broker = self.images
-        return [(self.path / SERVER, server, f"signalweave:{self.version}"),
+        return [(self.path / SERVER, server, f"localhost/signalweave:{self.version}"),
                 (self.path / BROKER, broker, f"localhost/signalweave-broker:{broker[:12]}")]
 
     def wheels(self) -> dict[Path, str]:
@@ -242,17 +243,28 @@ class Image:
     version: str | None  # of the source that it says it was built from
 
 
+TEXT = re.compile(r"manifest\.json|repositories|[0-9a-f]{64}(\.json|/json|/VERSION)")
+
+
 def image_in(path: Path) -> Image | None:
     """The one image without a name in an archive of podman; None if it is anything else. A name in it would take that
-    name away from an image of this machine. That the layers are those of this id, podman checks when it loads them."""
-    texts = {}
+    name away from an image of this machine. So there may be nothing but what `podman save` writes: podman also reads
+    ./manifest.json, and a second format beside this one. That the layers are those of this id, it checks itself."""
+    texts, names = {}, set()
     try:
         with tarfile.open(path, "r|gz") as tar:
             for entry in tar:
-                if re.fullmatch(r"manifest\.json|[0-9a-f]{64}\.json", entry.name):
-                    if not entry.isfile() or entry.size > 16 * SMALL or entry.name in texts:
-                        return None
+                if entry.name in names or entry.pax_headers:
+                    return None
+                names.add(entry.name)
+                if entry.isfile() and TEXT.fullmatch(entry.name) and entry.size <= 16 * SMALL:
                     texts[entry.name] = tar.extractfile(entry).read()
+                elif not (entry.isfile() and re.fullmatch(r"[0-9a-f]{64}\.tar", entry.name)
+                          or entry.issym() and re.fullmatch(r"[0-9a-f]{64}/layer\.tar", entry.name)
+                          and re.fullmatch(r"\.\./[0-9a-f]{64}\.tar", entry.linkname)):
+                    return None
+        if json.loads(texts["repositories"]) != {}:  # names, as older programs write them
+            return None
         [listed] = json.loads(texts["manifest.json"])
         config = texts[listed["Config"]]
         ident, about = hashlib.sha256(config).hexdigest(), json.loads(config)
@@ -334,6 +346,19 @@ def save(ident: str, dest: Path) -> None:
         raise ValueError("podman could not save an image: see above")
 
 
+COPIED = ("packages", "apps", "adapters", "simulations", "scripts/core_snapshot.py", "infrastructure/docker")
+CACHE = re.compile(r"(.*/)?(__pycache__|\.pytest_cache|\.ruff_cache)/")
+
+
+def not_for_the_image(host: signalweave_init.Host, root: Path) -> list[str]:
+    """What git ignores and the image could take in all the same: a password or a key would travel in it. .dockerignore
+    leaves out what .gitignore names; other lists of git (.git/info/exclude, a person's own) it does not know."""
+    said = host.run(["git", "-C", str(root), "status", "--porcelain", "--ignored", "--", *COPIED])
+    if not said or said[0]:
+        raise ValueError("git did not say which files it ignores")
+    return [line[3:] for line in said[1].splitlines() if not CACHE.fullmatch(line[3:])]
+
+
 def server_parts(host: signalweave_init.Host, root: Path, dest: Path) -> dict[str, str]:
     """The source with its history, the server image, built as an upgrade builds it, and the pinned broker."""
     import server_upkeep  # it is not needed for anything else here
@@ -351,6 +376,8 @@ def server_parts(host: signalweave_init.Host, root: Path, dest: Path) -> dict[st
     if signalweave_init.image_id(host, "podman", pinned) != broker:
         raise ValueError("the broker image is not the one whose id is in infrastructure/docker/broker-images.txt")
     server = signalweave_init.image_id(host, "podman", name)
+    if not server:
+        raise ValueError(f"the server image {name} is gone again")
     save(server, dest / SERVER)
     save(broker, dest / BROKER)
     return {"architecture": "amd64", "image": server, "broker": broker}
@@ -364,7 +391,9 @@ The server (amd64) needs these from its own system, they are not in this folder:
 podman-compose, and Python 3.11 or later.
 """ * server
     init = f"""
-4. A new server. The first line only if there is no SignalWeave folder yet:
+4. A new server. The programs that check this folder from here on come out of it: if the fingerprint in step 2 was
+   another one, or you have none to compare with, do not go on. The first line only
+   if there is no SignalWeave folder yet:
 
        git clone ~/{name}/source.bundle ~/signalweave
        cd ~/signalweave
@@ -404,6 +433,8 @@ The guide is docs/INSTALL.md, "Without internet". This is experimental.
 
 def make(args: argparse.Namespace, root: Path) -> Bundle:
     """Collect, check and only then give the folder its name."""
+    if not importlib.util.find_spec("ensurepip"):  # as on Debian and Ubuntu without that package
+        raise ValueError("this Python cannot make an environment with pip: sudo apt install python3-venv")
     host = signalweave_init.Host()
     head = host.run(["git", "-C", str(root), "rev-parse", "HEAD"])
     changes = host.run(["git", "-C", str(root), "status", "--porcelain"])
@@ -418,6 +449,9 @@ def make(args: argparse.Namespace, root: Path) -> Bundle:
         if host.run(["git", "-C", str(root), "rev-parse", "--is-shallow-repository"]) != (0, "false\n"):
             raise ValueError("this folder has only a part of the history, and nobody could clone from that. "
                              "Get the rest: git fetch --unshallow")
+        if extra := not_for_the_image(host, root):
+            raise Faults("These files are ignored by git, and could get into the server's image with what is in them. "
+                         "Move them out of this folder, or make the bundle from a fresh clone:", extra)
     out = args.out.absolute()
     name, camera = f"signalweave-{version}", not args.no_camera
     final, dest = out / name, out / f"{name}.unfinished"

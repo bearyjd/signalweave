@@ -81,6 +81,9 @@ EXPECTED = ("ca.crt", "ca.key", "broker.crt", "broker.key", "api.crt", "api.key"
             "core.password", "metrics-token")
 MIN_YEAR, MAX_YEAR = 2025, 2100
 GIB = 1024 ** 3
+# an image of a release says its version in its name, and one that an upgrade kept the begin of its id
+VERSION_TAG = re.compile(r"(?:localhost/)?signalweave:([0-9][0-9a-z.]*-(?:[0-9a-f]{12,40}|nogit)(?:-\w+)?)", re.I)
+KEPT_TAG = re.compile(r"(?:localhost/)?signalweave:kept-([0-9a-f]{12})")
 IMAGE_KEY, BROKER_KEY, PULL_KEY = "SW_IMAGE", "SW_BROKER_IMAGE", "SW_PULL"
 
 # The closed set of check ids, each with its fixed wording per status: (text, fix step or None). Nothing from the
@@ -195,6 +198,9 @@ CASES: dict[tuple[str, str], tuple[str, str]] = {
     ("bundle", "processor"): (
         "The server image in a bundle is for amd64 (x86_64), and this machine is another kind.",
         "Use an amd64 computer as the server, or install with internet, without --bundle."),
+    ("bundle", "changed"): (
+        "Files of this folder are not as in the bundle's version, and they decide what would run.",
+        "Look at them with git status and git diff. Undo the changes, or install from a fresh clone of the bundle."),
     ("bundle", "no_room"): (
         "There is not enough free disk space to load the images of the bundle.",
         "Free space where podman keeps its images (podman info) and in /var/tmp."),
@@ -325,6 +331,9 @@ class Host:
     def machine(self) -> str:
         return os.uname().machine
 
+    def device(self, path: Path) -> int:
+        return os.stat(path).st_dev
+
     def free_bytes(self, path: Path) -> int | None:
         try:
             st = os.statvfs(path)
@@ -420,6 +429,12 @@ def container_id(host: Host, engine: str, service: str, project: str = PROJECT) 
 
 def stack_running(host: Host, engine: str, project: str = PROJECT) -> bool:
     return container_id(host, engine, "api", project) is not None
+
+
+def own_ports(host: Host, engine: str, project: str) -> set[int]:
+    """The ports that running containers of this install hold, also before its dashboard runs."""
+    got = host.run([engine, "ps", "--filter", f"label=com.docker.compose.project={project}", "--format", "{{.Ports}}"])
+    return {int(port) for port in re.findall(r":(\d+)->", got[1])} if got and got[0] == 0 else set()
 
 
 # ---------------------------------------------------------------- the preflight (read only)
@@ -635,6 +650,16 @@ def rootless_check(host: Host, eng: tuple[str, list[str]] | None) -> Result:
     return Result("rootless", "pass" if "rootless" in got[1] else "warn")
 
 
+def changed_files(host: Host, root: Path) -> list[str]:
+    """What differs from the commit, and what was added to the scripts, where Python could take it for its own."""
+    said = host.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all"],
+                    env={"GIT_OPTIONAL_LOCKS": "0"})
+    if not said or said[0]:
+        return ["git did not say"]
+    return [ascii(line[3:]) for line in said[1].splitlines()
+            if not line.startswith("??") or line[3:].startswith("scripts/")]
+
+
 def bundle_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None) -> Result:
     """Everything that would stop an install from this bundle. Loads nothing; what init may load is in `cfg.load`."""
     cfg.load = []
@@ -651,8 +676,11 @@ def bundle_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None) -> 
             raise ValueError("It has only what the Pis need: it was made with --nodes-only")
         load = found.loads()
         size = sum(path.stat().st_size for path, *_ in load)
+        here = {image: image_id(host, "podman", image) for _, ident, name in load for image in (ident, name)}
     except (ValueError, OSError) as exc:
         return Result("bundle", "fail", str(exc))
+    if changed := changed_files(host, cfg.root):
+        return Result("bundle", "fail", ", ".join(changed), case="changed")
     wanted = Config(cfg.secrets_dir, load=load).pins
     try:
         kept = read_env(cfg.env_path)
@@ -662,14 +690,18 @@ def bundle_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None) -> 
     if any(kept.get(k) != v for k, v in wanted.items()) and (
             kept.get(IMAGE_KEY) or in_use(host, "podman", cfg.project)):
         return Result("bundle", "fail", case="in_use")
-    here = {name: image_id(host, "podman", name) for *_, name in load}
     if taken := [name for _, ident, name in load if here[name] not in (None, ident)]:
         return Result("bundle", "fail", ", ".join(taken), case="name_taken")
-    if any(image_id(host, "podman", ident) is None for _, ident, _ in load):
+    if any(here[ident] is None for _, ident, _ in load):
         store = host.run(["podman", "info", "--format", "{{.Store.GraphRoot}}"])
-        need = 6 * size  # unpacked they are up to 3 times as large, and podman makes a copy while it loads them
-        for place in (store[1].strip() if store and store[0] == 0 else "/", os.environ.get("TMPDIR") or "/var/tmp"):
-            if (host.free_bytes(nearest_existing(Path(place))) or 0) < need:
+        # measured with podman 5.7.0, in packed sizes: 3.3 in its store, 5.9 for its copy while it loads, 9.2 together
+        places = [(store[1].strip() if store and store[0] == 0 else "/", 4),
+                  (os.environ.get("TMPDIR") or "/var/tmp", 6)]
+        spots = [nearest_existing(Path(place)) for place, _ in places]
+        one_disk = host.device(spots[0]) == host.device(spots[1])
+        for spot, (place, times) in zip(spots, places, strict=True):
+            need = (10 if one_disk else times) * size
+            if (host.free_bytes(spot) or 0) < need:
                 return Result("bundle", "fail", f"{need // 2**20} MiB are needed in {place}",
                               {"need_mb": need // 2**20}, "no_room")
     cfg.load = load
@@ -694,9 +726,10 @@ def ports_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None, list
     data = {"api_port": api_port, "mqtt_port": mqtt_port, "busy": sorted(set(busy))}
     if not busy:
         return Result("ports", "pass", data=data)
-    if eng and stack_running(host, eng[0], cfg.project):
+    others = set(busy) - own_ports(host, eng[0], cfg.project) if eng else set(busy)  # ours: a start that was cut off
+    if eng and (not others or stack_running(host, eng[0], cfg.project)):
         return Result("ports", "warn", data=data)
-    return Result("ports", "fail", ", ".join(str(p) for p in sorted(set(busy))), data)
+    return Result("ports", "fail", ", ".join(str(p) for p in sorted(others)), data)
 
 
 def nearest_existing(p: Path) -> Path:
@@ -1199,12 +1232,32 @@ def broker_pin(root: Path) -> tuple[str, str]:
     return pin[1], known[1]
 
 
-def not_loaded(host: Host, engine: str, env: dict[str, str], root: Path) -> list[str]:
-    """The images that a server which may not download would miss."""
-    if env.get(PULL_KEY) != "never":
+def unusable(host: Host, engine: str, env: dict[str, str], root: Path, server: bool = True) -> list[str]:
+    """Why a server from a bundle must not be started with these settings: an image is gone, or is another one than the
+    source or its name says. To be asked before every start: compose stops what runs before it finds out."""
+    never = env.get(PULL_KEY) == "never"
+    if not never and not env.get(BROKER_KEY):
         return []
-    return [image for image in (image_of(env), env.get(BROKER_KEY) or broker_pin(root)[0])
-            if not image_exists(host, engine, image)]
+    faults = []
+    try:
+        pinned, wanted = broker_pin(root)
+        broker = env.get(BROKER_KEY) or pinned
+        found = image_id(host, engine, broker)
+        if not found:
+            faults.append(f"the broker's image {broker} is not on this machine")
+        elif found != wanted and broker != pinned:
+            faults.append(f"the broker's image {broker} is not the one that this folder names")
+        if server and never:
+            image = image_of(env)
+            found = image_id(host, engine, image)
+            version, kept = VERSION_TAG.fullmatch(image), KEPT_TAG.fullmatch(image)
+            if not found:
+                faults.append(f"the server image {image} is not on this machine")
+            elif version and image_version(host, engine, image) != version[1] or kept and found[:12] != kept[1]:
+                faults.append(f"the server image {image} is another one than its name says")
+    except ValueError as exc:
+        faults.append(str(exc))
+    return faults
 
 
 def fetch_image(host: Host, engine: str, reference: str) -> bool:
@@ -1215,21 +1268,24 @@ def fetch_image(host: Host, engine: str, reference: str) -> bool:
 def load_images(host: Host, cfg: Config, out) -> bool:
     """The images of the checked bundle into podman, each under the name that the settings file gets. They have no name
     in the bundle, so loading takes none away; podman checks that the content is that of the id."""
-    for path, ident, name in cfg.load:
-        if image_id(host, "podman", ident) != ident:
-            out.write(f"  loading {path.name}...\n")
-            got = host.run(["podman", "load", "-q", "-i", str(path.absolute())], timeout=1800)
+    try:
+        for path, ident, name in cfg.load:
             if image_id(host, "podman", ident) != ident:
-                said = got[1].strip().splitlines()[-1:] if got else []
-                out.write(f"  {path.name} could not be loaded, or holds another image than it did when it was checked"
-                          f"{''.join(f' ({s})' for s in said)}. No secrets, settings or containers were made. Run this "
-                          "again.\n")
-                return False
-        if image_id(host, "podman", name) is None:  # taken by another one since the check: it keeps its name
-            host.run(["podman", "tag", ident, name])
-        if image_id(host, "podman", name) != ident:
-            out.write(f"  the image could not be named {name}. No secrets, settings or containers were made.\n")
-            return False
+                out.write(f"  loading {path.name}...\n")
+                got = host.run(["podman", "load", "-q", "-i", str(path.absolute())], timeout=1800)
+                if image_id(host, "podman", ident) != ident:
+                    said = [line.strip() for line in got[1].splitlines() if line.strip()] if got else []
+                    # podman tries every format that it knows, and complains about each
+                    said = [line for line in said if "docker-archive:" in line][:1] or said[-1:]
+                    raise ValueError(f"{path.name} could not be loaded, or holds another image than it did when it was "
+                                     f"checked{''.join(f' ({s})' for s in said)}.")
+            if image_id(host, "podman", name) is None:  # taken by another one since the check: it keeps its name
+                host.run(["podman", "tag", ident, name])
+            if image_id(host, "podman", name) != ident:
+                raise ValueError(f"the image could not be named {name}.")
+    except ValueError as exc:
+        out.write(f"  {exc} No secrets, settings or containers were made. Run this again.\n")
+        return False
     return True
 
 
@@ -1237,8 +1293,8 @@ def image_trouble(host: Host, engine: str, cfg: Config, env: dict[str, str], out
     """Why the images of these settings cannot be started, if it is known. Only the one that init builds may be
     missing, and nothing may be if the server does not download."""
     image = image_of(env)
-    if missing := not_loaded(host, engine, env, cfg.root):
-        return (f"  not on this machine: {', '.join(missing)}. This server was installed from a bundle, so nothing is "
+    if faults := unusable(host, engine, env, cfg.root):
+        return (f"  {'; '.join(faults)}. This server was installed from a bundle, so nothing is "
                 f"downloaded; {outcome}. Run this again with --bundle and the same bundle, or, with internet, with "
                 "--online.\n")
     if not image_exists(host, engine, image):
@@ -1303,6 +1359,9 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     if public := not_allowed(cfg, *listen.need_consent):
         out.write(f"\nThe LAN address {public} is not a private one. Init would bind the broker and the dashboard to "
                   f"it, open to whoever can reach it.\n{how_to_allow(host, cfg, listen)}\n")
+        return 1
+    if any(node_check(dataclass_replace(cfg, nodes=[n])).status == "fail" for n in cfg.nodes):
+        out.write(f"\n{' '.join(MESSAGES['node_conflict']['fail'])} Nothing was changed.\n")
         return 1
     show_credential = bool(getattr(out, "isatty", lambda: False)())
     eng = engine_of(host)
@@ -1414,7 +1473,10 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
             out.write(f"  ATTENTION, the server may run other code than this folder: {look.detail}.\n  {look.fix}\n")
     done = compose(host, eng, cfg, "up", "-d", *["--no-build"] * (env.get(PULL_KEY) == "never"), env=env)
     if not done or done[0] != 0:
-        out.write("The stack did not start. Run the compose command by hand to see why (docs/DEPLOYMENT.md).\n")
+        out.write("The stack did not start. " + (
+            "What ran before may be stopped; no data was lost. Run this again with --bundle and the same bundle: that "
+            "brings back an image that is gone, and starts the server.\n" if env.get(PULL_KEY) == "never" else
+            "Run the compose command by hand to see why (docs/DEPLOYMENT.md).\n"))
         return 1
     if reissue:
         again = compose(host, eng, cfg, "restart", env=env)
@@ -1524,8 +1586,18 @@ def image_version(host: Host, engine: str, image: str) -> str | None:
 
 
 def image_id(host: Host, engine: str, image: str) -> str | None:
+    """None only if the engine says that there is no such image. ValueError if it gives no clear answer: whoever took
+    that for a free name would move somebody's image."""
     got = host.run([engine, "image", "inspect", "--format", "{{.Id}}", image])
-    return got[1].strip() if got and got[0] == 0 else None
+    if got and got[0] == 0 and (found := re.match(r"(?:sha256:)?([0-9a-f]{64})\s", got[1] + "\n")):
+        return found[1]
+    if engine == "podman":
+        gone = (host.run([engine, "image", "exists", image]) or (None,))[0] == 1
+    else:
+        gone = bool(got and "no such image" in got[1].lower())
+    if not gone:
+        raise ValueError(f"{engine} did not say whether it has the image {image}.")
+    return None
 
 
 def image_exists(host: Host, engine: str, image: str = IMAGE) -> bool:
@@ -1690,6 +1762,11 @@ def work(a: argparse.Namespace, host: Host, out, refuse) -> int:
             render(results, out, "run this again without --check to set the server up." if a.bundle and not failed else
                    next_step_for(results, True))
         return 1 if any(r.status == "fail" for r in results) else 0
+    if a.bundle and a.save_profile:  # before anything is written
+        rows = preflight(host, cfg, want={"git", "bundle"})
+        if any(r.status == "fail" for r in rows):
+            render(rows, out, next_step_for(rows, False))
+            return 1
     if a.save_profile:
         # the node ids and sensors of a profile read here pass through, so one file can serve server and edge
         keep = sp.Profile(api_port=cfg.api_port, mqtt_port=cfg.mqtt_port, stack=cfg.profile, hosts=chosen.hosts,
