@@ -35,6 +35,9 @@ name to the certificates (repeatable; the LAN address is always included); `--bi
   secret, certificate, settings file or account. A half-finished run is completed: missing files are made, existing ones kept.
   Replacing is explicit: `--reissue-certs` (new broker and API certificates, same CA; the stack is restarted),
   `--reset-admin` (a new admin password), `--reset-second-step` ([Lost phone](#lost-phone)), and the old way for a node password (delete `<id>.password`, run again).
+- **One at a time.** An init, and `server_upkeep.py` too, holds a lock on the settings file and the secrets directory from before it reads them until
+  it ends. A second run says that another one is working, changes nothing and ends with status 1. `--check` takes no lock. The locks are files beside the two
+  (`.signalweave.env.lock`, `.secrets.lock`), gone afterwards; one that a killed run left stops nobody.
 - **The first admin password** is 24 characters from the operating system's random source. It is handed to the API's account tool on its
   standard input (never a command line, so not in `ps`), stored only as the salted scrypt hash the API always uses, and printed once. If
   standard output is not a terminal (a pipe, a file, a log), no account is made and nothing is printed; run it again in a terminal. It
@@ -52,7 +55,7 @@ name to the certificates (repeatable; the LAN address is always included); `--bi
   profile that you ask for with `--save-profile` is written first, as with every check that fails); earlier versions bound 127.0.0.1 then, and no node could
   connect. `--bind 127.0.0.1` is for a trial on this computer alone.
 - **An existing settings file keeps its address**, also if `--bind` names another: the check and init say so. If an address in
-  it is not private, init stops until you add `--allow-public-bind`, also if the file was edited by hand or another run wrote it meanwhile. `--bind <address> --reissue-certs` moves the
+  it is not private, init stops until you add `--allow-public-bind`, also if the file was edited by hand. If the certificates do not carry that address, the message names the whole command: `--bind`, `--reissue-certs` and the flag. `--bind <address> --reissue-certs` moves the
   server. A reissue without `--bind` keeps an address that was chosen with it (the line `SW_BIND_CHOSEN` in the settings file) while this
   machine has it; else it takes the one towards the default route; without a route the one in the file if this machine has it, then `--host`.
   A setup profile does not hold the address. Closed networks: [INSTALL.md](INSTALL.md#a-network-without-internet-or-router).
@@ -145,7 +148,7 @@ Where the host cannot be probed it says **NOT CHECKED** with the reason; that is
 | `storage_path` | install and secrets directories writable | pass, fail |
 | `clock` | system clock between 2025 and 2100 | pass, fail |
 | `ntp` | clock synchronised, if the platform says | pass, warn, not_checked |
-| `lan_address` | the LAN address and names the certificates will carry; an existing certificate that lacks them. Fails if init would not know where to listen (no default route, no `--bind`, no `--host` of this machine) or cannot use `--bind`; warns if the server listens on this computer alone, or if the settings file has another address than `--bind` or one this machine does not have. `data.no_default_route` is there, and true, only without a default route | pass, warn, fail |
+| `lan_address` | the LAN address and names the certificates will carry; an existing certificate that lacks them. Fails if init would not know where to listen (no default route, no `--bind`, no `--host` of this machine) or cannot use `--bind`; warns if the server listens on this computer alone, or if the settings file has another address than `--bind` or one this machine does not have, or if init will ask for `--allow-public-bind` (`data.needs_allow_public_bind`). `data.no_default_route` is there, and true, only without a default route | pass, warn, fail |
 | `existing_install` | secrets state: none, partial or complete (what init keeps, what it completes) | pass, warn |
 | `server_image` | the server image on this machine is built from this source folder. An existing image is kept: `--rebuild` builds it anew for a first install, `server_upkeep.py upgrade` for a server in use | pass, warn, not_checked |
 | `camera_device` | with `--camera /dev/videoN`: the device exists and is readable | pass, fail, not_checked |

@@ -1356,11 +1356,11 @@ def test_a_chosen_address_that_is_gone_gives_way_to_the_route_and_is_forgotten(t
     assert checked(h, tmp_path, "--reissue-certs")["data"]["address"] == "192.168.1.50"
     assert run_main(h, tmp_path, "--reissue-certs")[0] == 0
     assert settings(tmp_path)["SW_API_BIND"] == "192.168.1.50" and "SW_BIND_CHOSEN" not in settings(tmp_path)
-    h.lan, h.own = "192.168.1.99", {"192.168.1.50"}  # not chosen: as before, the check compares with the route
+    h.lan, h.own = "192.168.1.99", set()  # the machine has moved: the file still counts, and what is wrong is said
     row = checked(h, tmp_path)
-    assert row["data"]["address"] == "192.168.1.99" and row["data"]["certificate_missing_name"] is True
+    assert row["data"]["address"] == "192.168.1.50" and "does not have now" in row["text"]
+    assert checked(h, tmp_path, "--reissue-certs")["data"]["address"] == "192.168.1.99"
     assert "is not used" in checked(h, tmp_path, "--bind", "192.168.1.99")["text"]
-    assert checked(h, tmp_path, "--bind", "192.168.1.50")["status"] == "pass"
 
 
 def test_a_settings_file_or_a_route_that_makes_no_sense_ends_in_no_guess(tmp_path):
@@ -1394,25 +1394,162 @@ def test_a_private_bind_does_not_start_a_kept_public_address_without_the_flag(tm
 
 
 @needs_openssl
-@pytest.mark.parametrize("lan,installed,ours", [
-    ("8.8.4.4", False, ["--bind", "10.0.0.5"]), (None, False, ["--host", "10.0.0.5"]), ("10.0.0.5", False, []),
-    (None, True, []), ("10.0.0.5", True, []), ("10.0.0.5", True, ["--reissue-certs"])])
-def test_a_public_address_from_a_run_at_the_same_time_is_not_started_without_the_flag(
-        tmp_path, monkeypatch, lan, installed, ours):
-    h, real = FakeHost(tmp_path, lan=lan, own={"10.0.0.5", "8.8.4.4"}), si.write_env
+@pytest.mark.parametrize("ours", [["--no-start"], []])
+@pytest.mark.parametrize("installed", [False, True])
+def test_a_second_run_at_the_same_time_changes_nothing(tmp_path, monkeypatch, installed, ours):
+    h, real, said = FakeHost(tmp_path, lan=None, own={"10.0.0.5", "8.8.4.4"}), si.write_env, []
     if installed:
-        assert run_main(h, tmp_path, "--bind", "10.0.0.5")[0] == 0
+        assert run_main(h, tmp_path, "--host", "10.0.0.5")[0] == 0
 
     def other(*a, **kw):
         monkeypatch.setattr(si, "write_env", real)
-        before = real(*a, **kw) if "--reissue-certs" in ours else None  # the other one is last in any case
-        assert run_main(h, tmp_path, "--bind", "8.8.4.4", "--allow-public-bind",
-                        *["--reissue-certs"] * (installed or before is not None))[0] == 0
-        return before or real(*a, **kw)
+        before = tree(tmp_path)
+        said.append(run_main(h, tmp_path, "--bind", "8.8.4.4", "--allow-public-bind", "--reissue-certs"))
+        said.append(run_main(h, tmp_path, "--save-profile", str(tmp_path / "p.toml"), "--env-file",
+                             str(tmp_path / "other.env")))  # the same secrets
+        said.append(run_main(h, tmp_path, "--secrets", str(tmp_path / "others")))  # the same settings
+        assert tree(tmp_path) == before
+        assert run_main(h, tmp_path, "--check", "--bind", "10.0.0.5")[0] == 0 and tree(tmp_path) == before
+        return real(*a, **kw)
     monkeypatch.setattr(si, "write_env", other)
+    assert run_main(h, tmp_path, "--host", "10.0.0.5", *ours, start=True)[0] == 0
+    assert [code for code, _ in said] == [1, 1, 1] and all("Another setup" in text for _, text in said)
+    assert settings(tmp_path)["SW_API_BIND"] == "10.0.0.5" and not list(tmp_path.rglob("*.lock"))
+
+
+@needs_openssl
+@pytest.mark.parametrize("ours", [["--no-start"], []])
+@pytest.mark.parametrize("edited,command", [("8.8.4.4", "--bind 8.8.4.4 --reissue-certs --allow-public-bind"),
+                                            ("0.0.0.0", "add --allow-public-bind")])
+def test_a_file_that_is_edited_during_the_run_is_looked_at_again(tmp_path, monkeypatch, ours, edited, command):
+    h, env, real = FakeHost(tmp_path, lan="10.0.0.5", own={"8.8.4.4"}), tmp_path / "signalweave.env", si.write_env
+
+    def editor(*a, **kw):
+        env.write_text(f"SW_MQTT_BIND={edited}\nSW_API_BIND={edited}\n")
+        return real(*a, **kw)
+    monkeypatch.setattr(si, "write_env", editor)
     code, text = run_main(h, tmp_path, *ours, start=True)
-    assert settings(tmp_path)["SW_API_BIND"] == "8.8.4.4"
-    assert code == 1 and "--allow-public-bind" in text and not any("up" in a for a in h.argv)
+    assert code == 1 and command in text and "Start it with" not in text and not any("up" in a for a in h.argv)
+    monkeypatch.setattr(si, "write_env", real)
+    if edited == "8.8.4.4":  # what is advised brings a server whose certificates have the address
+        code, text = run_main(h, tmp_path)
+        assert code == 1 and command in text  # also at the next run
+        assert run_main(h, tmp_path, *command.split())[0] == 0
+        assert settings(tmp_path)["SW_API_BIND"] == "8.8.4.4"
+        assert "8.8.4.4" in si.cert_names(h, tmp_path / "secrets/broker.crt")
+
+
+HOLDER = """
+import subprocess, sys, time
+sys.path[:0] = [sys.argv[1]]
+import signalweave_init as si
+from pathlib import Path
+real = si.write_env
+def slow(*a, **kw):
+    child = subprocess.Popen(["/bin/sleep", "60"])  # does not hold it
+    print(child.pid, flush=True)
+    time.sleep(60)
+si.write_env = slow
+sys.exit(si.main(sys.argv[2:]))
+"""
+
+
+@needs_openssl
+def test_two_processes_and_the_lock_goes_with_the_one_that_is_killed(tmp_path):
+    """The real script twice. No engine is on the path, so none is asked."""
+    tools, work = tmp_path / "bin", tmp_path / "work"
+    tools.mkdir()
+    (tools / "openssl").symlink_to(shutil.which("openssl"))
+    env = {"PATH": str(tools), "PYTHONDONTWRITEBYTECODE": "1"}
+    args = ["--secrets", str(work / "a/secrets"), "--env-file", str(work / "b/s.env"), "--no-start", "--bind",
+            "127.0.0.1"]  # neither folder is there yet
+
+    def second(*extra):
+        return subprocess.run([sys.executable, str(ROOT / "scripts/signalweave_init.py"), *args, *extra], env=env,
+                              capture_output=True, text=True, timeout=60)
+    first = subprocess.Popen([sys.executable, "-c", HOLDER, str(ROOT / "scripts"), *args], env=env, text=True,
+                             stdout=subprocess.PIPE)
+    child = None
+    try:
+        child = next(int(line) for line in first.stdout if line.strip().isdigit())
+        before = tree(work)
+        done = second()
+        assert done.returncode == 1 and "Another setup" in done.stdout and tree(work) == before, done
+        first.kill()
+        first.wait()
+        assert not (work / "b/s.env").exists()
+        done = second()
+        assert done.returncode == 0 and (work / "b/s.env").exists() and not list(work.rglob("*.lock")), done
+    finally:
+        first.kill()
+        first.wait()
+        first.stdout.close()
+        if child:
+            os.kill(child, 9)
+
+
+def test_only_one_at_a_time_holds_a_lock_that_comes_and_goes(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    inside, worst, got = [], [], []
+
+    def work(n):
+        for _ in range(300):
+            try:
+                with si.alone(tmp_path / "new" / "deeper" / "s.env"):
+                    inside.append(n)
+                    worst.append(len(inside))
+                    got.append(n)
+                    inside.remove(n)
+            except si.Busy:
+                pass
+    with ThreadPoolExecutor(6) as ex:
+        list(ex.map(work, range(6)))
+    assert max(worst) == 1 and len(got) > 50 and not list(tmp_path.rglob("*.lock"))
+
+
+def test_a_lock_leaves_no_folder_that_it_made_and_is_private(tmp_path):
+    path = tmp_path / "new" / "deeper" / "s.env"
+    with si.alone(path):
+        assert stat.S_IMODE(si.lock_of(path).stat().st_mode) == 0o600
+    assert not list(tmp_path.iterdir())
+    with si.alone(path):
+        path.write_text("made by the run")
+    assert [p.name for p in path.parent.iterdir()] == ["s.env"]
+
+
+@needs_openssl
+@pytest.mark.parametrize("mqtt,api,named", [("8.8.4.4", "8.8.4.4", "8.8.4.4"), ("8.8.4.4", "10.0.0.5", "ADDRESS"),
+                                            ("0.0.0.0", "0.0.0.0", "ADDRESS")])
+def test_the_advice_names_an_address_only_if_there_is_one_to_name(tmp_path, mqtt, api, named):
+    h = FakeHost(tmp_path, own={"8.8.4.4", "10.0.0.5"})
+    si.init_secrets.init(tmp_path / "secrets", [], ["10.4.3.2"])
+    (tmp_path / "signalweave.env").write_text(f"SW_MQTT_BIND={mqtt}\nSW_API_BIND={api}\n")
+    code, text = run_main(h, tmp_path)
+    assert code == 1 and f"--bind {named} --reissue-certs --allow-public-bind" in text
+
+
+def test_a_lock_where_no_file_can_be_made(tmp_path, monkeypatch):
+    env, real = tmp_path / "s.env", os.open
+
+    def full(path, flags, *a, **kw):
+        if flags & os.O_CREAT:
+            raise OSError(28, "No space left on device")
+        return real(path, flags, *a, **kw)
+    env.write_text("")
+    with si.alone(env), pytest.raises(si.Busy):  # one that had room, and one that has not
+        monkeypatch.setattr(os, "open", full)
+        with si.alone(env):
+            pass
+    with si.alone(env), pytest.raises(si.Busy), si.alone(env):
+        pass
+    with pytest.raises(si.NoLock, match="No space left"), si.alone(tmp_path / "none.env"):
+        pass
+    code, text = run_main(FakeHost(tmp_path), tmp_path)
+    assert code == 1 and "No space left" in text and [p.name for p in tmp_path.iterdir()] == ["s.env"]
+    monkeypatch.undo()
+    (tmp_path / "loop").symlink_to("loop")
+    with pytest.raises(si.NoLock), si.alone(tmp_path / "loop" / "s.env"):
+        pass
 
 
 @needs_openssl
@@ -1577,3 +1714,107 @@ def test_a_real_machine_without_a_route(tmp_path):
     assert next(r for r in rows if r["id"] == "lan_address")["data"]["no_default_route"] is True
     done = run("--no-start", "--bind", "127.0.0.1")
     assert done.returncode == 0 and si.read_env(work / "s.env")["SW_API_BIND"] == "127.0.0.1", done
+
+
+# ------------------------------------------------------------ every pair of addresses in a settings file
+
+HERE, ALSO, GONE, OPEN, ALL, LOOP = "10.0.0.5", "10.0.0.6", "10.0.0.9", "8.8.8.8", "0.0.0.0", "127.0.0.1"
+
+
+@pytest.mark.parametrize("lan", [HERE, "10.0.0.7", "8.8.4.4", None])
+@pytest.mark.parametrize("mqtt", [HERE, ALSO, GONE, OPEN, ALL, LOOP])
+def test_every_pair_of_addresses(tmp_path, monkeypatch, lan, mqtt):
+    """Broker, dashboard, default route, chosen or not, certificates that fit or not. The rules are said here once more,
+    and the check, a run with and without a start, and a reissue have to follow them."""
+    def certificates(d, nodes, names, **kw):
+        d.mkdir(exist_ok=True)
+        for n in si.EXPECTED:
+            if not (d / n).exists():
+                (d / n).write_text(json.dumps([LOOP, "localhost", *names]) if n.endswith(".crt") else "x")
+    monkeypatch.setattr(si.init_secrets, "init", certificates)
+    monkeypatch.setattr(si, "cert_names", lambda host, crt: set(json.loads(crt.read_text())))
+    monkeypatch.setattr(si, "cert_ends", lambda *a: None)
+    env, secrets, count = tmp_path / "signalweave.env", tmp_path / "secrets", 0
+    for api in (HERE, ALSO, GONE, OPEN, ALL, LOOP):
+        for marker in (None, mqtt, api, "10.0.0.66"):
+            for old in (False, True):
+                count += 1
+                case = f"route {lan}, broker {mqtt}, dashboard {api}, chosen {marker}, old certificates {old}"
+                shutil.rmtree(secrets, ignore_errors=True)
+                if old:
+                    certificates(secrets, [], ["10.4.3.2"])
+                text = f"SW_MQTT_BIND={mqtt}\nSW_API_BIND={api}\n" + (f"{si.CHOSEN}={marker}\n" if marker else "")
+                env.write_text(text)
+                h = FakeHost(tmp_path, lan=lan, own={HERE, ALSO, OPEN})
+                pair, chosen = {mqtt, api}, marker in (mqtt, api)
+                asks = pair & {OPEN, ALL} | ({lan} & {"8.8.4.4"} if not chosen else set())
+                served = pair - {ALL, LOOP} | ({lan} - {None} if ALL in pair else set())
+
+                before = tree(tmp_path)
+                row = checked(h, tmp_path)
+                shown = run_main(h, tmp_path, "--check")[1]
+                assert row["data"].get("needs_allow_public_bind", False) == bool(asks), case
+                assert all(a in shown for a in asks | pair & {GONE}), case
+                if row["status"] == "pass":
+                    assert not asks and GONE not in pair and mqtt != LOOP and not old, case
+                elif not asks and GONE not in pair and mqtt != LOOP and ALL not in pair:
+                    assert old and served, case
+                assert ("does not have now" in row["text"]) == (GONE in pair), case
+                for extra in ([], ["--bind", HERE]):
+                    need = pair & {OPEN, ALL} if extra else asks
+                    for start in (False, True):
+                        if not need:
+                            continue
+                        code, said = run_main(h, tmp_path, *extra, start=start)
+                        assert code == 1 and tree(tmp_path) == before, case
+                        assert all(a in said for a in need) and "Start it with" not in said, case
+                        whole = "--reissue-certs --allow-public-bind" in said
+                        assert whole == bool(old and served) and "--allow-public-bind" in said, case
+                assert not any("up" in a for a in h.argv), case
+
+                flag = ["--allow-public-bind"] if asks else []
+                h.envs = []
+                code, said = run_main(h, tmp_path, *flag, start=True)
+                assert code == 0 and env.read_text() == text, case
+                assert {(e["SW_MQTT_BIND"], e["SW_API_BIND"]) for e in h.envs if "SW_API_BIND" in e} == {(mqtt, api)}
+                assert f"https://{api}:8443" in said and ("Nodes cannot connect" in said) == (mqtt == LOOP), case
+                assert ("Only here" in said) == (LOOP in pair), case
+                assert old or served <= si.cert_names(h, secrets / "broker.crt"), case
+
+                h.started = False
+                for port, own, addr in (("mqtt_port", 8883, mqtt), ("api_port", 8443, api)):
+                    others = {HERE, ALSO, OPEN, ALL, LOOP} - {addr}
+                    h.busy = {(a, own) for a in others}
+                    assert one(h, cfg(tmp_path), "ports").status == "pass", (case, port)
+                    h.busy = {(addr, own)}
+                    found = one(h, cfg(tmp_path), "ports").data["busy"]
+                    assert found == ([] if addr == GONE else [own]), (case, port)
+                h.busy = set()
+
+                one_only = mqtt if mqtt == api and mqtt not in (ALL, GONE) else None
+                goes = one_only if chosen and one_only else lan or one_only
+                needs = goes in (OPEN, "8.8.4.4")
+                assert (checked(h, tmp_path, "--reissue-certs")["status"] == "fail") == (goes is None), case
+                if needs or goes is None:
+                    now = tree(tmp_path)
+                    assert run_main(h, tmp_path, "--reissue-certs")[0] == 1 and tree(tmp_path) == now, case
+                if goes:
+                    assert run_main(h, tmp_path, "--reissue-certs", "--allow-public-bind")[0] == 0, case
+                    got = settings(tmp_path)
+                    assert got["SW_MQTT_BIND"] == got["SW_API_BIND"] == goes, case
+                    assert (si.CHOSEN in got) == (marker == goes), case
+                    assert goes in si.cert_names(h, secrets / "api.crt"), case
+    assert count == 48
+
+
+@needs_openssl
+def test_the_closing_words_go_by_the_broker(tmp_path):
+    env = tmp_path / "signalweave.env"
+    env.write_text("SW_MQTT_BIND=192.168.1.50\nSW_API_BIND=127.0.0.1\n")
+    text = run_main(FakeHost(tmp_path), tmp_path, "--node", "porch", start=True)[1]
+    assert "Then install the Pi" in text and "the dashboard listens on this computer alone" in text
+    env.write_text("SW_MQTT_BIND=127.0.0.1\nSW_API_BIND=192.168.1.50\n")
+    h = FakeHost(tmp_path)
+    assert "no node on another machine" in checked(h, tmp_path)["text"]
+    text = run_main(h, tmp_path, "--node", "porch", start=True)[1]
+    assert "Nodes cannot connect" in text and "the broker listens on this computer alone" in text

@@ -165,7 +165,8 @@ def add_account(args, secrets: Path | None) -> None:
                          f"{args.host} (it asks for the Pi's password once)")
     print(f"Making an account for {node} on this server.", file=sys.stderr)
     if subprocess.run([sys.executable, str(ROOT / "scripts/signalweave_init.py"), "--env-file", str(args.env_file),
-                       "--secrets", str(secrets), "--node", node]).returncode:
+                       "--secrets", str(secrets), "--node", node,
+                       *["--allow-public-bind"] * args.allow_public_bind]).returncode:
         raise ValueError(f"the server has made no account for {node}: see above. The Pi was not changed")
 
 
@@ -248,6 +249,8 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--offer", action="append", metavar="SENSOR=TYPE",
                     help="also let the dashboard choose this for the sensor, for example cam=camera,wx=absent "
                          "(experimental; needs --remote-settings, and --vision for a camera)")
+    ap.add_argument("--allow-public-bind", action="store_true",
+                    help="for add, on a server that listens on an address that is not private: that is meant")
     ap.add_argument("--replace-credentials", action="store_true", help="after the server made new ones for this node")
     ap.add_argument("--server-moved", action="store_true", help="the same server has another address or port now")
     ap.add_argument("--vision", action="store_true", help="also install what a camera needs, with the detector model")

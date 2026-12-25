@@ -910,6 +910,14 @@ def test_add_makes_the_account_only_if_there_is_none_and_the_pi_answers(installe
     assert deploy(monkeypatch, *words, "--node", "garden")[0][:1] == ["install"]
     assert ran[-1][1:] == [str(pi_deploy.ROOT / "scripts/signalweave_init.py"), "--env-file", str(env), "--secrets",
                            str(args.credentials), "--node", "garden"]
+    (args.credentials / "garden.password").unlink()
+    monkeypatch.setattr(pi_deploy.subprocess, "run", lambda command, **kw: run(
+        [x for x in command if x != "--allow-public-bind"], **kw) if "ssh" in command else (
+        ran.append(command), (args.credentials / "garden.password").write_text("new"),
+        subprocess.CompletedProcess(command, 0))[2])
+    given = deploy(monkeypatch, *words, "--node", "garden", "--allow-public-bind")[0]
+    assert ran[-1][-3:] == ["--node", "garden", "--allow-public-bind"] and "--allow-public-bind" not in given
+    monkeypatch.setattr(pi_deploy.subprocess, "run", run)
     count = len(ran)
     for bad in (("--node", "../x"), (), ("--node", "new", "--offer", "cam=x")):
         with pytest.raises(ValueError):

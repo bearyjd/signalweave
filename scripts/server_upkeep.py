@@ -494,17 +494,16 @@ class Upkeep:
             self.say(line.rstrip())
 
     @contextmanager
-    def alone(self, secrets: Path):
-        """Two of these at once would stop and start the server under each other."""
-        fd = os.open(secrets, os.O_RDONLY | os.O_DIRECTORY)
+    def alone(self, path: Path):
+        """Two of these at once, or one and an init, would stop and start the server under each other."""
         try:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                raise Stop("Another server_upkeep.py is working on this server. Nothing was changed.") from None
-            yield
-        finally:
-            os.close(fd)
+            with si.alone(path):
+                yield
+        except si.Busy:
+            raise Stop("Another server_upkeep.py or signalweave_init.py is working on this server. Nothing was "
+                       "changed.") from None
+        except si.NoLock as exc:
+            raise Stop(f"{path} cannot be locked: {exc}. Nothing was changed.") from None
 
     def current_image(self, env: dict[str, str]) -> tuple[str, str]:
         """(name, id) of the image that runs. The name can have moved to another image since (a rebuild)."""
@@ -672,7 +671,7 @@ class Upkeep:
         out = []
         for path in sorted(secrets.rglob("*")):
             info = path.lstat()
-            if stat.S_ISDIR(info.st_mode):
+            if stat.S_ISDIR(info.st_mode) or path.name == si.lock_of(self.env_file).name:  # if that file is in here
                 continue
             if not stat.S_ISREG(info.st_mode):
                 raise Stop("The secrets directory holds a link or a special file. Replace it with a plain file (or "
@@ -1592,17 +1591,8 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
     work = Upkeep(host or Host(), out, project=a.project, env_file=a.env_file, wait_s=a.wait, dry=a.dry_run)
     handlers = {s: signal.signal(s, work.signals.note) for s in SIGNALS}
     try:
-        if a.action == "backup":
-            return work.backup(a.to)
-        if a.action == "upgrade":
-            return work.upgrade(a.to, a.image)
-        if a.action == "rollback":
-            return work.rollback(a.backup)
-        # the line that says that the address was chosen, or a certificate reissue would go by the default route
-        moved = {"SW_API_BIND": a.bind, "SW_MQTT_BIND": a.bind, si.CHOSEN: a.bind, "SW_API_PORT": a.api_port,
-                 "SW_MQTT_PORT": a.mqtt_port}
-        return work.restore(a.backup, a.secrets, a.image, {k: str(v) for k, v in moved.items() if v is not None},
-                            not a.no_start)
+        with work.alone(work.env_file):  # before it is read; the secrets directory is known only then
+            return act(work, a)
     except (Exception, KeyboardInterrupt, Interrupted) as exc:
         work.signals.over = True
         return work.ended(exc, a.action == "restore")
@@ -1610,6 +1600,21 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
         os.umask(before)
         for s, h in handlers.items():
             signal.signal(s, h)
+
+
+def act(work: Upkeep, a: argparse.Namespace) -> int:
+    if a.action == "backup":
+        return work.backup(a.to)
+    if a.action == "upgrade":
+        return work.upgrade(a.to, a.image)
+    if a.action == "rollback":
+        return work.rollback(a.backup)
+    # the line that says that the address was chosen, or a certificate reissue would go by the default route
+    moved = {"SW_API_BIND": a.bind, "SW_MQTT_BIND": a.bind, si.CHOSEN: a.bind, "SW_API_PORT": a.api_port,
+             "SW_MQTT_PORT": a.mqtt_port}
+    with work.alone(a.secrets):
+        return work.restore(a.backup, a.secrets, a.image, {k: str(v) for k, v in moved.items() if v is not None},
+                            not a.no_start)
 
 
 if __name__ == "__main__":

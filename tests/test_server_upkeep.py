@@ -1011,6 +1011,29 @@ def test_a_restore_without_an_address_keeps_the_one_that_was_chosen_while_it_is_
         assert su.si.listen_on(host, cfg).address == wanted
 
 
+def test_nothing_here_runs_beside_an_init(server, made):
+    before, new = tree(server.tmp), ["--project", "second", "--secrets", server.tmp / "s2"]
+    for path, args, env in (
+            (server.tmp / "signalweave.env", ["backup"], "signalweave.env"),
+            (server.tmp / "secrets", ["upgrade", "--image", NEW], "signalweave.env"),
+            (server.tmp / "secrets", ["rollback", made], "signalweave.env"),
+            (server.tmp / "new.env", ["restore", made, *new], "new.env"),
+            (server.tmp / "s2", ["restore", made, *new], "new.env")):
+        with su.si.alone(path):  # as an init has it
+            code, text = cli(server, *args, env=env)
+        assert code == 1 and "signalweave_init.py is working on this server" in text, text
+    assert tree(server.tmp) == before
+
+
+def test_a_lock_is_not_in_a_backup_also_if_the_settings_lie_with_the_secrets(server):
+    inside = server.tmp / "secrets" / "own.env"
+    inside.write_bytes((server.tmp / "signalweave.env").read_bytes())
+    code, text = cli(server, "backup", env="secrets/own.env")
+    assert code == 0 and not [p for p in backups(server)[0].rglob("*") if p.name.endswith(".lock")], text
+    assert (backups(server)[0] / "secrets" / "own.env").exists()
+    assert not [p for p in server.tmp.rglob("*.lock")]
+
+
 def test_a_restore_without_an_address_chooses_none(server, made):
     assert restore(server, made)[0] == 0 and "SW_BIND_CHOSEN" not in su.si.read_env(server.tmp / "new.env")
 
@@ -1338,6 +1361,8 @@ class Disk:
             how = args[1] if name == "open" and len(args) > 1 else ""
             reads = name == "open" and not (how & os.O_CREAT if isinstance(how, int) else set(how) & set("wax+"))
             reads = reads or name == "mkdir" and os.path.isdir(args[0])
+            if name == "open" and str(args[0]).endswith((".env.lock", ".secrets.lock", ".s2.lock")):
+                reads = True  # there is another way then: test_server_init.py
             if not self.off and not reads:
                 self.writes += 1
                 if self.writes == self.at or self.stays_full and self.writes > self.at:

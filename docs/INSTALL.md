@@ -153,7 +153,8 @@ python3 scripts/pi_deploy.py add --host user@192.168.1.61 --node garden
 ```
 
 This looks for slips in the command and whether the Pi answers, then makes the login if there is none, which restarts the server's containers for a moment, and then installs the Pi. (If you gave the server
-a `--project` name of its own, use the two commands.)
+a `--project` name of its own, use the two commands.) If the server listens on a public address or on every network (`0.0.0.0`, written into
+`signalweave.env` by hand), add `--allow-public-bind`, here and to every `signalweave_init.py` command.
 
 **Let the dashboard change this node** (switch its sensors on and off, draw camera zones): add `--remote-settings` to the install
 command, now or later. Without it, the node takes no settings from the server.
@@ -356,7 +357,7 @@ scp user@192.168.1.60:.local/share/signalweave/porch/remote.json porch-remote.js
 ### After a power cut
 
 The Pi starts by itself if `status` says so under "after a reboot". The server **does not**: sign in and run
-`python3 scripts/signalweave_init.py` again. It changes nothing and starts what is stopped. Nothing is lost meanwhile, because the
+`python3 scripts/signalweave_init.py` again (with `--allow-public-bind` if the server listens on a public address or on `0.0.0.0`). It changes nothing and starts what is stopped. Nothing is lost meanwhile, because the
 nodes keep their events. There is [an example for starting it at boot](DEPLOYMENT.md#after-a-host-reboot), not tested yet.
 
 ### Once in two years
@@ -383,6 +384,7 @@ Start with `check` and `status`. They name most of these themselves.
 | `running  NO`, with a reason | Mostly a slip in `edge.toml`. Correct it, then on the Pi: `systemctl --user restart signalweave-edge-porch` |
 | `server_image` WARN, or `ATTENTION, the server may run other code` | The server image is from another version of this folder. First install: add `--rebuild`. Server in use: `python3 scripts/server_upkeep.py upgrade` |
 | a sensor is `degraded` or `failed` | `logs` names the reason, for example a missing driver, an unplugged device, or a setting in `edge.toml` that this sensor cannot use |
+| `Another setup, or a backup, upgrade or restore, is working on this server` | Wait until the other one is done. Nothing was changed |
 | `Another command is working on this node` | Wait until the other one is done |
 | Nothing helps | [When a node does not report](DEPLOYMENT.md#when-a-node-does-not-report) goes through every link of the chain |
 

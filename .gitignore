@@ -13,3 +13,4 @@ backups/
 *.egg-info/
 *.db.bak
 *.env
+.*.lock

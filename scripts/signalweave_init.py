@@ -30,6 +30,7 @@ The camera frame-rate probe is a quick check of 10 seconds, NOT a benchmark: it 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import ipaddress
 import json
 import os
@@ -42,6 +43,7 @@ import stat
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from dataclasses import replace as dataclass_replace
 from datetime import datetime, timezone
@@ -187,6 +189,16 @@ CASES: dict[tuple[str, str], tuple[str, str]] = {
     ("lan_address", "address_gone"): (
         "The settings file has an address that this machine does not have now, so the server cannot listen on it.",
         "Connect the network, or move the server: run init with --bind ADDRESS and --reissue-certs."),
+    ("lan_address", "needs_flag"): (
+        "An address on which the server listens, or this machine's towards its default route, is not a private one: "
+        "whoever can reach it could connect. Init stops until it gets --allow-public-bind.",
+        "If that is meant, add --allow-public-bind to init. If the certificates do not carry the address "
+        "(certificate_missing_name), run init with --bind ADDRESS, --reissue-certs and --allow-public-bind. If it is "
+        "not meant: --bind with a private address of this machine, and --reissue-certs."),
+    ("lan_address", "broker_only_here"): (
+        "The broker listens on this computer alone (127.0.0.1): no node on another machine can connect.",
+        "Right if all nodes run on this computer. Else run init with --bind ADDRESS (this machine's) and "
+        "--reissue-certs."),
     ("lan_address", "only_here"): (
         "The server listens on this computer alone (127.0.0.1): no node and no other device can connect.",
         "Right for a trial. For nodes on other machines run init with --bind ADDRESS (this machine's), and with "
@@ -241,6 +253,71 @@ class Config:
     @property
     def env_path(self) -> Path:
         return self.env_file or self.root / "signalweave.env"
+
+
+class Busy(RuntimeError):
+    """Another run changes this server now."""
+
+
+class NoLock(RuntimeError):
+    """Nothing can be locked there, with the reason of the system."""
+
+
+def lock_of(path: Path) -> Path:
+    """The lock file for a settings file or a secrets directory: beside it, so that no backup has it."""
+    path = Path(os.path.realpath(path))
+    return path.with_name(f".{path.name}.lock")
+
+
+@contextmanager
+def alone(path: Path):
+    """Hold the only right to change what is at `path` (it need not exist yet), or raise Busy at once. The kernel lets
+    go when the process ends, however it ends; a lock file that is left then stops nobody. Commands that are started do
+    not hold it. server_upkeep.py takes the same ones."""
+    lock, made, fds, ours = lock_of(path), [], [], False
+
+    def hold(fd: int) -> None:
+        fds.append(fd)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Busy from None
+
+    def take() -> bool:
+        for d in reversed([lock.parent, *lock.parent.parents]):
+            if not d.exists():
+                d.mkdir()
+                made.append(d)
+        hold(os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600))
+        # the run before may have taken the file away between the two steps: then this lock is on nothing
+        return os.path.samestat(os.fstat(fds[-1]), os.stat(lock))
+    why = "its folder cannot be made"
+    try:
+        for _ in range(100):
+            try:
+                if ours := take():
+                    break
+            except (FileNotFoundError, FileExistsError):  # another run begins or ends: look again
+                continue
+            except OSError as exc:  # a full disk, or a folder of somebody else
+                why = exc.strerror
+                break
+        try:  # the thing itself too, if it is there: it stands in where there can be no file
+            hold(os.open(path, os.O_RDONLY))
+        except OSError:
+            if not ours:
+                raise NoLock(why) from None
+        yield
+    finally:
+        if ours:
+            lock.unlink(missing_ok=True)
+        for fd in fds:
+            os.close(fd)
+        for d in reversed(made):
+            try:
+                d.rmdir()  # not if something was made in it
+            except OSError:
+                break
 
 
 def command_env(env: dict[str, str] | None) -> dict[str, str] | None:
@@ -434,7 +511,8 @@ def binds_of(env: dict[str, str]) -> tuple[str, str]:
 class Listen:
     binds: tuple[str, ...]  # of broker and dashboard; two addresses only if the file was edited by hand; () not known
     source: str    # bind | file | route | host, or none: nothing says where, and init must not guess
-    route: bool    # whether there is a default route
+    lan: str | None = None  # this machine's address towards the default route, if there is one
+    chosen: bool = False    # the address in the file came from --bind, or --bind is given now
 
     @property
     def address(self) -> str | None:
@@ -442,18 +520,29 @@ class Listen:
         far = set(self.binds) - {LOOPBACK} or set(self.binds)
         return usable(min(far, key=lambda a: (not is_public(a), a), default=None))
 
+    @property
+    def need_consent(self) -> list[str]:
+        """What --allow-public-bind is asked for. Towards a default route that is public also if the file has a private
+        address, unless somebody chose that."""
+        return [*self.binds, *([self.lan] if self.source == "file" and self.lan and not self.chosen else [])]
+
+    @property
+    def served(self) -> list[str]:
+        """The addresses that others connect to, which the certificates have to carry."""
+        everywhere = [self.lan] if "0.0.0.0" in self.binds and self.lan else []
+        return [a for a in dict.fromkeys([*self.binds, *everywhere]) if usable(a) and a != LOOPBACK]
+
 
 def listen_on(host: Host, cfg: Config) -> Listen:
     """Where broker and dashboard listen: the one answer for the check, a first install, a re-run and a reissue."""
     def at(addr: str, source: str) -> Listen:
-        return Listen((addr, addr), source, route)
+        return Listen((addr, addr), source, lan)
 
     lan = host.lan_address()
     try:
         ipaddress.ip_address(lan or "")
     except ValueError:
         lan = None
-    route = lan is not None
     try:
         env = read_env(cfg.env_path)
         binds = binds_of(env)
@@ -461,23 +550,21 @@ def listen_on(host: Host, cfg: Config) -> Listen:
         env, binds = {}, ()
     chosen = env.get(CHOSEN) in binds
     if os.path.lexists(cfg.env_path) and not cfg.reissue:  # the file is kept, and compose goes by it
-        if route and not chosen and cfg.bind is None:
-            return at(lan, "route")  # so that the check notices a server that has moved
-        return Listen(binds, "file", route)
+        return Listen(binds, "file", lan, chosen or cfg.bind is not None)
     if cfg.bind is not None:
         return at(cfg.bind, "bind")
     kept = usable(binds[0]) if len(set(binds)) == 1 else None  # a reissue writes one address for both: do not guess
     here = kept is not None and host.own_address(kept)
     if chosen and here:
         return at(kept, "file")
-    if route:
+    if lan:
         return at(lan, "route")
     if here and kept != LOOPBACK:
         return at(kept, "file")
     for name in cfg.hosts:  # 127.0.0.1 only if it is said with --bind
         if usable(name) and name != LOOPBACK and host.own_address(name):
             return at(name, "host")
-    return at(kept, "file") if kept == LOOPBACK else Listen((), "none", route)
+    return at(kept, "file") if kept == LOOPBACK else Listen((), "none", lan)
 
 
 def used_node_ids(cfg: Config) -> tuple[set[str], bool]:
@@ -615,7 +702,7 @@ def ntp_check(host: Host) -> Result:
 
 def lan_check(host: Host, cfg: Config, listen: Listen) -> Result:
     lan = listen.address
-    offline = {} if listen.route else {"no_default_route": True}
+    offline = {} if listen.lan else {"no_default_route": True}
     bad = [h for h in cfg.hosts if not HOST_RE.match(h)]
     if bad:
         return Result("lan_address", "fail")
@@ -625,7 +712,7 @@ def lan_check(host: Host, cfg: Config, listen: Listen) -> Result:
         other = [h for h in cfg.hosts if usable(h) and h != LOOPBACK]
         return Result("lan_address", "fail", f"not an address of this machine: {', '.join(other)}" if other else "",
                       {"address": None, "private": None} | offline, "no_address")
-    names = wanted_names(cfg, *listen.binds)
+    names = wanted_names(cfg, *listen.served)
     data = {"address": lan, "private": None} | offline
     status = "pass"
     if lan is None:
@@ -652,15 +739,21 @@ def lan_check(host: Host, cfg: Config, listen: Listen) -> Result:
             status = "warn"
             data["certificate_expiring"] = True
     case = None
+    public = not_allowed(cfg, *listen.need_consent)
+    if public:
+        data["needs_allow_public_bind"] = True
     gone = sorted({a for a in listen.binds if usable(a) and not host.own_address(a)})
     if listen.source == "file" and cfg.bind is not None and set(listen.binds) != {cfg.bind}:
         case = "bind_not_used"
     elif listen.source == "file" and gone:
         case = "address_gone"
-    elif lan == LOOPBACK and status == "pass":  # a certificate that has to be replaced is said first
-        case = "only_here"
+    elif public:
+        case = "needs_flag"
+    elif status == "pass" and listen.binds[:1] == (LOOPBACK,):  # a certificate that has to be replaced is said first
+        case = "only_here" if lan == LOOPBACK else "broker_only_here"
     return Result("lan_address", "warn" if case else status, ", ".join(names or ([lan] if lan else []))
-                  + (f"; not an address of this machine: {', '.join(gone)}" if gone else ""), data, case)
+                  + (f"; not an address of this machine: {', '.join(gone)}" if gone else "")
+                  + (f"; needs --allow-public-bind: {public}" if public else ""), data, case)
 
 
 def image_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None) -> Result:
@@ -971,6 +1064,21 @@ def not_allowed(cfg: Config, *binds: str) -> str:
     return "" if cfg.allow_public_bind else ", ".join(sorted(filter(is_public, set(binds))))
 
 
+def how_to_allow(host: Host, cfg: Config, listen: Listen) -> str:
+    """What to do if a public address is meant. The flag alone would start a server whose certificates nobody accepts,
+    if they do not carry an address that is served."""
+    lacks: set[str] = set()
+    for crt in ("broker.crt", "api.crt"):
+        if not cfg.reissue and (cfg.secrets_dir / crt).exists():
+            lacks |= set(listen.served) - (cert_names(host, cfg.secrets_dir / crt) or set())
+    if not lacks:
+        return "Use a private address, or add --allow-public-bind if that is meant."
+    addr = listen.served[0] if len(set(listen.binds)) == 1 and usable(listen.binds[0]) else "ADDRESS"
+    return (f"The certificates do not carry {', '.join(sorted(lacks))}, so nothing could connect there. If it is "
+            f"meant, run this with --bind {addr} --reissue-certs --allow-public-bind; else with --bind, a private "
+            "address and --reissue-certs.")
+
+
 def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissue: bool,
          rebuild: bool = False, reset_step: bool = False) -> int:
     if os.path.lexists(cfg.env_path) and not cfg.env_path.is_file():
@@ -991,17 +1099,14 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     if listen.source == "none":  # the network went away since the preflight
         out.write(f"\n{CASES['lan_address', 'no_address'][0]} The server was not changed.\n")
         return 1
-    # with a kept file compose goes by it, whatever the route or --bind says
-    kept = binds_of(read_env(cfg.env_path)) if cfg.env_path.exists() and not reissue else ()
-    if public := not_allowed(cfg, *listen.binds, *kept):
+    if public := not_allowed(cfg, *listen.need_consent):
         out.write(f"\nThe LAN address {public} is not a private one. Init would bind the broker and the dashboard to "
-                  "it, open to whoever can reach it.\nUse a private address, or add --allow-public-bind if that "
-                  "is meant.\n")
+                  f"it, open to whoever can reach it.\n{how_to_allow(host, cfg, listen)}\n")
         return 1
     show_credential = bool(getattr(out, "isatty", lambda: False)())
     eng = engine_of(host)
     nodes = list(cfg.nodes) or (["node-a"] if cfg.profile == "full" else [])
-    names = wanted_names(cfg, *listen.binds)
+    names = wanted_names(cfg, *listen.served)
 
     out.write("\nCreating what is missing (nothing that exists is replaced):\n")
     before = secrets_state(cfg.secrets_dir)
@@ -1038,10 +1143,19 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     out.write(f"  compose settings file:    {env_state}\n")
     if env_state == "differs":
         out.write("  (the file differs from what this run would write; it was kept. Delete it to have it rewritten.)\n")
-    zone_now = read_env(cfg.env_path).get("SW_TIMEZONE")
+    # From here on this counts, and it is not read again: compose gets these values, also from a person who starts it by
+    # hand. A second line behind the lock: somebody can have edited the file meanwhile.
+    env = read_env(cfg.env_path)
+    if public := not_allowed(cfg, *binds_of(env)):
+        now = dataclass_replace(listen, binds=binds_of(env))
+        advice = how_to_allow(host, dataclass_replace(cfg, reissue=False), now)
+        out.write(f"  {cfg.env_path} now has the address {public}, which is not a private one. The server was not "
+                  f"started; do not start it by hand either.\n  {advice}\n")
+        return 1
+    zone_now = env.get("SW_TIMEZONE")
     out.write(f"  site time zone:           {zone_now or 'UTC'}" + (" (changed)" if zone_changed else "")
               + ("\n" if zone_now else "; set it with --timezone, for example --timezone Europe/Berlin\n"))
-    out.write(not_used(cfg.root, read_env(cfg.env_path), cfg.env_path))
+    out.write(not_used(cfg.root, env, cfg.env_path))
     if cfg.retention and (not start or not eng):
         out.write("  retention days:           not applied (the stack is not started); run this again once it runs\n")
     if not start or not eng:
@@ -1050,13 +1164,6 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
                   "to make the first admin account.\n")
         return 0
 
-    # From here on this counts, and it is not read again: compose gets these values. If another run wrote the file
-    # meanwhile, it is not the one that was looked at above.
-    env = read_env(cfg.env_path)
-    if public := not_allowed(cfg, *binds_of(env)):
-        out.write(f"  {cfg.env_path} now has the address {public}, which is not a private one; the stack was not "
-                  "started. Add --allow-public-bind if that is meant.\n")
-        return 1
     image = image_of(env)
     if not rebuild and (trouble := image_trouble(host, eng[0], cfg, image, "the stack was not started")):
         out.write(trouble)
@@ -1144,19 +1251,19 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
                   "a recovery code, or run this with --reset-second-step\n")
 
     # the stack listens on one address, LAN or loopback: a name for the other one would not connect
-    _, bound = binds_of(env)
-    only_here = bound == LOOPBACK
+    broker, bound = binds_of(env)
     api_port = env.get("SW_API_PORT") or "8443"
     names = env.get("SW_HOSTNAME", "").split(",")
     reachable = [n for n in names if n not in ("", "localhost") and (
         n == bound or not is_address(n) or bound == "0.0.0.0" and not n.startswith("127."))]
-    scheme_host = reachable[0] if reachable and not only_here else bound
+    scheme_host = reachable[0] if reachable and bound != LOOPBACK else bound
     out.write("\nSignalWeave is running.\n" if admin_ready else
               "\nSignalWeave is running, but there is no admin account to sign in with.\n")
     out.write(f"  Dashboard:       https://{scheme_host}:{api_port}\n")
-    if only_here:
-        out.write("  Only here:       it listens on this computer alone. For other devices and nodes run this with "
-                  "--bind ADDRESS --reissue-certs\n")
+    if LOOPBACK in (broker, bound):
+        what = "it" if broker == bound else "the broker" if broker == LOOPBACK else "the dashboard"
+        out.write(f"  Only here:       {what} listens on this computer alone. For other devices and nodes run this "
+                  "with --bind ADDRESS --reissue-certs\n")
     ca = Path(os.path.abspath(cfg.root / os.path.expanduser(env.get("SW_SECRETS") or "secrets"))) / "ca.crt"
     out.write(f"  CA certificate:  {ca}  (trust it in your browser; copy it to each edge)\n")
     if password:
@@ -1168,7 +1275,7 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
                   "if one exists.\n")
         return 1
     out.write("\nNext: open the dashboard, sign in and trust the CA certificate. "
-              + ("Nodes cannot connect yet, see above" if only_here else
+              + ("Nodes cannot connect yet, see above" if broker == LOOPBACK else
                  f"Then install the Pi: python3 scripts/pi_deploy.py --host user@pi --node {nodes[0]}" if nodes else
                  "Then add a Pi: run this again with --node <name>") + " (docs/INSTALL.md).\n")
     return 0 if step_done else 1
@@ -1300,6 +1407,19 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
     def refuse(why: str) -> int:
         out.write((to_json([], why) if a.json else why) + "\n")
         return 1
+    if a.check:
+        return work(a, host, out, refuse)
+    try:  # before anything is read: what is decided from it has to hold until the end
+        with alone(a.env_file or ROOT / "signalweave.env"), alone(a.secrets):
+            return work(a, host, out, refuse)
+    except Busy:
+        return refuse("Another setup, or a backup, upgrade or restore, is working on this server now. Nothing was "
+                      "changed. Run this again when it is done.")
+    except NoLock as exc:
+        return refuse(f"The settings file or the secrets directory cannot be used: {exc}. Nothing was changed.")
+
+
+def work(a: argparse.Namespace, host: Host, out, refuse) -> int:
     try:
         chosen, cfg = configure(a)
         results = preflight(host, cfg) if a.check else []
