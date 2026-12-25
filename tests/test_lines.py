@@ -10,7 +10,7 @@ from signalweave_adapter_vision.camera import CameraAdapter
 from signalweave_adapter_vision.detector import Detection
 from signalweave_analytics import arrivals_by_day, crossings_by_day, visits_by_day, zone_counts
 from signalweave_core import CoreService, cameras
-from signalweave_core.alertrules import ACTIVITY_TYPES, ACTIVITY_TYPES, AlertRules, check
+from signalweave_core.alertrules import ACTIVITY_TYPES, AlertRules, check
 from signalweave_core.arrivals import arrivals, coverage_json, lines_json, periods, totals
 from signalweave_core.cameras import line_hash
 from signalweave_core.coverage import COUNTED, EVERYTHING, counts
