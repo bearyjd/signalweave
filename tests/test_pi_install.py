@@ -910,6 +910,14 @@ def test_add_makes_the_account_only_if_there_is_none_and_the_pi_answers(installe
     assert deploy(monkeypatch, *words, "--node", "garden")[0][:1] == ["install"]
     assert ran[-1][1:] == [str(pi_deploy.ROOT / "scripts/signalweave_init.py"), "--env-file", str(env), "--secrets",
                            str(args.credentials), "--node", "garden"]
+    (args.credentials / "garden.password").unlink()
+    monkeypatch.setattr(pi_deploy.subprocess, "run", lambda command, **kw: run(
+        [x for x in command if x != "--allow-public-bind"], **kw) if "ssh" in command else (
+        ran.append(command), (args.credentials / "garden.password").write_text("new"),
+        subprocess.CompletedProcess(command, 0))[2])
+    given = deploy(monkeypatch, *words, "--node", "garden", "--allow-public-bind")[0]
+    assert ran[-1][-3:] == ["--node", "garden", "--allow-public-bind"] and "--allow-public-bind" not in given
+    monkeypatch.setattr(pi_deploy.subprocess, "run", run)
     count = len(ran)
     for bad in (("--node", "../x"), (), ("--node", "new", "--offer", "cam=x")):
         with pytest.raises(ValueError):
@@ -991,3 +999,18 @@ def test_an_option_written_by_hand_with_a_slip_stops_no_install_and_is_not_shown
     args.action, args.release, args.offer = "install", "v3", ["gps=gpsd"]
     with pytest.raises(ValueError, match="--offer gps=gpsd: "):  # said, not a crash
         pi.install(args)
+
+
+def test_a_settings_file_that_compose_may_read_otherwise_is_not_guessed_at(tmp_path):
+    import pi_deploy
+    env = tmp_path / "signalweave.env"
+    used = {"SW_MQTT_BIND", "SW_MQTT_PORT"}
+    assert pi_deploy.server_settings(env, used) == {}
+    env.write_text("# x\nSW_MQTT_BIND=10.0.0.5\n")
+    assert pi_deploy.server_settings(env, used) == {"SW_MQTT_BIND": "10.0.0.5"}
+    env.write_text("SW_MQTT_BIND=10.0.0.5\n SW_MQTT_PORT = 9883 \nSW_NODE_RATE='5'\n")  # as before; no guess in it
+    assert pi_deploy.server_settings(env, used)["SW_MQTT_PORT"] == "9883"
+    env.write_text("SW_MQTT_BIND=10.0.0.5\nexport SW_MQTT_PORT=9883\n")
+    with pytest.raises(ValueError, match="Line 2 of the settings file is not written plainly"):
+        pi_deploy.server_settings(env, used)
+    assert pi_deploy.server_settings(env, {"SW_MQTT_BIND"})["SW_MQTT_BIND"] == "10.0.0.5"  # the port was given

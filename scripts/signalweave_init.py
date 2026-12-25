@@ -6,6 +6,8 @@
     python3 scripts/signalweave_init.py --check            # the preflight alone: reads and probes, changes nothing
     python3 scripts/signalweave_init.py --check --json     # the same, machine readable (see docs/DEPLOYMENT.md)
     python3 scripts/signalweave_init.py --host server.lan --node porch     # extra certificate name, a node account
+    python3 scripts/signalweave_init.py --bind 192.168.1.50                      # this machine's address, on a network
+                                                          # without a router (docs/INSTALL.md)
     python3 scripts/signalweave_init.py --check --camera /dev/video0 --node porch   # edge side: camera and node id
     python3 scripts/signalweave_init.py --save-profile setup.toml --api-port 9443 --host sw.lan   # keep the choices
     python3 scripts/signalweave_init.py --profile setup.toml                     # repeat them on another server
@@ -41,12 +43,14 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
+from dataclasses import replace as dataclass_replace
 from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import available_timezones
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import init_secrets  # noqa: E402  (same directory)
+from init_secrets import Busy, NoLock, alone  # noqa: E402
 
 
 def _load_setup_profile():
@@ -167,6 +171,39 @@ MESSAGES: dict[str, dict[str, tuple[str, str | None]]] = {
 }
 CHECK_IDS = tuple(MESSAGES)
 
+# Other fixed wordings for a status, where the one above would not say what is wrong: by check id and case.
+CASES: dict[tuple[str, str], tuple[str, str]] = {
+    ("lan_address", "no_address"): (
+        "This machine has no default route (a network without a router), so it is not known on which address the "
+        "server should listen, and none of its own was given.",
+        "Look up this machine's address (ip -4 -brief address) and add it to the command, for example --bind "
+        "192.168.1.50. For a trial on this computer alone: --bind 127.0.0.1."),
+    ("lan_address", "bad_bind"): (
+        "The address given with --bind cannot be used: it has to be one IPv4 address that this machine has now.",
+        "Give one of the addresses that ip -4 -brief address lists. 0.0.0.0 (every network) is not taken. For a trial "
+        "on this computer alone: --bind 127.0.0.1."),
+    ("lan_address", "bind_not_used"): (
+        "The address given with --bind is not used: the settings file has another one, and it is kept.",
+        "To move the server to the new address, run init with --bind and --reissue-certs."),
+    ("lan_address", "address_gone"): (
+        "The settings file has an address that this machine does not have now, so the server cannot listen on it.",
+        "Connect the network, or move the server: run init with --bind ADDRESS and --reissue-certs."),
+    ("lan_address", "needs_flag"): (
+        "An address on which the server listens, or this machine's towards its default route, is not a private one: "
+        "whoever can reach it could connect. Init stops until it gets --allow-public-bind.",
+        "If that is meant, add --allow-public-bind to init. If a certificate lacks the address "
+        "(certificate_missing_name), run init with --bind ADDRESS, --reissue-certs and --allow-public-bind. If it is "
+        "not meant: --bind with a private address of this machine, and --reissue-certs."),
+    ("lan_address", "broker_only_here"): (
+        "The broker listens on this computer alone (127.0.0.1): no node on another machine can connect.",
+        "Right if all nodes run on this computer. Else run init with --bind ADDRESS (this machine's) and "
+        "--reissue-certs."),
+    ("lan_address", "only_here"): (
+        "The server listens on this computer alone (127.0.0.1): no node and no other device can connect.",
+        "Right for a trial. For nodes on other machines run init with --bind ADDRESS (this machine's), and with "
+        "--reissue-certs if it is installed already."),
+}
+
 
 @dataclass
 class Result:
@@ -174,14 +211,19 @@ class Result:
     status: str
     detail: str = ""                      # terminal only
     data: dict = field(default_factory=dict)   # numbers, booleans and a validated address only
+    case: str | None = None                # another fixed wording, in CASES
+
+    @property
+    def wording(self) -> tuple[str, str | None]:
+        return CASES[self.id, self.case] if self.case else MESSAGES[self.id][self.status]
 
     @property
     def text(self) -> str:
-        return MESSAGES[self.id][self.status][0]
+        return self.wording[0]
 
     @property
     def fix(self) -> str | None:
-        return MESSAGES[self.id][self.status][1]
+        return self.wording[1]
 
     def as_json(self) -> dict:
         return {"id": self.id, "status": self.status, "text": self.text, "fix": self.fix, "data": self.data}
@@ -204,6 +246,8 @@ class Config:
     allow_public_bind: bool = False
     retention: dict[str, int] = field(default_factory=dict)   # days per category, from a setup profile
     timezone: str | None = None   # None: keep what the settings file says, or UTC
+    bind: str | None = None       # the address to listen on, as typed; None: see listen_on()
+    reissue: bool = False         # the settings file is written anew, so it does not decide alone
 
     @property
     def env_path(self) -> Path:
@@ -267,6 +311,16 @@ class Host:
                 return s.getsockname()[0]
             except OSError:
                 return None
+
+    def own_address(self, addr: str) -> bool:
+        """Whether this machine has the IPv4 address now, found without sending anything: for an own address the kernel
+        picks that address as the sender too. (Binding a socket would also work for broadcast addresses.)"""
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            try:
+                s.connect((str(ipaddress.IPv4Address(addr)), 9))
+                return s.getsockname()[0] == addr
+            except (OSError, ValueError):
+                return False
 
     def is_char_device(self, path: str) -> bool:
         try:
@@ -352,11 +406,99 @@ def cert_ends(host: Host, crt: Path) -> datetime | None:
     return datetime(year, _MONTHS[mon], day, hh, mm, ss, tzinfo=timezone.utc)
 
 
-def wanted_names(cfg: Config, lan: str | None) -> list[str]:
+def wanted_names(cfg: Config, *binds: str | None) -> list[str]:
     names = [h for h in cfg.hosts]
-    if lan and lan not in names:
-        names.append(lan)
+    for addr in filter(usable, binds):
+        if addr != LOOPBACK and addr not in names:  # 127.0.0.1 is in every certificate
+            names.append(addr)
     return names
+
+
+LOOPBACK = "127.0.0.1"
+CHOSEN = "SW_BIND_CHOSEN"  # in the settings file: the address came from --bind, so a reissue does not go by the route
+
+
+def usable(addr: str | None) -> str | None:
+    """An IPv4 address that a server can be bound to and reached at, else None."""
+    try:
+        ip = ipaddress.IPv4Address(addr or "")
+    except ValueError:
+        return None
+    return None if ip.is_unspecified or ip.is_multicast or ip.is_loopback and addr != LOOPBACK else addr
+
+
+def is_public(addr: str) -> bool:
+    """Whether listening there can be open to more than a private network. What cannot be read counts as that."""
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return True
+    return ip.is_unspecified or not ip.is_private
+
+
+def binds_of(env: dict[str, str]) -> tuple[str, str]:
+    """What compose binds broker and dashboard to with these settings. Without the lines: 127.0.0.1."""
+    return env.get("SW_MQTT_BIND") or LOOPBACK, env.get("SW_API_BIND") or LOOPBACK
+
+
+@dataclass(frozen=True)
+class Listen:
+    binds: tuple[str, ...]  # of broker and dashboard; two addresses only if the file was edited by hand; () not known
+    source: str    # bind | file | route | host, or none: nothing says where, and init must not guess
+    lan: str | None = None  # this machine's address towards the default route, if there is one
+    chosen: bool = False    # the address in the file came from --bind, or --bind is given now
+
+    @property
+    def address(self) -> str | None:
+        """The one to show: of two, the one that more can reach."""
+        far = set(self.binds) - {LOOPBACK} or set(self.binds)
+        return usable(min(far, key=lambda a: (not is_public(a), a), default=None))
+
+    @property
+    def need_consent(self) -> list[str]:
+        """What --allow-public-bind is asked for. Towards a default route that is public also if the file has a private
+        address, unless somebody chose that."""
+        return [*self.binds, *([self.lan] if self.source == "file" and self.lan and not self.chosen else [])]
+
+    @property
+    def served(self) -> list[str]:
+        """The addresses that others connect to, which the certificates have to carry."""
+        everywhere = [self.lan] if "0.0.0.0" in self.binds and self.lan else []
+        return [a for a in dict.fromkeys([*self.binds, *everywhere]) if usable(a) and a != LOOPBACK]
+
+
+def listen_on(host: Host, cfg: Config) -> Listen:
+    """Where broker and dashboard listen: the one answer for the check, a first install, a re-run and a reissue."""
+    def at(addr: str, source: str) -> Listen:
+        return Listen((addr, addr), source, lan)
+
+    lan = host.lan_address()
+    try:
+        ipaddress.ip_address(lan or "")
+    except ValueError:
+        lan = None
+    try:
+        env = read_env(cfg.env_path)
+        binds = binds_of(env)
+    except (OSError, ValueError):
+        env, binds = {}, ()
+    chosen = env.get(CHOSEN) in binds
+    if os.path.lexists(cfg.env_path) and not cfg.reissue:  # the file is kept, and compose goes by it
+        return Listen(binds, "file", lan, chosen or cfg.bind is not None)
+    if cfg.bind is not None:
+        return at(cfg.bind, "bind")
+    kept = usable(binds[0]) if len(set(binds)) == 1 else None  # a reissue writes one address for both: do not guess
+    here = kept is not None and host.own_address(kept)
+    if chosen and here:
+        return at(kept, "file")
+    if lan:
+        return at(lan, "route")
+    if here and kept != LOOPBACK:
+        return at(kept, "file")
+    for name in cfg.hosts:  # 127.0.0.1 only if it is said with --bind
+        if usable(name) and name != LOOPBACK and host.own_address(name):
+            return at(name, "host")
+    return at(kept, "file") if kept == LOOPBACK else Listen((), "none", lan)
 
 
 def used_node_ids(cfg: Config) -> tuple[set[str], bool]:
@@ -397,12 +539,7 @@ def preflight(host: Host, cfg: Config, want: set[str] | None = None) -> list[Res
 
     out: list[Result] = []
     eng = engine_of(host)
-    lan = host.lan_address()
-    if lan is not None:
-        try:
-            ipaddress.ip_address(lan)
-        except ValueError:
-            lan = None
+    listen = listen_on(host, cfg)
     if on("runtime"):
         out.append(Result("runtime", "pass" if eng else "fail", eng[0] if eng else ""))
     if on("rootless"):
@@ -410,7 +547,7 @@ def preflight(host: Host, cfg: Config, want: set[str] | None = None) -> list[Res
     if on("openssl"):
         out.append(Result("openssl", "pass" if host.which("openssl") else "fail"))
     if on("ports"):
-        out.append(ports_check(host, cfg, eng, lan))
+        out.append(ports_check(host, cfg, eng, listen))
     if on("disk") or on("storage_path"):
         out.extend(disk_checks(host, cfg, on))
     if on("clock"):
@@ -419,7 +556,7 @@ def preflight(host: Host, cfg: Config, want: set[str] | None = None) -> list[Res
     if on("ntp"):
         out.append(ntp_check(host))
     if on("lan_address"):
-        out.append(lan_check(host, cfg, lan))
+        out.append(lan_check(host, cfg, listen))
     if on("existing_install"):
         state = secrets_state(cfg.secrets_dir)
         kept = f"{state}" + ("" if state == "none" else f", {cfg.secrets_dir}")
@@ -448,8 +585,7 @@ def rootless_check(host: Host, eng: tuple[str, list[str]] | None) -> Result:
     return Result("rootless", "pass" if "rootless" in got[1] else "warn")
 
 
-def ports_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None, lan: str | None) -> Result:
-    addrs = {"127.0.0.1"} | ({lan} if lan else set())
+def ports_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None, listen: Listen) -> Result:
     api_port, mqtt_port = cfg.api_port, cfg.mqtt_port
     if cfg.env_path.exists():  # an existing settings file is kept, and compose binds the ports in it
         try:
@@ -457,7 +593,12 @@ def ports_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None, lan:
             api_port, mqtt_port = int(kept.get("SW_API_PORT", api_port)), int(kept.get("SW_MQTT_PORT", mqtt_port))
         except (OSError, ValueError):
             pass
-    busy = [p for p in (api_port, mqtt_port) for a in addrs if not host.port_free(a, p)]
+    if listen.source == "route" or not listen.binds:
+        places = [(a, p) for p in (mqtt_port, api_port) for a in {LOOPBACK, *listen.binds}]
+    else:  # only where each will listen, if that is here: another program may have the port on another address
+        places = [(a, p) for a, p in zip(listen.binds, (mqtt_port, api_port), strict=True)
+                  if a == "0.0.0.0" or host.own_address(a)]
+    busy = [p for a, p in places if not host.port_free(a, p)]
     data = {"api_port": api_port, "mqtt_port": mqtt_port, "busy": sorted(set(busy))}
     if not busy:
         return Result("ports", "pass", data=data)
@@ -493,12 +634,20 @@ def ntp_check(host: Host) -> Result:
     return Result("ntp", "pass" if got[1].strip() == "yes" else "warn")
 
 
-def lan_check(host: Host, cfg: Config, lan: str | None) -> Result:
+def lan_check(host: Host, cfg: Config, listen: Listen) -> Result:
+    lan = listen.address
+    offline = {} if listen.lan else {"no_default_route": True}
     bad = [h for h in cfg.hosts if not HOST_RE.match(h)]
     if bad:
         return Result("lan_address", "fail")
-    names = wanted_names(cfg, lan)
-    data = {"address": lan, "private": None}
+    if cfg.bind is not None and not (usable(cfg.bind) and host.own_address(cfg.bind)):
+        return Result("lan_address", "fail", cfg.bind, {"address": None, "private": None} | offline, "bad_bind")
+    if listen.source == "none":
+        other = [h for h in cfg.hosts if usable(h) and h != LOOPBACK]
+        return Result("lan_address", "fail", f"not an address of this machine: {', '.join(other)}" if other else "",
+                      {"address": None, "private": None} | offline, "no_address")
+    names = wanted_names(cfg, *listen.served)
+    data = {"address": lan, "private": None} | offline
     status = "pass"
     if lan is None:
         status = "warn"
@@ -523,7 +672,24 @@ def lan_check(host: Host, cfg: Config, lan: str | None) -> Result:
         elif left <= EXPIRY_WARN_DAYS * 86400:
             status = "warn"
             data["certificate_expiring"] = True
-    return Result("lan_address", status, ", ".join(names), data)
+    case = None
+    public = not_allowed(cfg, *listen.need_consent)
+    if public:
+        data["needs_allow_public_bind"] = True
+    gone = sorted({a for a in listen.binds if usable(a) and not host.own_address(a)})
+    if listen.source == "file" and cfg.bind is not None and set(listen.binds) != {cfg.bind}:
+        case = "bind_not_used"
+    elif listen.source == "file" and gone:
+        case = "address_gone"
+    elif public:
+        case = "needs_flag"
+    elif status == "pass" and listen.binds[:1] == (LOOPBACK,):  # a certificate that has to be replaced is said first
+        case = "only_here" if lan == LOOPBACK else "broker_only_here"
+    return Result("lan_address", "warn" if case else status, ", ".join(names or ([lan] if lan else []))
+                  + ("; a certificate lacks one of these names (certificate_missing_name)"
+                     if "certificate_missing_name" in data else "")
+                  + (f"; not an address of this machine: {', '.join(gone)}" if gone else "")
+                  + (f"; needs --allow-public-bind: {public}" if public else ""), data, case)
 
 
 def image_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None) -> Result:
@@ -660,11 +826,12 @@ def set_env_timezone(path: Path, name: str) -> bool:
 
 def set_env_value(path: Path, key: str, value: str | None) -> bool:
     """Change only this setting in an existing settings file (None takes it out). True if the file changed."""
-    if read_env(path).get(key) == value:
+    text = path.read_text(errors="surrogateescape")  # however the other lines are written: a failed upgrade needs this
+    if pairs(text).get(key) == value:
         return False
-    lines = [ln for ln in path.read_text().splitlines() if not ln.startswith(f"{key}=")]
+    lines = [ln for ln in text.removesuffix("\n").split("\n") if not ln.startswith(f"{key}=")]
     new = "\n".join(lines + ([f"{key}={value}"] if value is not None else [])) + "\n"
-    init_secrets.replace(path, new.encode(), 0o600)
+    init_secrets.replace(path, new.encode(errors="surrogateescape"), 0o600)
     return True
 
 
@@ -673,7 +840,7 @@ def write_env(cfg: Config, lan: str | None, replace: bool = False) -> str:
     binds follow the new names). Returns created | kept | differs | rewritten."""
     path = cfg.env_path
     names = wanted_names(cfg, lan)
-    bind = lan or "127.0.0.1"
+    bind = lan or LOOPBACK
     lines = {"SW_SECRETS": str(cfg.secrets_dir.absolute()), "SW_MQTT_BIND": bind, "SW_API_BIND": bind,
              "SW_MQTT_PORT": str(cfg.mqtt_port), "SW_API_PORT": str(cfg.api_port),
              "SW_HOSTNAME": ",".join(names) if names else "localhost"}
@@ -683,12 +850,17 @@ def write_env(cfg: Config, lan: str | None, replace: bool = False) -> str:
     optional = {k: v for k, v in kept.items() if k not in lines}
     if cfg.timezone:
         optional["SW_TIMEZONE"] = cfg.timezone
+    if cfg.bind == bind and (replace or not kept):
+        optional[CHOSEN] = bind
+    elif optional.get(CHOSEN) != bind:  # the server moves away from it
+        optional.pop(CHOSEN, None)
     lines |= optional
     text = "# Written by scripts/signalweave_init.py. Holds no secret. Use: podman-compose --env-file <this file> ...\n"
     text += "".join(f"{k}={v}\n" for k, v in lines.items())
     there = path.exists()
     if not there or replace and path.read_text() != text:
         try:
+            path.parent.mkdir(parents=True, exist_ok=True)
             init_secrets.replace(path, text.encode(), 0o600, new=not replace)
             return "rewritten" if there else "created"
         except FileExistsError:  # another run made it meanwhile
@@ -696,18 +868,140 @@ def write_env(cfg: Config, lan: str | None, replace: bool = False) -> str:
     return "kept" if path.read_text() == text else "differs"
 
 
+@dataclass(frozen=True)
+class Odd:
+    """A line of the settings file that compose may read otherwise than `pairs`."""
+    line: int
+    name: str | None    # the SW_ name that it sets for compose
+    opens: bool         # a quote is not closed in this line, so compose can take the following ones as part of it
+    mark: bool = False  # it begins with a byte order mark, which an editor does not show
+
+
+RENAME = ("If the directory itself has such a name: stop the server, rename the directory, write the new path behind "
+          "SW_SECRETS= (and SW_COMMAND_KEY=, if it is there) in the settings file, and run signalweave_init.py with "
+          "the new path as --secrets.")
+NO_PLACE = ("The path of the secrets directory cannot be written into the settings file so that compose reads it (a "
+            "line break, ${, or a space before # or at the end). Give another with --secrets. Nothing was changed.")
+
+
+class Unclear(ValueError):
+    """Lines of the settings file that compose may read otherwise than these scripts."""
+
+    def __init__(self, odd: list[Odd]):
+        many = len(odd) > 1
+        super().__init__(
+            f"Line{'s' * many} {', '.join(str(o.line) for o in odd)} of the settings file {'are' if many else 'is'} "
+            "not written plainly, and compose could read it otherwise than this program. Write it as NAME=value: no "
+            "space at the start or around the =, no export, no quotes, no ${...} and no comment behind the value."
+            + (" It begins with a byte order mark, which editors do not show: save the file as UTF-8 without BOM."
+               if any(o.mark for o in odd) else "")
+            + (f" {RENAME}" if any(o.name == "SW_SECRETS" for o in odd) else ""))
+        self.odd = odd
+
+
+# one statement of python-dotenv, with which podman-compose reads the file for a person who starts the server by hand:
+# the name, and what follows the = if there is one. A line that does not match, such as a comment, has no effect there.
+STATEMENT = re.compile(r"""\s*(?:export\s+)?(?:'([^']+)'|([^=#\s'][^=#\s]*))\s*(?:=(\s*)(.*)|\#.*)?""", re.S)
+QUOTED = re.compile(r"""(['"])((?:\\\1|(?!\1).)*)(?<!\\)\1(.*)""", re.S)
+OPEN_NAME = re.compile(r"\s*(?:export\s+)?'[^']*")
+
+
+@dataclass(frozen=True)
+class Statement:
+    """What compose makes of one line: a setting, or a name without a value, or nothing."""
+    name: str | None = None
+    sets: bool = False
+    value: str | None = None    # None too if it cannot be told from this line
+    opens: bool = False
+
+
+def statement(line: str) -> Statement:
+    if not line.startswith("\ufeff"):
+        return unmarked(line)
+    # a byte order mark, as some editors write: old versions of python-dotenv take it for a part of the name, newer ones
+    # pass over it at the start of the file. So the value is not known, and a quote is open if either leaves it open
+    old, new = unmarked(line), unmarked(line[1:])
+    return Statement(new.name if new.sets else None, new.sets, opens=old.opens or new.opens)
+
+
+def unmarked(line: str) -> Statement:
+    if not (m := STATEMENT.fullmatch(line)):
+        return Statement(opens=bool(OPEN_NAME.fullmatch(line)))
+    name, value = m[1] or m[2], m[4]
+    if value is None:
+        return Statement(name)
+    if m[3] and value.startswith("#"):  # the value, or a comment: that too depends on the version
+        return Statement(name, True)
+    if value.startswith(("'", '"')):
+        if not (q := QUOTED.fullmatch(value)):
+            return Statement(name, True, opens=True)
+        if not re.fullmatch(r"\s*(#.*)?", q[3], re.S):
+            return Statement()
+        return Statement(name, True, None if re.search(r"\\|\$\{", q[2]) else q[2])
+    value = re.sub(r"\s+#.*", "", value, flags=re.S).rstrip()
+    return Statement(name, True, None if "${" in value else value)
+
+
+def odd_lines(text: str) -> list[Odd]:
+    """The lines that compose and these scripts may read otherwise, and that matter to one of them. They are named and
+    not interpreted. What both pass over is not odd, and of a doubled name both take the last."""
+    odd, seen = [], set()
+    for n, line in enumerate(text.split("\n"), 1):
+        got, (key, equals, ours) = statement(line), line.partition("=")
+        known = bool(equals and re.fullmatch(r"SW_\w+", key))
+        name = got.name if got.name and re.fullmatch(r"SW_\w+", got.name) else key if known else None
+        if name and not got.sets and not known:  # a name alone does nothing, unless it takes back the value from above
+            same = name not in seen
+        elif name == "SW_COMMAND_KEY" and known and got.value and ours[1:-1] == got.value and ours[0] in "'\"":
+            same = True  # that path is used without its quotes, here and by compose
+        else:
+            same = name is None or known and ours == got.value
+        if got.sets:
+            seen.add(name)
+        if got.opens or not same:
+            odd.append(Odd(n, name, got.opens, line.startswith("\ufeff")))
+    return odd
+
+
+def by_compose(text: str) -> dict[str, str | None]:
+    """The SW_ settings as compose reads them; None where that cannot be told, "" where it takes its own default. Only
+    to warn by: nothing is run with it."""
+    got = {}
+    for line in text.split("\n"):
+        s = statement(line)
+        if s.name and re.fullmatch(r"SW_\w+", s.name) and (s.sets or s.name in got):
+            got[s.name] = s.value if s.sets else ""
+    return got
+
+
+def fits(path: Path) -> bool:
+    """Whether a settings file can name this path: NO_PLACE if not."""
+    return not re.search(r"[\r\n]", str(path)) and not odd_lines(f"SW_SECRETS={path}")
+
+
+def pairs(text: str) -> dict[str, str]:
+    return dict(line.split("=", 1) for line in text.split("\n") if "=" in line and not line.startswith("#"))
+
+
 def read_env(path: Path) -> dict[str, str]:
-    env = {}
-    for line in path.read_text().splitlines():
-        if line and not line.startswith("#") and "=" in line:
-            k, v = line.split("=", 1)
-            env[k] = v
-    return env
+    """The settings, as compose reads them too, or Unclear."""
+    text = path.read_text()
+    if odd := odd_lines(text):
+        raise Unclear(odd)
+    return pairs(text)
+
+
+def is_address(name: str) -> bool:
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return True
 
 
 def kept_ports(path: Path) -> dict[str, int]:
     """The usable ports in an existing settings file. A reissue writes that file anew and must not move the server."""
-    env = read_env(path) if path.exists() else {}
+    env = pairs(path.read_text()) if path.exists() else {}  # the caller has looked at how it is written
     return {k: int(env[k]) for k in ("SW_API_PORT", "SW_MQTT_PORT")
             if re.fullmatch(r"[0-9]{1,5}", env.get(k, "")) and 1 <= int(env[k]) <= 65535}
 
@@ -716,7 +1010,7 @@ def not_used(root: Path, env: dict[str, str], path: Path) -> str:
     """A line for settings of compose that the shell or a file .env has, and the settings file has not or otherwise."""
     dotenv = root / ".env"
     try:
-        given = read_env(dotenv) | os.environ
+        given = pairs(dotenv.read_text()) | os.environ if dotenv.is_file() else dict(os.environ)
     except (OSError, UnicodeDecodeError):  # none, or not ours to read: it is not used in any case
         given = dict(os.environ)
     known = re.findall(r"\$\{(SW_\w+)", (root / "compose.secure.yml").read_text())
@@ -817,12 +1111,33 @@ def logins(secrets_dir: Path) -> list[bytes | None]:
     return [p.read_bytes() if (p := secrets_dir / name).is_file() else None for name in ("passwd", "acl")]
 
 
+def not_allowed(cfg: Config, *binds: str) -> str:
+    """Those of the addresses that need --allow-public-bind, if it was not given."""
+    return "" if cfg.allow_public_bind else ", ".join(sorted(filter(is_public, set(binds))))
+
+
+def how_to_allow(host: Host, cfg: Config, listen: Listen) -> str:
+    """What to do if a public address is meant. The flag alone would start a server whose certificates nobody accepts,
+    if they do not carry an address that is served."""
+    lacks: set[str] = set()
+    for crt in ("broker.crt", "api.crt"):
+        if not cfg.reissue and (cfg.secrets_dir / crt).exists():
+            lacks |= set(listen.served) - (cert_names(host, cfg.secrets_dir / crt) or set())
+    if not lacks:
+        return "Use a private address, or add --allow-public-bind if that is meant."
+    addr = listen.served[0] if len(set(listen.binds)) == 1 and usable(listen.binds[0]) else "ADDRESS"
+    return (f"The certificates do not carry {', '.join(sorted(lacks))}, so nothing could connect there. If it is "
+            f"meant, run this with --bind {addr} --reissue-certs --allow-public-bind; else with --bind, a private "
+            "address and --reissue-certs.")
+
+
 def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissue: bool,
          rebuild: bool = False, reset_step: bool = False) -> int:
     if os.path.lexists(cfg.env_path) and not cfg.env_path.is_file():
         out.write(f"{cfg.env_path} is there, but it is not a file, or it is a link to one that is gone. Remove it, or "
                   "give another path with --env-file. Nothing was changed.\n")
         return 1
+    cfg = dataclass_replace(cfg, reissue=reissue)
     results = preflight(host, cfg, want=set(CHECK_IDS) - {"camera_device", "camera_fps", "node_conflict"}
                         | ({"camera_device", "camera_fps"} if cfg.camera else set()))
     blocking = [r for r in results if r.status == "fail" and not (r.id in ("runtime",) and not start)]
@@ -831,21 +1146,19 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     render(results, out, next_step_for(blocking, False) if blocking else "continuing.")
     if blocking:
         return 1
-    lan = host.lan_address()
-    if lan and not cfg.allow_public_bind:
-        try:
-            public = not ipaddress.ip_address(lan).is_private
-        except ValueError:
-            public = False
-        if public:
-            out.write(f"\nThe LAN address {lan} is not a private one. Init would bind the broker and the dashboard to "
-                      "it, open to whoever can reach it.\nUse a private address, or add --allow-public-bind if that "
-                      "is meant.\n")
-            return 1
+    listen = listen_on(host, cfg)
+    lan = listen.address
+    if listen.source == "none":  # the network went away since the preflight
+        out.write(f"\n{CASES['lan_address', 'no_address'][0]} The server was not changed.\n")
+        return 1
+    if public := not_allowed(cfg, *listen.need_consent):
+        out.write(f"\nThe LAN address {public} is not a private one. Init would bind the broker and the dashboard to "
+                  f"it, open to whoever can reach it.\n{how_to_allow(host, cfg, listen)}\n")
+        return 1
     show_credential = bool(getattr(out, "isatty", lambda: False)())
     eng = engine_of(host)
     nodes = list(cfg.nodes) or (["node-a"] if cfg.profile == "full" else [])
-    names = wanted_names(cfg, lan)
+    names = wanted_names(cfg, *listen.served)
 
     out.write("\nCreating what is missing (nothing that exists is replaced):\n")
     before = secrets_state(cfg.secrets_dir)
@@ -882,10 +1195,19 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     out.write(f"  compose settings file:    {env_state}\n")
     if env_state == "differs":
         out.write("  (the file differs from what this run would write; it was kept. Delete it to have it rewritten.)\n")
-    zone_now = read_env(cfg.env_path).get("SW_TIMEZONE")
+    # From here on this counts, and it is not read again: compose gets these values, also from a person who starts it by
+    # hand. A second line behind the lock: somebody can have edited the file meanwhile.
+    env = read_env(cfg.env_path)
+    if public := not_allowed(cfg, *binds_of(env)):
+        now = dataclass_replace(listen, binds=binds_of(env))
+        advice = how_to_allow(host, dataclass_replace(cfg, reissue=False), now)
+        out.write(f"  {cfg.env_path} now has the address {public}, which is not a private one. The server was not "
+                  f"started; do not start it by hand either.\n  {advice}\n")
+        return 1
+    zone_now = env.get("SW_TIMEZONE")
     out.write(f"  site time zone:           {zone_now or 'UTC'}" + (" (changed)" if zone_changed else "")
               + ("\n" if zone_now else "; set it with --timezone, for example --timezone Europe/Berlin\n"))
-    out.write(not_used(cfg.root, read_env(cfg.env_path), cfg.env_path))
+    out.write(not_used(cfg.root, env, cfg.env_path))
     if cfg.retention and (not start or not eng):
         out.write("  retention days:           not applied (the stack is not started); run this again once it runs\n")
     if not start or not eng:
@@ -894,19 +1216,10 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
                   "to make the first admin account.\n")
         return 0
 
-    env = read_env(cfg.env_path)  # from here on this counts: it can be another file than the one looked at above
     image = image_of(env)
     if not rebuild and (trouble := image_trouble(host, eng[0], cfg, image, "the stack was not started")):
         out.write(trouble)
         return 1
-    if env_state == "differs":  # the kept file decides what compose binds, so it decides the address shown too
-        names = [n for n in env.get("SW_HOSTNAME", "").split(",") if n]
-        api_port = env.get("SW_API_PORT", str(cfg.api_port))
-        bind = env.get("SW_API_BIND", "127.0.0.1")
-        if bind not in names:
-            names.append(bind)
-    else:
-        api_port = str(cfg.api_port)
     if rebuild and in_use(host, eng[0], cfg.project):  # another init was quicker
         out.write("  This server was started meanwhile, so the image was not built anew and nothing was restarted.\n")
         return 1
@@ -989,12 +1302,20 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
         out.write(f"  second step of {ADMIN}:     kept: a new password does not remove it. Lost the phone as well? Use "
                   "a recovery code, or run this with --reset-second-step\n")
 
-    # the stack listens on the LAN address (or loopback if there is none): a loopback-only name would not connect
-    reachable = [n for n in names if n != "localhost" and not n.startswith("127.")]
-    scheme_host = reachable[0] if reachable else "127.0.0.1"
+    # the stack listens on one address, LAN or loopback: a name for the other one would not connect
+    broker, bound = binds_of(env)
+    api_port = env.get("SW_API_PORT") or "8443"
+    names = env.get("SW_HOSTNAME", "").split(",")
+    reachable = [n for n in names if n not in ("", "localhost") and (
+        n == bound or not is_address(n) or bound == "0.0.0.0" and not n.startswith("127."))]
+    scheme_host = reachable[0] if reachable and bound != LOOPBACK else bound
     out.write("\nSignalWeave is running.\n" if admin_ready else
               "\nSignalWeave is running, but there is no admin account to sign in with.\n")
     out.write(f"  Dashboard:       https://{scheme_host}:{api_port}\n")
+    if LOOPBACK in (broker, bound):
+        what = "it" if broker == bound else "the broker" if broker == LOOPBACK else "the dashboard"
+        out.write(f"  Only here:       {what} listens on this computer alone. For other devices and nodes run this "
+                  "with --bind ADDRESS --reissue-certs\n")
     ca = Path(os.path.abspath(cfg.root / os.path.expanduser(env.get("SW_SECRETS") or "secrets"))) / "ca.crt"
     out.write(f"  CA certificate:  {ca}  (trust it in your browser; copy it to each edge)\n")
     if password:
@@ -1006,7 +1327,8 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
                   "if one exists.\n")
         return 1
     out.write("\nNext: open the dashboard, sign in and trust the CA certificate. "
-              + (f"Then install the Pi: python3 scripts/pi_deploy.py --host user@pi --node {nodes[0]}" if nodes else
+              + ("Nodes cannot connect yet, see above" if broker == LOOPBACK else
+                 f"Then install the Pi: python3 scripts/pi_deploy.py --host user@pi --node {nodes[0]}" if nodes else
                  "Then add a Pi: run this again with --node <name>") + " (docs/INSTALL.md).\n")
     return 0 if step_done else 1
 
@@ -1041,6 +1363,11 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--secrets", type=Path, default=ROOT / "secrets", help="secrets directory (default ./secrets)")
     ap.add_argument("--env-file", type=Path, help="compose settings file to write (default ./signalweave.env)")
     ap.add_argument("--host", action="append", default=[], help="DNS name or IP edges will use (repeatable)")
+    ap.add_argument("--bind", metavar="ADDRESS",
+                    help="this machine's IPv4 address on which broker and dashboard listen (default: the one towards "
+                    "the default route, without one a --host that is an address of this machine); 127.0.0.1 for a "
+                    "trial on this computer alone. A settings file that exists is kept: add --reissue-certs to move "
+                    "the server. Not saved in a setup profile")
     ap.add_argument("--node", action="append", default=[], help="node id: make its account, or check it with --check")
     ap.add_argument("--stack", choices=["server", "full"], help="compose profile (default server)")
     ap.add_argument("--profile", metavar="FILE", help="setup profile to read. The words server and "
@@ -1121,7 +1448,7 @@ def configure(a: argparse.Namespace) -> tuple[sp.Profile, Config]:
                           mqtt_port=chosen.mqtt_port or kept.get("SW_MQTT_PORT", 8883),
                           profile=chosen.stack or "server", project=a.project, camera=a.camera, core_db=a.core_db,
                           check_only=a.check, allow_public_bind=a.allow_public_bind, retention=chosen.retention,
-                          timezone=chosen.timezone)
+                          timezone=chosen.timezone, bind=a.bind, reissue=a.reissue_certs)
 
 
 def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> int:
@@ -1132,6 +1459,34 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
     def refuse(why: str) -> int:
         out.write((to_json([], why) if a.json else why) + "\n")
         return 1
+    if a.check:
+        return work(a, host, out, refuse)
+    secrets_at = Path(os.path.realpath(a.secrets))
+    if secrets_at.parent == secrets_at or secrets_at == Path(os.path.realpath(a.env_file or ROOT / "signalweave.env")):
+        return refuse("The secrets need a directory of their own: not the top of the file system, and not the settings "
+                      "file. Give another path with --secrets. Nothing was changed.")
+    if not fits(a.secrets.absolute()):
+        return refuse(NO_PLACE + (f" {RENAME}" if a.secrets.is_dir() else ""))
+    try:  # before anything is read: what is decided from it has to hold until the end
+        with alone(a.env_file or ROOT / "signalweave.env"), alone(a.secrets):
+            return work(a, host, out, refuse)
+    except Busy:
+        return refuse(init_secrets.BUSY)
+    except NoLock as exc:
+        return refuse(f"The settings file or the secrets directory cannot be used: {exc}. Nothing was changed.")
+
+
+def work(a: argparse.Namespace, host: Host, out, refuse) -> int:
+    env_file = a.env_file or ROOT / "signalweave.env"
+    if os.path.lexists(env_file) and not env_file.is_file():  # reading a pipe would wait for ever
+        return refuse(f"{'The settings file' if a.json else env_file} is there, but it is not a file, or it is a link "
+                      "to one that is gone. Remove it, or give another path with --env-file. Nothing was changed.")
+    try:
+        read_env(env_file)
+    except Unclear as exc:
+        return refuse(f"{exc} Nothing was changed.")
+    except (OSError, ValueError):  # none, or not readable: said below
+        pass
     try:
         chosen, cfg = configure(a)
         results = preflight(host, cfg) if a.check else []
@@ -1157,8 +1512,11 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
             out.write(f"Setup profile not written: {exc}\n")
             return 1
         out.write(f"Setup profile {a.save_profile}: {state}. It holds choices only, no secret.\n")
-    return init(host, cfg, out, start=not a.no_start, reset_admin=a.reset_admin, reissue=a.reissue_certs,
-                rebuild=a.rebuild, reset_step=a.reset_second_step)
+    try:
+        return init(host, cfg, out, start=not a.no_start, reset_admin=a.reset_admin, reissue=a.reissue_certs,
+                    rebuild=a.rebuild, reset_step=a.reset_second_step)
+    except Unclear as exc:  # somebody edited it meanwhile
+        return refuse(f"{exc} The server was not started; do not start it by hand either before that is done.")
 
 
 if __name__ == "__main__":

@@ -32,6 +32,7 @@ from pathlib import Path
 
 import fetch_model
 import pi_install
+import signalweave_init
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = ROOT / "models" / pi_install.MODEL
@@ -44,12 +45,18 @@ NEW_NODE = {"gps": "gpsd", "sdr": "sdr", "cam": "camera", "wx": None}  # its sen
 RESTART_DUE = ".broker-restart"  # as in signalweave_init.py: accounts were made that the broker may not know yet
 
 
-def server_settings(path: Path) -> dict[str, str]:
-    """The KEY=VALUE lines of the settings file; empty if there is none."""
+def server_settings(path: Path, used: set[str]) -> dict[str, str]:
+    """The KEY=VALUE lines of the settings file; empty if there is none. Spaces do no harm here. ValueError if one of
+    the `used` settings is in a line that cannot be read without a guess."""
     if not path.is_file():
         return {}
-    pairs = (line.split("=", 1) for line in path.read_text().splitlines() if "=" in line and line[:1] != "#")
-    return {key.strip(): value.strip() for key, value in pairs}
+    text = path.read_text()
+    known = {key.strip(): value.strip() for key, value in signalweave_init.pairs(text).items()}
+    plain = "\n".join("=".join(part.strip() for part in line.split("=", 1)) for line in text.split("\n"))
+    odd = [o for o in signalweave_init.odd_lines(plain) if o.name in used]
+    if odd:
+        raise ValueError(f"{path}: {signalweave_init.Unclear(odd)}")
+    return known
 
 
 def server_address(known: dict[str, str]) -> str | None:
@@ -64,7 +71,9 @@ def server_address(known: dict[str, str]) -> str | None:
 def fill_in(args, *, new: bool = False) -> None:
     """The server's address and the credentials, from the settings file where they were not given. `new`: the account
     is only made after this."""
-    known = server_settings(args.env_file)
+    known = server_settings(args.env_file, {
+        *(() if args.broker else ("SW_HOSTNAME", "SW_MQTT_BIND")), *(() if args.port else ("SW_MQTT_PORT",)),
+        *(() if args.credentials else ("SW_SECRETS",))})
     args.broker = args.broker or server_address(known)
     args.port = args.port or int(known.get("SW_MQTT_PORT") or 8883)
     if not args.broker:
@@ -165,7 +174,8 @@ def add_account(args, secrets: Path | None) -> None:
                          f"{args.host} (it asks for the Pi's password once)")
     print(f"Making an account for {node} on this server.", file=sys.stderr)
     if subprocess.run([sys.executable, str(ROOT / "scripts/signalweave_init.py"), "--env-file", str(args.env_file),
-                       "--secrets", str(secrets), "--node", node]).returncode:
+                       "--secrets", str(secrets), "--node", node,
+                       *["--allow-public-bind"] * args.allow_public_bind]).returncode:
         raise ValueError(f"the server has made no account for {node}: see above. The Pi was not changed")
 
 
@@ -248,6 +258,8 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--offer", action="append", metavar="SENSOR=TYPE",
                     help="also let the dashboard choose this for the sensor, for example cam=camera,wx=absent "
                          "(experimental; needs --remote-settings, and --vision for a camera)")
+    ap.add_argument("--allow-public-bind", action="store_true",
+                    help="for add, on a server that listens on an address that is not private: that is meant")
     ap.add_argument("--replace-credentials", action="store_true", help="after the server made new ones for this node")
     ap.add_argument("--server-moved", action="store_true", help="the same server has another address or port now")
     ap.add_argument("--vision", action="store_true", help="also install what a camera needs, with the detector model")
