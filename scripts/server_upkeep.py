@@ -1003,7 +1003,8 @@ class Upkeep:
     def go_online(self) -> str:
         words = ["python3", "scripts/signalweave_init.py", "--online", "--env-file", self.env_file, "--secrets",
                  self.secrets, "--project", self.project, *["--stack", "full"] * (self.profile() == "full")]
-        return f"Nothing was changed. With internet: {quoted(*words)}, then repeat this."
+        return (f"Nothing was changed. With internet: {quoted(*words)}, then repeat this. If that asks for a lost "
+                "server image first, do what it says.")
 
     def build(self) -> str:
         version = si.source_version(self.host, self.root)

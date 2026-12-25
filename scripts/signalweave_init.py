@@ -343,7 +343,8 @@ class Host:
             return None
         return done.returncode, (done.stdout or "") + (done.stderr or "")
 
-    def feed(self, cmd: list[str], write, timeout: float = 1800, into=None) -> tuple[int, str] | None:
+    def feed(self, cmd: list[str], write, timeout: float = 1800, into=None,
+             cwd: Path | None = None) -> tuple[int, str] | None:
         """Run a command as `run` does, with what `write` puts into its standard input. What it puts out goes to the
         file `into`, if there is one, and what it complains about to this program's. It does not outlive this: podman
         runs itself a second time, so its whole process group, which is made here, is ended, also when the first of them
@@ -381,7 +382,7 @@ class Host:
                 try:
                     process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=into or said,
                                                stderr=None if into else subprocess.STDOUT,
-                                               env=command_env(None), start_new_session=True)
+                                               env=command_env(None), cwd=cwd, start_new_session=True)
                     if stop:
                         raise KeyboardInterrupt
                     late.start()

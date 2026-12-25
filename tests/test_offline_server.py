@@ -494,6 +494,22 @@ def test_a_lost_image_is_built_from_its_own_commit(lost, tmp_path, capsys):
     assert "build" not in (tmp_path / "tools/said").read_text()
 
 
+def test_an_interrupted_build_leaves_no_helper(lost, tmp_path, ctrl_c_works):
+    pid = tmp_path / "pid"
+    podman = tmp_path / "tools/podman"
+    podman.write_text(podman.read_text().replace("  echo STEP 1;", f"  sleep 20 & echo $! > {pid}; wait;"))
+
+    def interrupt():
+        for _ in range(500):
+            if pid.exists() and pid.read_text().strip():
+                return os.kill(os.getpid(), signal.SIGINT)
+            time.sleep(0.01)
+    threading.Thread(target=interrupt).start()
+    with pytest.raises(KeyboardInterrupt):
+        again(lost.name)
+    assert gone(int(pid.read_text())) and not lost.images
+
+
 def test_what_is_not_built_again(lost, tmp_path, monkeypatch):
     for name in ("mine:1", "signalweave:1.2-nogit", "signalweave:1.2-" + "a" * 12 + "-changed", "signalweave:kept-" +
                  "1" * 12, "-x"):

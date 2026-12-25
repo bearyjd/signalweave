@@ -399,9 +399,9 @@ def build(host: signalweave_init.Host, root: Path, commit: str, version: str, en
     with tempfile.TemporaryDirectory() as tmp:
         source, ident = Path(tmp) / "source", Path(tmp) / "id"
         export(root, commit, source)
-        done = host.run([engine, "build", "--no-cache", "--iidfile", str(ident), "--build-arg",
+        done = host.feed([engine, "build", "--no-cache", "--iidfile", str(ident), "--build-arg",
                          f"SW_VERSION={version}", "-f", "infrastructure/docker/Dockerfile.python", "."],
-                        timeout=3600, cwd=source)
+                         lambda f: None, timeout=3600, cwd=source)  # `feed` ends its helpers too at an interrupt
         if not done or done[0]:
             raise ValueError("the server's image could not be built:\n" + (done[1][-2000:].strip() if done else ""))
         built = ident.read_text().strip().removeprefix("sha256:")
