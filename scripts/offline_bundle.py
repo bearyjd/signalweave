@@ -417,17 +417,26 @@ def build_again(host: signalweave_init.Host, root: Path, name: str) -> str:
     if not (found := signalweave_init.engine_of(host)):
         raise ValueError("podman with podman-compose, or docker compose, is needed")
     engine = found[0]
+    taken = f"another image has the name {name}. Take that away first: " + (
+        f"podman untag {name} {name}" if engine == "podman" else
+        f"docker rmi {name} (if it has no other name, that deletes it)")
     if signalweave_init.image_id(host, engine, name):
         if signalweave_init.image_version(host, engine, name, sure=True) == tag[1]:
             return f"{name} is here already."
-        raise ValueError(f"another image has the name {name}. Take that away first: {engine} rmi {name}")
+        raise ValueError(taken)
     # every object whose id begins so: a branch or tag of that name does not count
     said = host.run(["git", "-C", str(root), "rev-parse", f"--disambiguate={tag[2]}"])
     commits = [ident for ident in (said[1].split() if said and not said[0] else [])
                if host.run(["git", "-C", str(root), "cat-file", "-t", ident]) == (0, "commit\n")]
     if len(commits) != 1:
-        raise ValueError(f"this folder does not have the commit {tag[2]}. With internet: git fetch --all --tags")
+        raise ValueError(f"this folder does not have the commit {tag[2]}. With internet: git fetch. If the folder came "
+                         "out of a bundle, first the line git remote set-url in docs/INSTALL.md")
+    text = host.run(["git", "-C", str(root), "--no-replace-objects", "show", f"{commits[0]}:pyproject.toml"])
+    if not text or text[0] or f"{signalweave_init.base_version(text[1])}-{tag[2]}" != tag[1]:
+        raise ValueError(f"the commit {tag[2]} is not of the version that {name} names")
     built = build(host, root, commits[0], tag[1], engine)
+    if signalweave_init.image_id(host, engine, name):  # building takes minutes
+        raise ValueError(taken)
     host.run([engine, "tag", built, name])
     if signalweave_init.image_id(host, engine, name) != built:
         raise ValueError(f"the image was built, but it could not be named {name}")

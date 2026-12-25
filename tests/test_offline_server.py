@@ -507,8 +507,16 @@ def test_what_is_not_built_again(lost, tmp_path, monkeypatch):
     lost.images[lost.name] = "9" * 64
     with monkeypatch.context() as m:
         m.setattr(ob.signalweave_init, "image_version", lambda *a, **k: "1.1")
+        with pytest.raises(ValueError, match=f"another image has the name.*podman untag {lost.name} {lost.name}"):
+            ob.build_again(lost.host, lost.root, lost.name)
+    lost.images.clear()
+    with pytest.raises(ValueError, match="is not of the version that signalweave:9.9"):
+        ob.build_again(lost.host, lost.root, f"signalweave:9.9-{lost.version.split('-')[1]}")
+    with monkeypatch.context() as m:  # somebody else gives the name while it is built
+        m.setattr(ob, "build", lambda *a: lost.images.update({lost.name: "9" * 64}) or "8" * 64)
         with pytest.raises(ValueError, match="another image has the name"):
             ob.build_again(lost.host, lost.root, lost.name)
+    assert lost.images == {lost.name: "9" * 64}
     lost.images.clear()
     with monkeypatch.context() as m:
         m.setattr(ob.signalweave_init, "engine_of", lambda host: None)
@@ -1064,7 +1072,7 @@ def test_the_same_bundle_again_brings_back_a_lost_image_on_a_server_in_use(new):
         del h.images[name], h.images[ident]
         code, text = init(h)
         assert code == 1 and f"image {name} is not on this machine. This" in text and "nothing was changed" in text
-        assert "--bundle" in text and "--online" in text and not h.changes()
+        assert "--bundle" in text and ("--online" in text) is bool(lost) and not h.changes()
         assert init(h, "--bundle", bundle.path)[0] == 0
         assert sum("load" in c for c in h.changes()) == 1
         h.argv.clear()

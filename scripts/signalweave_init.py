@@ -1021,11 +1021,15 @@ def image_of(env: dict[str, str]) -> str:
     return env.get("SW_IMAGE") or IMAGE
 
 
+def base_version(pyproject: str) -> str:
+    got = re.search(r'^version = "([0-9A-Za-z.]{1,20})"$', pyproject, re.M)
+    return got.group(1) if got else "0"
+
+
 def source_version(host: Host, root: Path = ROOT) -> str:
     """What the image built from this source tree calls itself: the version in pyproject.toml with the commit. A tree
     with changes that are not committed, or without git, gets the time, so that no two such builds share a name."""
-    got = re.search(r'^version = "([0-9A-Za-z.]{1,20})"$', (root / "pyproject.toml").read_text(), re.M)
-    base = got.group(1) if got else "0"
+    base = base_version((root / "pyproject.toml").read_text())
     head = host.run(["git", "-C", str(root), "rev-parse", "--short=12", "HEAD"])
     dirty = host.run(["git", "-C", str(root), "status", "--porcelain", "--", "packages", "apps", "adapters",
                       "simulations", "infrastructure/docker", "scripts/core_snapshot.py", ".dockerignore",
@@ -1438,14 +1442,14 @@ def image_trouble(host: Host, engine: str, cfg: Config, env: dict[str, str], out
                 "run this again.\n"), False
     # an image that somebody chose since, or that an upgrade brought, is not in the bundle
     chosen = "" if state == "fits" else (
-        f" Is {image} not the image of that bundle? Then neither helps, and do not write another one into "
+        f" Is {image} not the image of that bundle? Then that does not help, and do not write another one into "
         f"{cfg.env_path}: an older server must not get the data of a newer one. {regain(engine, image)}")
     if state == "other" and bundled or state == "gone" and never:
         faults.append(why)
     if faults:
         return (f"  {'; '.join(faults)}. This server was installed from a bundle, so nothing is "
                 f"downloaded; {outcome}. Run this again with --bundle and the same bundle"
-                + (", or, with internet, with --online" if state != "other" else "") + f".{chosen}\n"), False
+                + (", or, with internet, with --online" if state == "fits" else "") + f".{chosen}\n"), False
     if state == "gone":
         return (None, True) if image == IMAGE else (
             f"  the image {image}, which {cfg.env_path} names, is gone; {outcome}. {regain(engine, image)}\n",
