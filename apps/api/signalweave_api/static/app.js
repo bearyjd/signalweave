@@ -126,20 +126,20 @@ function resetExtras() {
   $("#zoneboxmsg").textContent = ""; $("#zonesuggestmsg").textContent = ""; $("#zonesuggestnote").textContent = "";
 }
 
-// What stands on the map now: its lines and the names of its zones. `lay()` puts each thing in its place. It runs again when
-// the map gets another width: the letters have another size then, and in a tab that is not shown they have none.
+// What stands on the map now: its lines and the names of its zones. `layMap` puts each thing in its place. It runs again when
+// the map gets another width or its letters another size; in a tab that is not shown they have none.
 let mapDrawn = null;
+const mapSizes = () => `${$("#zones-map").clientWidth} ${getComputedStyle(mapDrawn.lines[0]?.name ?? $("#zones-map")).fontSize}`;
 function layMap() {
   if (!mapDrawn) return;
   const { W, H, lines, labels } = mapDrawn, width = $("#zones-map").clientWidth, reach = 24 * W / Math.min(W, width || W);  // 48 CSS pixels wide, also on a phone
-  const at = lines.map(({ line }) => line.points.map(([x, y]) => [x * W, y * H]));
-  if (mapDrawn.width !== width) {  // measured once for each width: not at every step of a drag
-    mapDrawn.width = width;
+  if (mapDrawn.sizes !== mapSizes()) {  // measured once for each size: not at every step of a drag
+    mapDrawn.sizes = mapSizes();
     for (const l of lines) { l.sizes = l.words.map((t) => textBox(t)); l.names = l.forms.map((f) => { l.name.textContent = f; return textBox(l.name); }); }
     for (const l of labels) l.box = textBox(l.node);
   }
   const size = (b) => [b.width, b.height];
-  const drawn = lines.map((l, i) => ({ ...lineDrawing(l.line.points, W, H, reach, at.filter((_, k) => k !== i)),
+  const drawn = lines.map((l) => ({ ...lineDrawing(l.line.points, W, H, reach),
     words: l.sizes.map(size), names: l.names.map(size), reach: zoneDraft ? reach : 0 }));
   const middle = (b, [x, y]) => [x + b.x + b.width / 2, y + b.y + b.height / 2];
   const put = (node, b, c) => {
@@ -148,13 +148,16 @@ function layMap() {
   };
   const laid = layTexts(drawn, lines.length ? labels.map((l) => ({ size: size(l.box), places: l.places.map((p) => middle(l.box, p)) })) : [], W, H);
   lines.forEach((l, i) => {
-    l.place(drawn[i], reach);
+    l.place(drawn[i], laid.arrows[i], reach);
     l.words.forEach((t, w) => put(t, l.sizes[w], laid.words[i][w]));
     const named = laid.names[i];
     if (named) l.name.textContent = l.forms[named.which];
     put(l.name, l.names[named?.which ?? 0], named?.at);
   });
   if (lines.length) labels.forEach((l, i) => put(l.node, l.box, laid.zones[i]));
+  const without = sayNoRoom(lines.filter((_, i) => !laid.arrows[i]).map((l) => l.line), W, H), said = $("#linesnoroom");
+  if (said.textContent !== without) said.textContent = without;
+  said.hidden = !without;
 }
 // The box of a text as it would be at 0, 0, with what the style sheet moves it by. A tab that is not shown has no sizes.
 function textBox(node) {
@@ -164,7 +167,9 @@ function textBox(node) {
   ["x", "y"].forEach((a, k) => node.setAttribute(a, old[k] ?? 0));
   return b.width ? { x: b.x, y: b.y + down, width: b.width, height: b.height } : { x: 0, y: -13, width: 9 * node.textContent.length, height: 17 };
 }
-if (globalThis.ResizeObserver) new ResizeObserver(() => { if (mapDrawn && mapDrawn.width !== $("#zones-map").clientWidth) layMap(); }).observe($("#zones-map"));
+const layAgain = () => { if (mapDrawn && mapDrawn.sizes !== mapSizes()) layMap(); };
+if (globalThis.ResizeObserver) new ResizeObserver(layAgain).observe($("#zones-map"));
+globalThis.matchMedia?.("(max-width: 640px)").addEventListener("change", layAgain);  // the letters change there, the map's width need not
 
 // One line with its arrow and words. In the editor also a handle at each end; they move the line where it is, so that a
 // drag and the keyboard's place are not lost to a new drawing. `top`: what is drawn over everything else.
@@ -181,10 +186,10 @@ function drawLine(s, names, top, line, i, W, H) {
     h.append(grip, dot); g.append(h);
     return { h, grip, dot };
   }) : [];
-  const place = (d, reach) => {
+  const place = (d, a, reach) => {
     const xy = (n, [x, y], a, b) => { n.setAttribute(a, x); n.setAttribute(b, y); };
     for (const n of [edge, stroke]) { xy(n, d.at[0], "x1", "y1"); xy(n, d.at[1], "x2", "y2"); }
-    for (const n of [rim, arrow]) n.setAttribute("d", d.tip ? `M${d.middle}L${d.tip}M${d.barbs[0]}L${d.tip}L${d.barbs[1]}` : "");
+    for (const n of [rim, arrow]) n.setAttribute("d", a ? `M${a.foot}L${a.tip}M${a.barbs[0]}L${a.tip}L${a.barbs[1]}` : "");
     ends.forEach(({ h, grip, dot }, e) => {
       grip.setAttribute("r", reach); xy(grip, d.grips[e], "cx", "cy"); xy(dot, d.at[e], "cx", "cy");
       h.setAttribute("aria-valuenow", Math.round(line.points[e][0] * 100)); h.setAttribute("aria-valuetext", sayPlace(line.points[e]));
@@ -467,7 +472,7 @@ $("#lineadd").onclick = () => {
   const name = $("#linename").value.trim(), fault = lineNameFault(name, zoneDraft.zones, zoneDraft.lines);
   if (fault) { $("#zonemsg").textContent = fault; return; }
   if (zoneDraft.lines.length >= LINE_LIMIT) { $("#zonemsg").textContent = `A camera can have ${LINE_LIMIT} lines.`; return; }
-  zoneDraft.lines.push({ line: name, points: newLine(zoneDraft.lines.length) });
+  zoneDraft.lines.push({ line: name, points: newLine(zoneDraft.lines, ...mapShape()) });
   $("#linename").value = ""; $("#zonemsg").textContent = ""; showDraft();
   $(`#zones-map [data-end="${zoneDraft.lines.length - 1}/0"]`).focus();
 };
@@ -1827,7 +1832,7 @@ function forget(keepAddress) {
   resetTokens();
   resetSecondStep();
   $("#reportform").reset(); $("#reportform button").disabled = false; reportPicked = false; $("#reportmsg").textContent = "";
-  ["#whoname", "#stats", "#presence", "#zones-map", "#zonecam", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
+  ["#whoname", "#stats", "#presence", "#zones-map", "#linesnoroom", "#zonecam", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#baseline", "#baselinenote", "#digest", "#digestunusual", "#digestrule", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#commands", "#pushresults", "#retention", "#retentionmsg", "#datamsg",
     "#watchday", "#watchgone", "#watchmsg", "#watchperiod", "#rfwatched", "#histwatched",

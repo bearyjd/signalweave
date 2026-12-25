@@ -38,7 +38,8 @@ def test_the_arrow_points_to_the_side_that_the_camera_counts_as_in(shape):
     lines = [[[0.2, 0.6], [0.8, 0.6]], [[0.5, 0.8], [0.5, 0.2]], [[0.9, 0.1], [0.2, 0.7]], [[0.1, 0.1], [0.3, 0.9]]]
     lines += [line[::-1] for line in lines]
     w, h = shape
-    drawn = json.loads(node(f"const all = {json.dumps(lines)}.map((l) => lineDrawing(l, {w}, {h}, 24));"
+    drawn = json.loads(node(f"const all = {json.dumps(lines)}.map((l) => {{"
+                            f" const d = lineDrawing(l, {w}, {h}, 24); return {{...d, ...arrowOf(d, 0, 34)}}; }});"
                             "console.log(JSON.stringify(all))"))
     for (a, b), d in zip(lines, drawn, strict=True):
         line, = parse_lines([{"name": "Gate", "points": [a, b]}])
@@ -51,50 +52,76 @@ def test_the_arrow_points_to_the_side_that_the_camera_counts_as_in(shape):
             assert 24 - 1e-6 <= x <= w - 24 + 1e-6 and 24 - 1e-6 <= y <= h - 24 + 1e-6
 
 
-def test_the_words_are_on_their_side_of_the_line_and_cover_nothing_or_are_left_out():
-    """Random lines, alone and up to four, also along the edges, in pictures of several shapes, with letters of several
-    sizes. What a browser makes of it: line_words in dashboard_smoke.py."""
+def test_what_the_arrows_and_words_of_all_lines_say_together():
+    """Random lines, up to four, side by side, crossing and along the edges, in pictures of several shapes, with
+    letters of two sizes. What a browser makes of it: line_words in dashboard_smoke.py."""
     assert "ok" in node("""
-let seed = 7, all = 0;
-const left = [0, 0], random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+let seed = 7, all = 0, told = 0;
+const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 const near = () => [random(), random() * 0.06, 1 - random() * 0.06, 0, 1][Math.floor(random() * 5)];
-const meet = (a, b) => Math.abs(a[0] - b[0]) < (a[2] + b[2]) / 2 && Math.abs(a[1] - b[1]) < (a[3] + b[3]) / 2;
-for (const [W, H] of [[640, 360], [640, 480], [640, 640], [640, 1280], [640, 214]]) for (let n = 0; n < 1000; n++) {
-  const any = n % 2 ? random : near, big = n % 3 ? 1 : 1.7, many = n % 4 ? 1 : 2 + n % 3, lines = [];
-  while (lines.length < many) { const l = [[any(), any()], [any(), any()]]; if (longEnough(l)) lines.push(l); }
-  const ends = lines.map((l) => l.map(([x, y]) => [x * W, y * H]));
-  const drawn = lines.map((l, i) => ({ ...lineDrawing(l, W, H, 24 * big, ends.filter((_, k) => k !== i)),
+const off = ([x, y, w, h], [a, b]) => Math.hypot(
+  Math.max(0, Math.abs(a - x) - w / 2), Math.max(0, Math.abs(b - y) - h / 2));
+const steps = ([a, b]) => [...Array(41)].map((_, k) => [0, 1].map((v) => a[v] + (b[v] - a[v]) * k / 40));
+const one = (any) => { for (;;) { const l = [[any(), any()], [any(), any()]]; if (longEnough(l)) return l; } };
+const rows = (n) => [...Array(n)].map((_, k) => {
+  const y = 0.2 + k * (0.02 + random() * 0.15), l = [[0.3, y], [0.7, y]];
+  return random() < 0.5 ? l : turnedRound(l);
+});
+for (const [W, H] of [[640, 360], [640, 480], [640, 1280], [640, 214]]) for (let n = 0; n < 150; n++) {
+  const any = n % 2 ? random : near, big = n % 3 ? 1 : 1.7, many = 1 + n % 4;
+  const lines = n % 5 ? [...Array(many)].map(() => one(any)) : rows(many);
+  const drawn = lines.map((l) => ({ ...lineDrawing(l, W, H, 24 * big),
     words: [[14 * big, 17 * big], [24 * big, 17 * big]],
     names: [[90 * big, 17 * big], [30 * big, 17 * big]], reach: n % 5 ? 0 : 24 }));
   const zone = { size: [50 * big, 17 * big], places: [[random() * W, random() * H], [W / 2, H / 2]] };
-  const laid = layTexts(drawn, [zone], W, H), say = `${JSON.stringify(lines)} in ${W}x${H}`, boxes = [];
+  const laid = layTexts(drawn, [zone], W, H), say = `${JSON.stringify(lines)} in ${W}x${H}`;
+  const boxes = laid.words.map((two, i) => two.map((c, w) => c && [...c, ...drawn[i].words[w]]));
+  const named = laid.names.map((l, i) => l && [...l.at, ...drawn[i].names[l.which]]);
+  const along = laid.arrows.map((a) => a && a.parts.flatMap(steps));
   drawn.forEach((d, i) => {
     const [a, b] = d.at, side = ([x, y]) => (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);  // over 0: "in"
-    if (d.tip) assert.ok(side(d.tip) > 0 && d.tip[0] >= 2 && d.tip[0] <= W - 2 && d.tip[1] >= 2
-        && d.tip[1] <= H - 2, say);
-    laid.words[i].forEach((c, w) => {
-      if (many === 1) { all += w; left[w] += !c; }
-      if (!c) return;
-      const [x, y] = c, [dx, dy] = d.words[w].map((v) => v / 2);
+    const arrow = laid.arrows[i];
+    all++; told += !!arrow;
+    assert.equal(!!arrow, !!boxes[i][0], say);
+    assert.ok(arrow || !boxes[i][1], say);
+    boxes[i].forEach((t, w) => {
+      if (!t) return;
+      const [x, y, dx, dy] = [t[0], t[1], t[2] / 2, t[3] / 2];
       const corners = [[x - dx, y - dy], [x + dx, y - dy], [x - dx, y + dy], [x + dx, y + dy]];
       for (const p of corners) assert.ok(side(p) * (w ? -1 : 1) > 0, say);
-      boxes.push([...c, ...d.words[w]]);
+      const far = along.map((p) => (p ? Math.min(...p.map((q) => off(t, q))) : Infinity));
+      assert.ok(far.every((f, k) => k === i || f > far[i]), say);
     });
-    if (laid.names[i]) boxes.push([...laid.names[i].at, ...d.names[laid.names[i].which]]);
+    if (!arrow) return;
+    assert.ok(side(arrow.tip) > 0, say);
+    assert.ok(along[i].every(([x, y]) => x >= 1.9 && x <= W - 1.9 && y >= 1.9 && y <= H - 1.9), say);
+    assert.ok(drawn.every((o, k) => k === i || along[i].every((p) => farFrom(p, o.at) > 5)), say);
+    const near = off(boxes[i][0], arrow.tip);
+    for (const t of boxes.flat()) if (t && t !== boxes[i][0]) assert.ok(off(t, arrow.tip) > near, say);
   });
-  boxes.forEach((b, k) => {
-    assert.ok(b[0] >= b[2] / 2 && b[1] >= b[3] / 2 && b[0] <= W - b[2] / 2 && b[1] <= H - b[3] / 2, say);
-    for (const o of boxes.slice(0, k)) assert.ok(!meet(b, o), say);
-    for (const d of drawn) if (d.tip) for (let t = 0; t <= 1; t += 0.05) {
-      const [x, y] = [0, 1].map((v) => d.middle[v] + (d.tip[v] - d.middle[v]) * t);
-      assert.ok(!meet(b, [x, y, 0, 0]), say);
+  const texts = [...boxes.flat(), ...named].filter(Boolean);
+  texts.forEach((t, k) => {
+    assert.ok(t[0] >= t[2] / 2 && t[1] >= t[3] / 2 && t[0] <= W - t[2] / 2 && t[1] <= H - t[3] / 2, say);
+    for (const o of texts.slice(0, k)) {
+      assert.ok(Math.abs(t[0] - o[0]) >= (t[2] + o[2]) / 2 || Math.abs(t[1] - o[1]) >= (t[3] + o[3]) / 2, say);
     }
+    assert.ok(along.every((p) => !p || p.every((q) => off(t, q) > 0)), say);
   });
 }
-assert.ok(left.every((n) => n < all / 5), `${left} of ${all}`);
-const upper = lineDrawing([[0.8, 0], [0.3, 0]], 640, 360, 24);
-assert.deepEqual([upper.tip, upper.barbs], [null, []]);
-console.log("ok", left, all);
+assert.ok(told > 0.6 * all, `${told} of ${all}`);
+console.log("ok", told, all);
+""")
+
+
+def test_what_has_no_arrow_is_said_in_words():
+    node("""
+const at = (line, points, sensor_id) => ({ line, points, node_id: "n", sensor_id });
+assert.equal(sayNoRoom([], 640, 360), "");
+assert.equal(sayNoRoom([at("Gate", level, "a")], 640, 360),
+  "This line has no arrow on the map, because other lines or the edge of the picture are too close. "
+  + "Gate: in is towards the bottom of the picture.");
+assert.match(sayNoRoom([at("Gate", level, "a"), at("Gate", turnedRound(level), "b")], 640, 360),
+  /^These lines have .* Gate \\(n\\/a\\): in is towards the bottom .* Gate \\(n\\/b\\): in is towards the top/);
 """)
 
 
@@ -143,7 +170,12 @@ assert.deepEqual([stepOf("ArrowUp", false), stepOf("ArrowRight", true), stepOf("
 
 
 def test_every_new_line_is_one_the_server_takes():
-    lines = json.loads(node("console.log(JSON.stringify([0, 1, 2, 3].map(newLine)))"))
+    lines = json.loads(node("""
+const lines = [];
+for (let n = 0; n < 4; n++) lines.push({ points: newLine(lines, 640, 360) });
+console.log(JSON.stringify(lines.map((l) => l.points)));"""))
+    assert lines[0] == [[0.3, 0.45], [0.7, 0.45]]
+    assert min(abs(a[0][1] - b[0][1]) for a in lines[:3] for b in lines[:3] if a != b) >= 0.3
     assert lines_ok([{"name": f"L{i}", "points": p} for i, p in enumerate(lines)])
     assert len({str(p) for p in lines}) == 4
 

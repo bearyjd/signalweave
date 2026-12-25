@@ -93,7 +93,7 @@ def not_run(name: str, why: str = "no arrivals on the server") -> None:
 
 # what of an earlier user's page is still there: filled boxes, shown restricted cards, the preview, typed dates, a tick
 LEFTOVERS = """() => [
-  ...["presence", "zones-map", "zonecam", "zonelist", "zonemsg", "walklist", "walkmsg", "countplace",
+  ...["presence", "zones-map", "linesnoroom", "zonecam", "zonelist", "zonemsg", "walklist", "walkmsg", "countplace",
       "linelist", "linesaid", "linestoday", "lines",
       "countlist", "countmsg", "countnote", "storage", "nodes", "adapters",
       "cmdmsg", "commands", "pushresults", "options", "optionsmsg", "asktitle", "asktext", "askgo", "askerror",
@@ -1732,61 +1732,109 @@ LINE_WORDS = """({kind, count, editing}) => {
   const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647,
       pick = (l) => l[Math.floor(random() * l.length)];
   const low = () => pick([0, 1, random() * 0.06, 1 - random() * 0.06]), r = () => Math.round(random() * 1000) / 1000;
-  const made = { random: () => [[r(), r()], [r(), r()]], upright: () => { const x = r(); return [[x, r()], [x, r()]]; },
-    level: () => { const y = r(); return [[r(), y], [r(), y]]; },
-    steep: () => { const x = r(); return [[x, r()], [Math.min(1, x + random() * 0.1), r()]]; },
-    edge: () => (random() < 0.5 ? [[low(), r()], [low(), r()]] : [[r(), low()], [r(), low()]]) };
-  const names = ["G", "Gate", "Front gate", "Front garden gate by the road 12", "W".repeat(10), "W".repeat(32),
+  const made = [() => [[r(), r()], [r(), r()]], () => { const x = r(); return [[x, r()], [x, r()]]; },
+    () => { const y = r(); return [[r(), y], [r(), y]]; },
+    () => { const x = r(); return [[x, r()], [Math.min(1, x + random() * 0.1), r()]]; },
+    () => (random() < 0.5 ? [[low(), r()], [low(), r()]] : [[r(), low()], [r(), low()]])];
+  const names = ["G", "Gate", "Front gate", "Front garden gate by the road 12", "M".repeat(10), "W".repeat(32),
     "\u524d\u5ead\u306e\u9580", "\u0628\u0648\u0627\u0628\u0629", "\u0412\u043e\u0440\u043e\u0442\u0430"];
   const long = ([a, b]) => Math.hypot(a[0] - b[0], a[1] - b[1]) >= 0.05;
-  const line = () => { for (;;) { const p = made[pick(kind)](); if (long(p)) return p; } };
+  const line = () => { for (;;) { const p = pick(made)(); if (long(p)) return p; } };
+  const turn = (p) => (random() < 0.5 ? p : [p[1], p[0]]), within = (v) => Math.min(1, Math.max(0, v));
+  // side by side, 2 to 20% of the picture apart, each in either direction: level, upright and at a slant
+  const rows = (n) => {
+    const [x, y] = [0.1 + random() * 0.4, 0.1 + random() * 0.5], wide = 0.15 + random() * 0.3;
+    const way = pick(["y", "x", "both"]);
+    let off = 0;
+    return [...Array(n)].map(() => {
+      const at = way === "y" ? [[x, y + off], [x + wide, y + off]] : way === "x" ? [[x + off, y], [x + off, y + wide]]
+        : [[x + off, y], [x + off + wide, y + wide]];
+      off += 0.02 + random() * 0.18;
+      return turn(at.map((p) => p.map(within)));
+    }).filter(long);
+  };
+  const cross = () => {
+    const [x, y] = [0.2 + random() * 0.6, 0.2 + random() * 0.6], [a, b] = [random() * 3.14, random() * 3.14];
+    const part = (d) => 0.1 + random() * 0.3 * d;
+    return [a, b].map((t) => turn([[x - Math.cos(t) * part(1), y - Math.sin(t) * part(1)],
+      [x + Math.cos(t) * part(1), y + Math.sin(t) * part(1)]].map((p) => p.map(within))));
+  };
+  // two cameras that see one path from both sides, and the line that each begins with
+  const facing = () => {
+    const y = 0.45 + pick([0, 0.01, 0.05, 0.1, 0.2]), two = [[[0.3, 0.45], [0.7, 0.45]], [[0.7, y], [0.3, y]]];
+    return random() < 0.5 ? two : two.map(([a, b]) => [b, a]);
+  };
+  const sets = { one: () => [line()], pair: () => rows(2), more: () => rows(3 + Math.floor(random() * 2)),
+    cross, facing,
+    any: () => [...Array(2 + Math.floor(random() * 3))].map(line) };
   const zone = () => {
     const [x, y] = [r() * 0.7, r() * 0.7];
     return [[x, y], [x + 0.3, y], [x + 0.3, y + 0.3], [x, y + 0.3]];
   };
-  const kept = [mapLines, zoneDraft], bad = {}, seen = { lines: 0, in: 0, out: 0, neither: 0, names: 0, whole: 0 };
+  const kept = [mapLines, zoneDraft], bad = {};
+  const seen = { lines: 0, told: 0, out: 0, names: 0, whole: 0 };  // told: with its arrow and its "in"
   const fault = (what, say) => { bad[what] = [(bad[what]?.[0] ?? 0) + 1, bad[what]?.[1] ?? say]; };
   const shown = (n) => n.getAttribute("visibility") !== "hidden" && n.textContent;
   const box = (n) => { const b = n.getBBox(); return [b.x, b.y, b.x + b.width, b.y + b.height]; };
   const meet = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+  const off = (b, [x, y]) => Math.hypot(Math.max(b[0] - x, 0, x - b[2]), Math.max(b[1] - y, 0, y - b[3]));
+  const from = ([x, y], [a, b]) => {  // a point and a stretch
+    const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+    const t = within(((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy));
+    return Math.hypot(x - a[0] - dx * t, y - a[1] - dy * t);
+  };
   for (let n = 0; n < count; n++) {
-    const many = n % 5 ? 1 : 2 + n % 3, lines = [...Array(many)].map((_, i) => ({ node_id: "n", sensor_id: "s",
-      line: names[(n + i) % names.length], points: line(), ...(n % 7 ? {} : { uncertain: true }) }));
+    const lines = sets[kind]().map((points, i) => ({ node_id: "n", sensor_id: `cam${i}`,
+      line: names[(n + i) % names.length], points, ...(n % 7 ? {} : { uncertain: true }) }));
     const zones = n % 3 ? [] : [{ zone: pick(names), polygon: zone() }];
     if (editing) zoneDraft = { node: "n", sensor: "s", points: [], zones, lines, others: [], can: "yes" };
     else mapLines = lines;
     drawZones(zones);
     const s = document.querySelector("#zones-map svg"), say = JSON.stringify([lines, zones]);
-    const words = [...s.querySelectorAll(".lineword")], named = [...s.querySelectorAll(".linename")],
-        arrows = [...s.querySelectorAll(".arrow")];
+    const words = [...s.querySelectorAll(".lineword")], named = [...s.querySelectorAll(".linename")];
     const texts = [...words, ...named].filter(shown);
     const label = [...s.querySelectorAll("svg > text")].filter(shown).map((t) => {
       const [a, b, c, d] = box(t), down = new DOMMatrix(getComputedStyle(t).transform).f;
       return [a, b + down, c, d + down];
     });
-    lines.forEach(({ points: [a, b] }, i) => {
-      const [ax, ay, bx, by] = [a[0] * 640, a[1] * 360, b[0] * 640, b[1] * 360];
-      const has = [0, 1].map((w) => shown(words[2 * i + w])), whole = named[i].textContent.startsWith(lines[i].line);
-      seen.lines++; seen.in += !!has[0]; seen.out += !!has[1]; seen.neither += !has[0] && !has[1];
-      seen.names += !!shown(named[i]); seen.whole += !!shown(named[i]) && whole;
-      [0, 1].filter((w) => has[w]).forEach((w) => {
+    const ends = lines.map((l) => l.points.map(([x, y]) => [x * 640, y * 360]));
+    const arrows = [...s.querySelectorAll(".arrow")].map((a) => {  // as points along it; the second place is its head
+      if (!a.getAttribute("d")) return null;
+      const all = [];
+      for (let at = 0, end = a.getTotalLength(); at <= end; at += 1) {
+        const p = a.getPointAtLength(at); all.push([p.x, p.y]);
+      }
+      return { all, head: a.getAttribute("d").split("L")[1].split("M")[0].split(",").map(Number) };
+    });
+    const boxes = words.map((w) => (shown(w) ? box(w) : null));
+    const below = document.querySelector("#linesnoroom"), told = below && !below.hidden ? below.textContent : "";
+    lines.forEach(({ line: name }, i) => {
+      const [[ax, ay], [bx, by]] = ends[i], arrow = arrows[i];
+      seen.lines++; seen.told += !!(arrow && boxes[2 * i]); seen.out += !!boxes[2 * i + 1];
+      seen.names += !!shown(named[i]); seen.whole += !!shown(named[i]) && named[i].textContent.startsWith(name);
+      [0, 1].filter((w) => boxes[2 * i + w]).forEach((w) => {
         if (words[2 * i + w].textContent !== ["in", "out"][w]) fault("text", say);
-        const [l, t, r, d] = box(words[2 * i + w]);
+        const [l, t, r, d] = boxes[2 * i + w];
         for (const [x, y] of [[l, t], [r, t], [l, d], [r, d]]) {
           if (((bx - ax) * (y - ay) - (by - ay) * (x - ax)) * (w ? -1 : 1) <= 0) { fault("wrong side", say); break; }
         }
+        const far = arrows.map((a) => (a ? Math.min(...a.all.map((p) => off(boxes[2 * i + w], p))) : Infinity));
+        if (far.some((f, k) => k !== i && f <= far[i])) fault("nearer to another arrow", say);
       });
+      if (!!arrow !== !!boxes[2 * i]) fault("an arrow or an in without the other", say);
+      if (boxes[2 * i + 1] && !boxes[2 * i]) fault("out without in", say);
+      if ((!arrow || !boxes[2 * i]) !== told.includes(`${name}: in is towards`)) fault("nothing said below", say);
+      if (!arrow) return;
+      if (ends.some((e, k) => k !== i && arrow.all.some((p) => from(p, e) < 5))) fault("an arrow at another line", say);
+      const near = boxes.map((b) => (b ? off(b, arrow.head) : Infinity));
+      if (near.some((f, k) => k !== 2 * i && f <= near[2 * i])) fault("the head is nearer to another word", say);
     });
     texts.forEach((t, k) => {
       const b = box(t);
       if (b[0] < 0 || b[1] < 0 || b[2] > 640 || b[3] > 360) fault("outside", say);
       texts.slice(0, k).forEach((o) => { if (meet(b, box(o))) fault("two texts", say); });
       if (label.some((o) => meet(b, o))) fault("on the name of a zone", say);
-      for (const a of arrows.filter((x) => x.getAttribute("d"))) for (let at = 0, long = a.getTotalLength();
-          at <= long; at += 1) {
-        const p = a.getPointAtLength(at);
-        if (p.x > b[0] && p.x < b[2] && p.y > b[1] && p.y < b[3]) { fault("on an arrow", say); break; }
-      }
+      if (arrows.some((a) => a?.all.some((p) => off(b, p) === 0))) fault("on an arrow", say);
     });
     const top = s.querySelector(".linetop");
     if (s.lastElementChild !== top || top.querySelector(".linename")) fault("order", say);
@@ -1797,34 +1845,37 @@ LINE_WORDS = """({kind, count, editing}) => {
 
 
 def line_words(page, tab) -> None:
-    """The words at the lines of the map, measured in the browser: each with its whole box on its side of its line,
-    inside the picture, and nothing over the arrows or over another word. The lines are made up; nothing is sent."""
-    kinds = ["random", "upright", "level", "steep", "edge"]
+    """The arrows and words of all lines of the map together, measured in the browser: each word with its whole box on
+    its side of its line, inside the picture and over nothing; the word nearest to the head of an arrow is its own "in";
+    and what has no arrow is said below. The lines are made up; nothing is sent."""
+    least = {"one": 0.85, "any": 0.6, "cross": 0.6, "pair": 0.5, "more": 0.3, "facing": 0.25}
     for width in (1100, 390):
         page.set_viewport_size({"width": width, "height": 800})
         tab("Overview")
         page.evaluate("document.querySelector('#zonecard').hidden = false")
-        for editing, count in ((False, 1500), (True, 300)):
-            got = page.evaluate(LINE_WORDS, {"kind": kinds, "count": count, "editing": editing})
-            seen, where = got["seen"], "in the editor" if editing else "on the map"
-            check(f"line words: at {width} px {where} none is on the wrong side, cut off or covered", not got["bad"],
-                  got["bad"] or seen)
-            check(f"line words: at {width} px {where} few are left out", seen["neither"] < seen["lines"] / 20
-                  and min(seen["in"], seen["out"], seen["names"]) > seen["lines"] * 0.75, seen)
+        for kind, share in least.items():
+            for editing, count in ((False, 1000), (True, 150)):
+                got = page.evaluate(LINE_WORDS, {"kind": kind, "count": count, "editing": editing})
+                seen, where = got["seen"], "in the editor" if editing else "on the map"
+                check(f"line words: {kind}, {width} px, {where}: nothing says what is not so", not got["bad"],
+                      got["bad"] or seen)
+                check(f"line words: {kind}, {width} px, {where}: most have their arrow",
+                      seen["told"] >= share * seen["lines"], seen)
     # what was drawn while the map was not shown, or had another width, is laid out anew, and not drawn anew
     page.set_viewport_size({"width": 1100, "height": 900})
     line = {**LINE, "points": [[0.5, 0.2], [0.5, 0.9]], "line": "Front garden gate by the road 12"}
     page.route("**/api/lines", lambda r: r.fulfill(content_type="application/json", body=json.dumps([line])))
     asked = """() => { const [a, b] = [...document.querySelectorAll('#zones-map .lineword')].map((t) => t.getBBox());
       const now = document.querySelector('#zones-map').clientWidth;
-      return !!a?.width && mapDrawn.width === now && [now, a.height, a.x + a.width < 320 && b.x > 320]; }"""
+      return !!a?.width && mapDrawn.sizes.startsWith(`${now} `)
+        && [now, a.height, a.x + a.width < 320 && b.x > 320]; }"""
     for _ in range(5):  # a refresh of the page can draw it anew in just that moment
         same = page.evaluate("""async (line) => { const box = document.querySelector('#zones-map');
           box.style.display = 'none'; mapLines = [line]; drawZones([]);
-          const first = box.firstChild, before = mapDrawn.width;
+          const first = box.firstChild, before = parseInt(mapDrawn.sizes);
           const frames = async () => { for (let n = 0; n < 3; n++) await new Promise(requestAnimationFrame); };
           await frames(); box.style.display = ''; await frames();
-          return [before, mapDrawn.width > 0, first.isConnected]; }""", line)
+          return [before, parseInt(mapDrawn.sizes) > 0, first.isConnected]; }""", line)
         if same[2]:
             break
         page.wait_for_timeout(500)
@@ -1835,6 +1886,13 @@ def line_words(page, tab) -> None:
     small = page.wait_for_function(asked).json_value()
     check("line words: laid out again when the letters get another size", small[1] > wide[1] and small[2],
           (wide, small))
+    sizes = []
+    for width in (650, 631):  # in one jump: the letters change at 640, while the map can stay as wide as it was
+        page.set_viewport_size({"width": width, "height": 800})
+        page.wait_for_timeout(300)
+        sizes.append(page.evaluate("[mapDrawn.sizes === mapSizes(), mapDrawn.sizes]"))
+    check("line words: laid out again where only the letters change", sizes[0][0] and sizes[1][0]
+          and sizes[0][1].split()[1] != sizes[1][1].split()[1], sizes)
     page.unroute("**/api/lines")
     page.set_viewport_size({"width": 1100, "height": 900})
     tab("Radio")

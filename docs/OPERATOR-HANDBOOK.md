@@ -52,7 +52,7 @@ Experimental, tested with made-up data only. A line counts who passes over it, "
 1. On the Overview, under **Zones and lines**, an admin chooses the camera and presses **Edit zones and lines**. If the camera cannot count at lines, or its node is too old, the
    editor says so.
 2. Type a name and press **Add a line**. Drag the ring at each end to its place. Or go to a ring with Tab and use the arrow keys, with Shift in larger steps.
-3. The arrow points to "in", and the list says it in words. **Swap in and out** turns it round.
+3. The arrow points to "in", and the list says it in words. **Swap in and out** turns it round. Where lines are too close together for an arrow, the text below the map says it instead.
 4. **Send to node**. Then walk over the line once each way: it should count 1 in and 1 out, a few seconds after you passed. Look at **Lines today**.
 
 - Put the line where the feet of people can be seen. Where they walk from side to side in the picture, an upright line counts better than a level one.
