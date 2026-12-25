@@ -848,4 +848,4 @@ def test_the_report_of_another_camera_that_is_still_arriving_is_no_hindrance(sit
     assert {x["sensor_id"] for x in admin.get("/api/lines").json()} == {"a-cam", "b-cam"}
     seq = push(admin, {"lines": {"a-cam": [SIDE]}}, 200)["seq"]
     prev, = site.core.db.execute("SELECT previous FROM node_command_meta WHERE seq=?", (seq,)).fetchone()
-    assert json.loads(prev) == {"lines": {"a-cam": [{"name": "Gate", "points": POINTS}]}}
+    assert json.loads(prev) == {"lines": {"a-cam": [{"name": "Gate", "points": [POINTS[:2], POINTS[2:]]}]}}
