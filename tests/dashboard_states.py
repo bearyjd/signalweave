@@ -809,7 +809,8 @@ def one_sign_in(browser, url: str) -> None:
     page.fill("input[name=password]", PASSWORD)
     page.click("#login button")
     came(page, held)
-    check("sign-in: a second one cannot be sent while one is under way", page.locator("#login button").is_disabled())
+    check("sign-in: a second one cannot be sent while one is under way",
+          page.locator("#login button:not([type])").is_disabled())
     held[0].continue_()
     page.wait_for_selector("#whoname:not(:empty)")
     page.context.close()
