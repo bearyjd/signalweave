@@ -1598,7 +1598,8 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
             return work.upgrade(a.to, a.image)
         if a.action == "rollback":
             return work.rollback(a.backup)
-        moved = {"SW_API_BIND": a.bind, "SW_MQTT_BIND": a.bind, "SW_API_PORT": a.api_port,
+        # the line that says that the address was chosen, or a certificate reissue would go by the default route
+        moved = {"SW_API_BIND": a.bind, "SW_MQTT_BIND": a.bind, si.CHOSEN: a.bind, "SW_API_PORT": a.api_port,
                  "SW_MQTT_PORT": a.mqtt_port}
         return work.restore(a.backup, a.secrets, a.image, {k: str(v) for k, v in moved.items() if v is not None},
                             not a.no_start)

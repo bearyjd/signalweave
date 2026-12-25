@@ -1241,7 +1241,7 @@ def test_a_network_that_goes_away_after_the_check_does_not_end_in_a_guess(tmp_pa
         return found
     monkeypatch.setattr(si, "preflight", then_gone)
     code, text = run_main(h, tmp_path)
-    assert code == 1 and "Nothing was changed" in text and not list(tmp_path.iterdir())
+    assert code == 1 and "The server was not changed" in text and not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("lan", ["192.168.1.50", None])
@@ -1278,7 +1278,9 @@ def test_a_public_address_that_is_given_needs_the_flag_too(tmp_path, extra):
     if shutil.which("openssl"):
         assert run_main(h, tmp_path, *extra, "--allow-public-bind")[0] == 0
         assert settings(tmp_path)["SW_API_BIND"] == "8.8.4.4"
-        assert run_main(h, tmp_path)[0] == 0  # the kept file opens nothing new
+        code, text = run_main(h, tmp_path)  # a kept address needs the flag each time
+        assert code == 1 and "8.8.4.4 is not a private one" in text
+        assert run_main(h, tmp_path, "--allow-public-bind")[0] == 0
 
 
 @needs_openssl
@@ -1372,6 +1374,93 @@ def test_a_settings_file_or_a_route_that_makes_no_sense_ends_in_no_guess(tmp_pat
         row = checked(h, tmp_path)
         assert row["status"] == "warn" and row["data"]["address"] is None
     assert checked(h, tmp_path, "--reissue-certs")["status"] == "fail"
+
+
+@needs_openssl
+@pytest.mark.parametrize("lan", ["8.8.4.4", "192.168.1.50", None])
+@pytest.mark.parametrize("mqtt,api", [("8.8.4.4", "8.8.4.4"), ("8.8.4.4", "10.0.0.5"), ("10.0.0.5", "8.8.4.4"),
+                                      ("127.0.0.1", "8.8.4.4"), ("0.0.0.0", "0.0.0.0"), ("10.0.0.5", "0.0.0.0"),
+                                      ("10.0.0.5", "::")])
+def test_a_private_bind_does_not_start_a_kept_public_address_without_the_flag(tmp_path, lan, mqtt, api):
+    h, env = FakeHost(tmp_path, lan=lan, own={"8.8.4.4", "10.0.0.5"}), tmp_path / "signalweave.env"
+    env.write_text(f"SW_MQTT_BIND={mqtt}\nSW_API_BIND={api}\n")
+    code, text = run_main(h, tmp_path, "--bind", "10.0.0.5", start=True)
+    assert code == 1 and "--allow-public-bind" in text and not any("up" in a for a in h.argv)
+    assert [p.name for p in tmp_path.iterdir()] == [env.name]
+    assert run_main(h, tmp_path, "--bind", "10.0.0.5", "--allow-public-bind", start=True)[0] == 0
+    assert run_main(h, tmp_path, "--bind", "10.0.0.5", "--reissue-certs", start=True)[0] == 0  # the way out
+    assert settings(tmp_path)["SW_API_BIND"] == settings(tmp_path)["SW_MQTT_BIND"] == "10.0.0.5"
+    assert run_main(h, tmp_path, start=True)[0] == 0
+
+
+@needs_openssl
+def test_a_public_address_from_a_run_at_the_same_time_is_not_started_without_the_flag(tmp_path, monkeypatch):
+    h, env, real = FakeHost(tmp_path, lan="8.8.4.4", own={"10.0.0.5"}), tmp_path / "signalweave.env", si.write_env
+
+    def other_was_first(*a, **kw):
+        env.write_text("SW_MQTT_BIND=8.8.4.4\nSW_API_BIND=8.8.4.4\n")
+        return real(*a, **kw)
+    monkeypatch.setattr(si, "write_env", other_was_first)
+    code, text = run_main(h, tmp_path, "--bind", "10.0.0.5", start=True)
+    assert code == 1 and "--allow-public-bind" in text and not any("up" in a for a in h.argv)
+
+
+@needs_openssl
+@pytest.mark.parametrize("extra,shown", [
+    (["--bind", "10.0.0.5", "--host", "10.0.0.6"], "10.0.0.5"),
+    (["--bind", "10.0.0.5", "--host", "10.0.0.6", "--host", "server.lan"], "server.lan"),
+    (["--host", "10.0.0.6"], "192.168.1.50"), (["--host", "127.0.0.1"], "192.168.1.50")])
+def test_the_printed_address_is_one_where_the_dashboard_listens(tmp_path, extra, shown):
+    h = FakeHost(tmp_path, own={"10.0.0.5", "10.0.0.6"})
+    for again in (extra, []):
+        code, text = run_main(h, tmp_path, *again, start=True)
+        assert code == 0 and f"https://{shown}:8443" in text
+
+
+@needs_openssl
+def test_a_server_on_every_network_is_still_shown_by_its_first_name(tmp_path):
+    (tmp_path / "signalweave.env").write_text("SW_API_BIND=0.0.0.0\nSW_MQTT_BIND=0.0.0.0\nSW_HOSTNAME=10.0.0.6\n")
+    assert "https://10.0.0.6:8443" in run_main(FakeHost(tmp_path), tmp_path, start=True)[1]
+
+
+@needs_openssl
+def test_only_the_address_that_is_used_needs_a_free_port(tmp_path):
+    h = FakeHost(tmp_path, own={"10.0.0.5"}, busy={("127.0.0.1", 8443), ("192.168.1.50", 8883)})
+    ports = lambda *extra: next(c for c in json.loads(run_main(  # noqa: E731
+        h, tmp_path, "--check", "--json", *extra)[1])["checks"] if c["id"] == "ports")
+    assert ports()["data"]["busy"] == [8443, 8883]  # as before: with a route, both
+    assert ports("--bind", "10.0.0.5")["status"] == "pass"
+    assert run_main(h, tmp_path, "--bind", "10.0.0.5", start=True)[0] == 0
+    h.started = False
+    assert ports()["status"] == ports("--reissue-certs")["status"] == "pass"  # and the next run agrees
+    h.busy = {("10.0.0.5", 8443)}
+    assert ports()["data"]["busy"] == ports("--bind", "10.0.0.5", "--reissue-certs")["data"]["busy"] == [8443]
+    # broker and dashboard on two addresses: both count
+    (tmp_path / "signalweave.env").write_text("SW_MQTT_BIND=10.0.0.5\nSW_API_BIND=127.0.0.1\n")
+    h.lan, h.busy = None, {("127.0.0.1", 8443)}
+    assert ports()["data"]["busy"] == [8443]
+
+
+def test_the_check_shows_the_kept_address_that_more_can_reach_and_tries_no_port_on_one_that_is_gone(tmp_path):
+    h, env = FakeHost(tmp_path, lan=None, own={"8.8.4.4", "10.0.0.5"}), tmp_path / "signalweave.env"
+    env.write_text("SW_MQTT_BIND=10.0.0.5\nSW_API_BIND=8.8.4.4\n")
+    row = checked(h, tmp_path)
+    assert row["status"] == "warn" and (row["data"]["address"], row["data"]["private"]) == ("8.8.4.4", False)
+    env.write_text("SW_MQTT_BIND=10.0.0.9\nSW_API_BIND=10.0.0.9\n")
+    h.busy = {("10.0.0.9", 8443)}  # so it looks when the address is not there; "in use" would be wrong
+    assert "does not have now" in checked(h, tmp_path)["text"] and one(h, cfg(tmp_path), "ports").status == "pass"
+    assert si.is_public("nonsense") is True and si.is_public("fd00::1") is False
+    assert si.is_address("server.lan") is False and si.is_address("::1") is True
+
+
+def test_what_is_written_before_a_refusal_is_the_profile_that_was_asked_for_and_the_guides_say_so(tmp_path):
+    h = FakeHost(tmp_path, lan=None)
+    assert run_main(h, tmp_path, "--save-profile", str(tmp_path / "setup.toml"))[0] == 1
+    assert [p.name for p in tmp_path.iterdir()] == ["setup.toml"]
+    for name in ("INSTALL", "DEPLOYMENT"):
+        text = " ".join((ROOT / f"docs/{name}.md").read_text().split())
+        assert "before it writes anything" not in text
+        assert "--save-profile" in text.split("stops before it makes or changes anything of the server")[1][:120]
 
 
 def test_the_other_wordings_have_a_fix_and_no_placeholder():

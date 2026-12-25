@@ -416,7 +416,7 @@ python3 scripts/signalweave_init.py --bind 192.168.1.50 --reissue-certs
 
 Repeat every `--host` name that you gave at the install, or the new certificates lack it. Then [tell each Pi](#the-server-has-a-new-address) that has a node already. If the address is the one the server had before, nothing has to be moved.
 For a first install add `--bind 192.168.1.50` to the usual command. Without it, a `--host` that is an address of this computer is taken; if
-there is none, the command stops before it writes anything. `--bind 127.0.0.1` is for a trial on this computer alone: no Pi can connect.
+there is none, the command stops before it makes or changes anything of the server (a file asked for with `--save-profile` is written all the same). `--bind 127.0.0.1` is for a trial on this computer alone: no Pi can connect.
 
 **3. The same time on all machines.** They normally get it from the internet. Without it clocks drift apart, and most Pis have no
 battery for theirs, so after a power cut they start with an old time. What goes wrong then:

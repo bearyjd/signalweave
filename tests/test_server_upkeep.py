@@ -975,6 +975,32 @@ def test_a_restore_gives_a_new_project_the_same_data_and_secrets(server, made):
     core.close()
 
 
+@pytest.mark.parametrize("chosen", [False, True])
+def test_an_address_given_to_a_restore_is_a_choice_that_a_reissue_keeps(server, chosen):
+    si, new = su.si, server.tmp / "new.env"
+    with (server.tmp / "signalweave.env").open("a") as f:
+        f.write("SW_MQTT_BIND=192.168.1.50\nSW_API_BIND=192.168.1.50\n" + "SW_BIND_CHOSEN=192.168.1.50\n" * chosen)
+    assert cli(server, "backup")[0] == 0
+    server.old_volume, server.services = server.volume, {}
+    code, text = restore(server, backups(server)[0], "--bind", "10.0.0.5")
+    env = si.read_env(new)
+    assert code == 0 and {env[k] for k in ("SW_MQTT_BIND", "SW_API_BIND", "SW_BIND_CHOSEN")} == {"10.0.0.5"}, text
+
+    class Here(si.Host):
+        def lan_address(self):
+            return "192.168.1.99"
+
+        def own_address(self, addr):
+            return addr in ("192.168.1.99", "10.0.0.5")
+    for reissue in (False, True):
+        cfg = si.Config(secrets_dir=server.tmp / "s2", env_file=new, hosts=["10.0.0.5"], reissue=reissue)
+        assert si.listen_on(Here(), cfg).address == "10.0.0.5"
+
+
+def test_a_restore_without_an_address_chooses_none(server, made):
+    assert restore(server, made)[0] == 0 and "SW_BIND_CHOSEN" not in su.si.read_env(server.tmp / "new.env")
+
+
 def test_a_file_deep_in_the_secrets_directory_is_restored(server):
     deep = server.tmp / "secrets" / "custom" / "tls" / "more" / "site.conf"
     deep.parent.mkdir(parents=True)
