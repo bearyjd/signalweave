@@ -24,12 +24,13 @@ DIGEST = "sha256:" + "d" * 64
 PINNED = f"docker.io/library/eclipse-mosquitto:2@{DIGEST}"
 
 
-LAYER = "c" * 64 + ".tar"
+LAYER = sha(b"layer") + ".tar"
 
 
 def config(version=None, machine="amd64", **more):
     env = ["PATH=/bin", *([f"SW_VERSION={version}"] if version else [])]
-    return json.dumps({"os": "linux", "architecture": machine, "config": {"Env": env}, **more}).encode()
+    return json.dumps({"os": "linux", "architecture": machine, "config": {"Env": env},
+                       "rootfs": {"diff_ids": ["sha256:" + sha(b"layer")]}, **more}).encode()
 
 
 def archive(config, tags=None, files=None, twice=(), first=None, **listed):
@@ -49,6 +50,12 @@ def archive(config, tags=None, files=None, twice=(), first=None, **listed):
             entry.size = len(content)
             tar.addfile(entry, io.BytesIO(content))
     return data.getvalue()
+
+
+def copied(path, ident):
+    """(what the image says, the archive that podman gets)."""
+    out = io.BytesIO()
+    return ob.copy_image(path, ident, out), out.getvalue()
 
 
 BROKER = config()
@@ -129,7 +136,7 @@ def test_the_same_image_gives_the_same_file(maker, tmp_path):
     ob.save(ident, tmp_path / "a")
     ob.save(ident, tmp_path / "b")
     assert (tmp_path / "a").read_bytes() == (tmp_path / "b").read_bytes()
-    assert ob.image_in(tmp_path / "a") == ob.Image(ident, "linux/amd64", None)
+    assert copied(tmp_path / "a", ident)[0] == ("linux/amd64", None)
     with pytest.raises(ValueError, match="could not save"):
         ob.save("0" * 64, tmp_path / "c")
 
@@ -175,81 +182,102 @@ def test_make_says_what_it_will_download(maker, tmp_path, capsys):
     assert "server's image" not in capsys.readouterr().err
 
 
-def test_an_archive_holds_nothing_that_podman_did_not_write(tmp_path):
-    """podman reads ./manifest.json too, and an OCI layout beside the rest: each could bring a name."""
-    ours, path = config("1.2-0"), tmp_path / "a"
-    name = sha(ours) + ".json"
-    named = json.dumps([{"Config": name, "RepoTags": ["somebody/else:1"], "Layers": [LAYER]}]).encode()
-    linked = "e" * 64 + "/layer.tar"
-
-    def looked_at(**kw):
-        path.write_bytes(gzip.compress(archive(ours, **kw)))
-        return ob.image_in(path)
-    assert looked_at().ident == sha(ours)
-    for kw in ({"first": {"./manifest.json": named}}, {"twice": [("oci-layout", b"{}")]},
-               {"twice": [("index.json", b"{}")]}, {"twice": [("blobs/sha256/" + "a" * 64, b"{}")]},
-               {"twice": [("manifest.json", named)]}, {"files": {"repositories": b'{"a": {"b": "c"}}'}},
-               {"files": {linked: "../../x"}}, {"files": {linked: b"no link"}},
-               {"files": {"manifest.json": "../" + LAYER}},
-               {"files": {LAYER: "../" + LAYER}}, {"files": {"f" * 64 + ".json": b"x" * (16 * ob.SMALL + 1)}}):
-        assert looked_at(**kw) is None, kw
-    data = io.BytesIO()
-    with tarfile.open(fileobj=data, mode="w", format=tarfile.PAX_FORMAT) as tar:
-        for entry in (plain := tarfile.open(fileobj=io.BytesIO(archive(ours)))):
-            entry.pax_headers = {"comment": "x"}
-            tar.addfile(entry, plain.extractfile(entry) if entry.isfile() else None)
-    path.write_bytes(gzip.compress(data.getvalue()))
-    assert ob.image_in(path) is None
-
-
 HIDDEN = {"oci-layout": b'{"imageLayoutVersion": "1.0.0"}', "index.json": b"{}", "blobs/sha256/" + "a" * 64: b"{}"}
 
 
-def raw(name, content=b"", kind=tarfile.REGTYPE, size=None, link="", v7=False):
+def raw(name, content=b"", kind=tarfile.REGTYPE, size=None, link="", v7=False, octal=None):
     """One entry as bytes. `v7`: an old header, with letters in a field that it does not use."""
     entry = tarfile.TarInfo(name)
     entry.type, entry.size, entry.linkname = kind, len(content) if size is None else size, link
     head = bytearray(entry.tobuf(tarfile.USTAR_FORMAT))
     if v7:
         head[257:265], head[329:337] = bytes(8), b"letters\0"
-        head[148:156] = b" " * 8
-        head[148:156] = f"{sum(head):06o}\0 ".encode()
+    if octal:
+        head[124:136] = octal
+    head[148:156] = b" " * 8
+    head[148:156] = f"{sum(head):06o}\0 ".encode()
     return bytes(head) + content + bytes(-len(content) % 512)
 
 
-@pytest.mark.parametrize("case", ["a second gzip member", "headers that Python takes for the end",
-                                  "a link that says it has data", "a sparse file", "too many zeros", "text behind"])
-def test_an_archive_ends_for_podman_where_it_ends_for_us(tmp_path, case):
-    """podman 5.7.0 reads on in the first two, and gives the name in them to an image."""
-    ours, path, end = config("1.2-0"), tmp_path / "a", bytes(1024)
+def test_podman_gets_an_archive_with_the_image_and_nothing_else(tmp_path):
+    """podman 5.7.0 reads each of these in another way than Python does, or finds a name in it, and gives that name to
+    an image. What it gets does not depend on any of that."""
+    ours, path, end, link = config("1.2-0"), tmp_path / "a", bytes(1024), "f" * 64 + "/layer.tar"
     clean = archive(ours).rstrip(b"\0")
     clean += bytes(-len(clean) % 512)
     more = b"".join(raw(n, c) for n, c in HIDDEN.items())
     old = b"".join(raw(n, c, v7=True) for n, c in HIDDEN.items())
-    link = "f" * 64 + "/layer.tar"
     path.write_bytes(gzip.compress(clean + end))
-    assert ob.image_in(path).ident == sha(ours)
-    path.write_bytes(gzip.compress(clean + bytes(ob.SMALL)))
-    assert ob.image_in(path).ident == sha(ours)
-    path.write_bytes(gzip.compress(clean + raw(link, kind=tarfile.SYMTYPE, link="../" + LAYER) + end))
-    assert ob.image_in(path).ident == sha(ours)
-    path.write_bytes({
-        "a second gzip member": gzip.compress(clean) + gzip.compress(more + end),
-        "headers that Python takes for the end": gzip.compress(clean + old + end),
-        "a link that says it has data": gzip.compress(
-            clean + raw(link, kind=tarfile.SYMTYPE, link="../" + LAYER, size=len(old)) + old + end),
-        "a sparse file": gzip.compress(clean + raw("f" * 64 + ".tar", b"x", tarfile.GNUTYPE_SPARSE) + end),
-        "too many zeros": gzip.compress(clean + bytes(ob.SMALL + 1)),
-        "text behind": gzip.compress(clean + end + b"x")}[case])
-    assert ob.image_in(path) is None
+    says, good = copied(path, sha(ours))
+    assert says == ("linux/amd64", "1.2-0")
+    with tarfile.open(fileobj=io.BytesIO(good), mode="r:") as tar:
+        entries = tar.getmembers()
+        assert [e.name for e in entries] == [LAYER, sha(ours) + ".json", "manifest.json"]
+        assert {(e.type, e.mode, e.uid, e.gid, e.mtime, e.uname) for e in entries} == {(b"0", 0o644, 0, 0, 0, "")}
+        assert [tar.extractfile(e).read() for e in entries[:2]] == [b"layer", ours]
+        assert json.load(tar.extractfile("manifest.json")) == [
+            {"Config": sha(ours) + ".json", "RepoTags": None, "Layers": [LAYER]}]
+    named = json.dumps([{"Config": sha(ours) + ".json", "RepoTags": ["a/b:1"], "Layers": [LAYER]}]).encode()
+    for data in (gzip.compress(clean) + gzip.compress(more + end), gzip.compress(clean + old + end),
+                 gzip.compress(clean + raw(link, kind=tarfile.SYMTYPE, link="../" + LAYER, size=len(old)) + old + end),
+                 gzip.compress(raw("e" * 64 + "/x", octal=b"\0" + b"0000001000\0") + clean + end),
+                 gzip.compress(clean + more + end), gzip.compress(archive(ours, tags=["a/b:1"])),
+                 gzip.compress(archive(ours, first={"./manifest.json": named})),
+                 gzip.compress(archive(ours, twice=[("manifest.json", named), (LAYER, b"another")])),
+                 gzip.compress(archive(ours, files={"repositories": b'{"a": {"b": "c"}}'}))):
+        path.write_bytes(data)
+        assert copied(path, sha(ours)) == (says, good)
 
 
-def test_every_layer_that_an_archive_names_is_in_it(tmp_path):
-    path = tmp_path / "a"
-    for layers, good in (([LAYER, LAYER], True), ([LAYER, "f" * 64 + ".tar"], False), ([[LAYER]], False),
-                         (["e" * 64 + "/layer.tar"], False)):
-        path.write_bytes(gzip.compress(archive(config("1.2-0"), Layers=layers)))
-        assert (ob.image_in(path) is not None) is good, layers
+def test_an_image_that_is_not_whole_gives_nothing_to_load(tmp_path):
+    ours, path, other = config("1.2-0"), tmp_path / "a", sha(b"other") + ".tar"
+    twice = config("1.2-0", rootfs={"diff_ids": ["sha256:" + sha(b"layer")] * 2})
+    path.write_bytes(gzip.compress(archive(twice)))
+    says, good = copied(path, sha(twice))
+    assert says and f'"Layers": ["{LAYER}", "{LAYER}"]'.encode() in good and good.count(LAYER.encode()) == 3
+    named, large = sha(ours) + ".json", config("1.2-0", x="x" * 16 * ob.SMALL)
+    for data, ident in ((archive(ours), sha(BROKER)), (archive(ours, files={LAYER: b"changed"}), sha(ours)),
+                        (archive(ours, files={LAYER: "../" + LAYER}), sha(ours)),
+                        (archive(ours, files={other: b"other"}), sha(ours)),
+                        (archive(ours, files={named: ours + b" "}), sha(ours)),
+                        (archive(ours, files={named: "x"}), sha(ours)), (archive(large), sha(large)),
+                        (archive(config(rootfs={})), sha(config(rootfs={}))), (b"no archive", sha(ours)),
+                        (archive(config(rootfs={"diff_ids": ["sha256:" + sha(b"layer"), "sha256:" + sha(b"other")]})),
+                         sha(config(rootfs={"diff_ids": ["sha256:" + sha(b"layer"), "sha256:" + sha(b"other")]})))):
+        path.write_bytes(gzip.compress(data))
+        says, given = copied(path, ident)
+        assert says is None and b"manifest.json" not in given, (data[:200], ident)
+    fits = config("1.2-0", x="x" * (16 * ob.SMALL - len(config("1.2-0", x=""))))
+    path.write_bytes(gzip.compress(archive(fits)))
+    assert len(fits) == 16 * ob.SMALL and copied(path, sha(fits))[0]
+    path.write_bytes(gzip.compress(archive(ours))[:-60])
+    assert copied(path, sha(ours))[0] is None
+
+    class Full(io.BytesIO):
+        def write(self, _):
+            raise BrokenPipeError
+    path.write_bytes(gzip.compress(archive(ours)))
+    assert ob.copy_image(path, sha(ours), Full()) is None
+
+
+def test_what_a_program_is_fed_and_what_it_says(tmp_path):
+    host = si.Host()
+    assert host.feed(["wc", "-c"], lambda f: f.write(b"x" * 200_000)) == (0, "200000\n")
+    assert host.feed(["cat"], lambda f: f.write(b"\xff")) == (0, "\ufffd")
+    assert host.feed(["sh", "-c", "echo no >&2; exit 3"], lambda f: None) == (3, "no\n")
+    assert host.feed([str(tmp_path / "gone")], lambda f: None) is None
+    assert host.feed(["sleep", "20"], lambda f: None, timeout=0.2)[0] == -9
+
+
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+@pytest.mark.parametrize("words", [[], ["--nodes-only"]])
+def test_no_bundle_is_made_from_a_change_that_git_does_not_see(maker, tmp_path, flag, words):
+    git(maker, "update-index", flag, "compose.secure.yml")
+    with (maker / "compose.secure.yml").open("a") as f:
+        f.write("# another image\n")
+    with pytest.raises(ValueError, match="compose.secure.yml.*git does not look at it"):
+        make(tmp_path, *words)
+    assert not (tmp_path / "out").exists()
 
 
 def test_nothing_that_git_ignores_gets_into_the_image(maker, tmp_path):
@@ -297,20 +325,18 @@ def test_every_fault_of_the_servers_part_is_named(maker, tmp_path):
     bundle = make(tmp_path)
     v = bundle.version
     ours = config(v)
-    listed = json.dumps([{"Config": sha(ours) + ".json", "RepoTags": None, "Layers": []}]).encode()
-
-    def padded(over):  # the limit, and a byte more
-        return listed.rjust(16 * ob.SMALL + over)
-    two = json.dumps([{"Config": sha(ours) + ".json", "RepoTags": None, "Layers": []}] * 2).encode()
-    for data in (archive(config("1.2-0000")), archive(config(v, machine="arm64")), archive(ours, tags=["a:b"]),
-                 archive(ours, files={sha(ours) + ".json": config(v, x=1)}), archive(ours, Parent="x"), b"no archive",
-                 archive(ours, files={"manifest.json": two}), archive(ours, files={"manifest.json": b"{"}),
-                 archive(ours, twice=[(sha(ours) + ".json", ours)]), archive(ours, files={"manifest.json": padded(1)})):
+    for data in (archive(config("1.2-0000")), archive(config(v, machine="arm64")), b"no archive",
+                 archive(ours, files={sha(ours) + ".json": config(v, x=1)}), archive(ours, files={LAYER: b"x"})):
         repacked(bundle, ob.SERVER, data)
         assert f"{ob.SERVER} is not the image that bundle.json names" in why(bundle.path)
+    # the id that bundle.json names, for another processor or of another version
+    ids = json.loads((bundle.path / ob.ABOUT).read_text())["server"]
+    for other in (config(v, machine="arm64"), config("1.2-0000"), config()):
+        repacked(bundle, ob.SERVER, archive(other))
+        about(bundle.path, server=ids | {"image": sha(other)})
+        assert f"{ob.SERVER} is not the image that bundle.json names" in why(bundle.path)
+    about(bundle.path, server=ids)
     repacked(bundle, ob.SERVER, archive(ours))
-    assert ob.usable(bundle.path, maker).images == bundle.images
-    repacked(bundle, ob.SERVER, archive(ours, files={"manifest.json": padded(0)}))
     assert ob.usable(bundle.path, maker).images == bundle.images
     whole = (bundle.path / ob.SERVER).read_bytes()
     (bundle.path / ob.SERVER).write_bytes(whole[:-30])
@@ -358,13 +384,13 @@ def test_a_description_of_a_server_that_is_not_ours(maker, tmp_path, wrong):
 # ---------------------------------------------------------------- the install
 
 class Machine(FakeHost):
-    """With images: {name or id: id}. `load` gives what `holds` says of the archive."""
+    """With images: {name or id: id}. `load` gives what `holds` says of the image in the archive."""
 
     def __init__(self, tmp_path, bundle, **kw):
         super().__init__(tmp_path)
         self.tools |= {"git"}
         self.images, self.cpu = {}, "x86_64"
-        self.holds = {path.name: ident for path, ident, _ in bundle.loads()}
+        self.holds = {ident: ident for _, ident, _ in bundle.loads()}
         self.says = "a first line\nError: broken pipe\n\n"
         self.pulls, self.disks = True, 2
         self.version = bundle.version
@@ -385,7 +411,7 @@ class Machine(FakeHost):
             return super().run(cmd, timeout, input, env, cwd)
         self.argv.append(list(cmd))
         if cmd[1] == "load":
-            ident = self.holds.get(Path(cmd[-1]).name)
+            ident = self.holds.get(cmd[-1])
             if not ident:
                 return 125, self.says
             self.images[ident] = ident
@@ -404,6 +430,14 @@ class Machine(FakeHost):
         else:
             return 0, self.images[cmd[-1]] + "\n"
         return 0, ""
+
+    def feed(self, cmd, write):
+        """What podman would find in it, as the last word of the command."""
+        got = io.BytesIO()
+        write(got)
+        with tarfile.open(fileobj=io.BytesIO(got.getvalue())) as tar:
+            found = [json.load(tar.extractfile(n))[0] for n in tar.getnames() if n == "manifest.json"]
+        return self.run([*cmd, found[0]["Config"].removesuffix(".json") if found else "nothing"])
 
     def changes(self):
         """Every command that changes something."""
@@ -436,9 +470,9 @@ def test_an_install_from_a_bundle(new):
     assert not (h.tmp / "secrets").exists() and not (h.tmp / "signalweave.env").exists()
     code, text = init(h, "--bundle", bundle.path, "--node", "porch")
     assert code == 0, text
-    (one_path, one, name), (broker, two, broker_name) = bundle.loads()
-    assert h.changes()[:4] == [f"podman load -q -i {one_path}", f"podman tag {one} {name}",
-                               f"podman load -q -i {broker}", f"podman tag {two} {broker_name}"]
+    (_, one, name), (_, two, broker_name) = bundle.loads()
+    assert h.changes()[:4] == [f"podman load -q {one}", f"podman tag {one} {name}",
+                               f"podman load -q {two}", f"podman tag {two} {broker_name}"]
     assert [c for c in h.changes()[4:] if "podman-compose" not in c] == []
     [up] = [a for a in h.argv if a[0] == "podman-compose"]
     assert up[-3:] == ["up", "-d", "--no-build"]
@@ -483,11 +517,11 @@ def test_other_reasons_to_stop(new, monkeypatch):
     assert "an install from a bundle needs it" in init(h, "--bundle", bundle.path)[1]
     h.tools |= {"git"}
     size = sum(path.stat().st_size for path, *_ in bundle.loads())
-    monkeypatch.setattr(h, "free_bytes", lambda path: 6 * size - 1 if path == Path("/var/tmp") else 50 * si.GIB)
+    monkeypatch.setattr(h, "free_bytes", lambda path: 7 * size - 1 if path == Path("/var/tmp") else 50 * si.GIB)
     monkeypatch.delenv("TMPDIR", raising=False)
     code, text = init(h, "--bundle", bundle.path)
     assert code == 1 and "not enough free disk space" in text and "in /var/tmp" in text
-    monkeypatch.setattr(h, "free_bytes", lambda path: 6 * size if path == Path("/var/tmp") else 50 * si.GIB)
+    monkeypatch.setattr(h, "free_bytes", lambda path: 7 * size if path == Path("/var/tmp") else 50 * si.GIB)
     assert init(h, "--check", "--bundle", bundle.path)[0] == 0
     h.images[name] = "f" * 64
     code, text = init(h, "--bundle", bundle.path)
@@ -523,11 +557,11 @@ def test_room_is_needed_where_podman_keeps_its_images(new, monkeypatch):
         assert asked == [Path("/")]
     answers.append(answers[0])
     h.disks = 1  # one file system has to hold both
-    for free, status in ((10 * size - 1, "fail"), (10 * size, "pass")):
+    for free, status in ((11 * size - 1, "fail"), (11 * size, "pass")):
         monkeypatch.setattr(h, "free_bytes", lambda path, free=free: free)
         assert si.bundle_check(h, config, ("podman", [])).status == status
     h.disks = 2
-    for short, times in ((h.tmp, 4), (Path("/var/tmp"), 6)):
+    for short, times in ((h.tmp, 4), (Path("/var/tmp"), 7)):
         for free, status in ((times * size - 1, "fail"), (times * size, "pass")):
             monkeypatch.setattr(h, "free_bytes", lambda path, free=free, short=short: free if path == short else 2**50)
             assert si.bundle_check(h, config, ("podman", [])).status == status
@@ -555,13 +589,13 @@ def test_a_bundle_for_the_pis_alone_is_no_server(maker, tmp_path, monkeypatch):
 @pytest.mark.parametrize("which", [0, 1])
 def test_an_archive_that_gives_another_image_ends_before_secrets_and_settings(new, which):
     h, bundle = new
-    path = bundle.loads()[which][0]
+    path, ident, _ = bundle.loads()[which]
     for got in ("0" * 64, None):
-        good, h.holds[path.name] = h.holds[path.name], got
+        h.holds[ident] = got
         code, text = init(h, "--bundle", bundle.path)
         assert code == 1 and f"{path.name} could not be loaded, or holds another" in text
         assert not (h.tmp / "secrets").exists() and not (h.tmp / "signalweave.env").exists()
-        h.holds[path.name] = good
+        h.holds[ident] = ident
     assert "(Error: broken pipe)" in text and "a first line" not in text
     h.holds, holds = {}, h.holds
     h.says = ("Error: x\n * oci-archive: no\n * docker-archive: unexpected EOF\n * docker-archive: again\n"
@@ -785,7 +819,10 @@ def test_a_podman_without_an_answer_is_no_fault_of_the_bundle(new, monkeypatch):
 @pytest.mark.parametrize(("holds", "detail"), [
     ("127.0.0.1:8883->8883/tcp", "8883"), ("127.0.0.2:8883->8883/tcp", None), ("0.0.0.0:8883->8883/tcp", None),
     ("[::]:8883->8883/tcp", None), (":::8883->8883/tcp", None), ("0.0.0.0:8884->8883/tcp", "8883"),
-    ("127.0.0.2:8884->8883/tcp, 127.0.0.1:8883->1/tcp", "8883")])
+    ("127.0.0.2:8884->8883/tcp, 127.0.0.1:8883->1/tcp", "8883"), ("localhost:8883->8883/tcp", "8883"),
+    ("127.0.0.2:8882-8884->8882-8884/tcp", None), ("127.0.0.2:8883-8884->1-2/tcp", None),
+    ("127.0.0.2:8881-8883->1-3/tcp", None), ("127.0.0.2:8884-8886->1-3/tcp", "8883"),
+    ("127.0.0.1:8882-8884->8882-8884/tcp", "8883"), ("1883/tcp, 127.0.0.2:8883->8883/tcp", None)])
 def test_a_port_is_ours_only_on_the_address_that_we_hold(tmp_path, monkeypatch, holds, detail):
     h = FakeHost(tmp_path)
     h.own |= {"127.0.0.2"}
@@ -795,6 +832,11 @@ def test_a_port_is_ours_only_on_the_address_that_we_hold(tmp_path, monkeypatch, 
                if r.id == "ports")
     assert (row.status, row.data["busy"]) == ("fail" if detail else "warn", [8883])
     assert not detail or row.detail == detail
+
+
+def test_localhost_is_the_loopback_address():
+    assert si.own_ports(SimpleNamespace(run=lambda cmd: (0, "localhost:8883->1/tcp")), "podman", "x") == {
+        ("127.0.0.1", 8883)}
 
 
 def test_a_first_start_that_was_cut_off_holds_its_own_ports(new, monkeypatch):
@@ -918,12 +960,30 @@ def test_what_the_shared_check_answers():
     for prefix in ("", "localhost/"):
         assert asked(prefix + name) == ("fits", "")
         assert asked(prefix + name, (0, "[]"))[0] == "other"
-        assert asked(prefix + name, (125, ""))[0] == asked(prefix + name, None)[0] == "unclear"
+        assert asked(prefix + name, (0, "null\nWARN x"))[0] == "other"
+        assert asked(prefix + name, (0, '["SW_VERSION=1.2-aaaaaaaaaaaa"]\nWARN x'))[0] == "fits"
+        for unreadable in ((125, ""), None, (0, ""), (0, "WARN x"), (0, "{}"), (0, '["SW_VERS'), (0, "[1]"), (0, '""')):
+            assert asked(prefix + name, unreadable)[0] == "unclear", unreadable
         assert asked(f"{prefix}signalweave:kept-{'1' * 12}")[0] == "fits"
         assert asked(f"{prefix}signalweave:kept-{'2' * 12}")[0] == "other"
     assert asked("mine", (125, ""))[0] == "fits"
     for silent in (None, (125, '["SW_VERSION=1.2-aaaaaaaaaaaa"]')):
         assert si.image_version(SimpleNamespace(run=lambda *a, silent=silent, **k: silent), "podman", name) is None
+
+
+@pytest.mark.parametrize("way", ["--bundle", "--online"])
+def test_a_lost_image_that_is_not_of_the_bundle_has_a_way_out(new, way):
+    h, bundle = new
+    init(h, "--bundle", bundle.path)
+    path, name = h.tmp / "signalweave.env", bundle.loads()[0][2]
+    si.set_env_value(path, "SW_IMAGE", "mine:1")
+    code, text = init(h)
+    assert code == 1 and "mine:1 is not on this machine" in text
+    assert "SW_IMAGE=localhost/signalweave:VERSION" in text and "take the line SW_IMAGE out" in text
+    si.set_env_value(path, "SW_IMAGE", name if way == "--bundle" else None)
+    assert bundle.path.name == f"signalweave-{name.partition(':')[2]}"
+    code, text = init(h, *([way, bundle.path] if way == "--bundle" else [way]))
+    assert code == 0, text
 
 
 def test_a_folder_that_does_not_name_its_broker_starts_no_server_from_a_bundle(new):
@@ -1193,6 +1253,7 @@ def test_no_way_back_to_an_image_that_is_not_what_its_name_says(bundled, from_bu
     assert code == (1 if from_bundle else 0), text
     if from_bundle:
         assert "is another one than its name says" in text and f"podman untag localhost/{LIAR}" in text
+        assert "repeat this at once" in text and "a prune would delete it" in text
         untouched(bundled, before, text)
 
 
@@ -1214,6 +1275,91 @@ def test_a_rollback_to_an_image_that_lost_its_version(bundled):
     bundled.fail["podman tag"] = lambda h: h.images.update({"signalweave:kept-" + "3" * 12: h.images["other"]})
     code, text = cli(bundled, "rollback", backup)
     assert code == 0 and settings(bundled)["SW_IMAGE"] == "localhost/signalweave:kept-" + "3" * 12, text
+
+
+def kept_name_case(server):  # noqa: F811
+    """A rollback to an image whose name has moved, so that it needs one of its own."""
+    assert cli(server, "upgrade", "--image", NEW)[0] == 0
+    [backup] = (server.tmp / "backups").iterdir()
+    server.images["its name moved"], server.images[OLD] = server.images[OLD], ("8" * 64, None, True, None)
+    server.argv.clear()
+    return backup, "signalweave:kept-" + "1" * 12
+
+
+@pytest.mark.parametrize("answer", ["unclear", "taken", "there"])
+def test_a_name_of_its_own_is_given_only_if_it_is_free(server, answer):  # noqa: F811
+    backup, kept = kept_name_case(server)
+    before = server.state_of(), (server.tmp / "signalweave.env").read_bytes()
+    if answer == "unclear":
+        server.fail[kept] = lambda h: (125, "locked") if h.argv[-1][1] == "image" else None
+    else:
+        server.images[kept] = ("7" * 64, None, True, None) if answer == "taken" else server.images["its name moved"]
+    code, text = cli(server, "rollback", backup)
+    assert "tag" not in {a[1] for a in server.argv}
+    if answer == "there":
+        assert code == 0 and settings(server)["SW_IMAGE"] == kept, text
+        return
+    assert code == 1 and "Nothing was changed" in text and (
+        "did not say" if answer == "unclear" else f"podman untag {kept} {kept}") in text, text
+    untouched(server, before, text)
+
+
+@pytest.mark.parametrize("dry", [[], ["--dry-run"]])
+def test_a_name_that_was_given_is_said_if_podman_is_silent_afterwards(server, dry):  # noqa: F811
+    backup, kept = kept_name_case(server)
+
+    def tag(h):
+        h.images[kept] = h.images["its name moved"]
+        h.fail["podman image"] = lambda h: (125, "locked") if h.argv[-1][-1] == kept else None
+        return 0, ""
+    server.fail["podman tag"] = tag
+    code, text = cli(server, "rollback", backup, *dry)
+    if dry:
+        assert code == 0 and "built or named" not in text, text
+    else:
+        assert code == 1 and "Nothing was changed, but an image was built or named." in text and running(server), text
+
+
+def silent_about_versions(h, name):
+    return lambda h: (125, "locked") if h.argv[-1][-1] == name and "Env" in h.argv[-1][4] else None
+
+
+@pytest.mark.parametrize("action", ["rollback", "restore"])
+def test_an_unclear_version_stops_every_server_before_it_is_stopped(server, action):  # noqa: F811
+    name = "signalweave:1.2-" + "b" * 12
+    server.images[name] = ("3" * 64, name.partition(":")[2], True, None)
+    si.set_env_value(server.tmp / "signalweave.env", "SW_IMAGE", name)
+    server.begin(name)
+    words = [["upgrade", "--image", NEW], ["backup"]][action == "restore"]
+    assert cli(server, *words)[0] == 0
+    [backup] = (server.tmp / "backups").iterdir()
+    server.fail["podman image"] = silent_about_versions(server, name)
+    before = server.state_of(), (server.tmp / "signalweave.env").read_bytes()
+    server.argv.clear()
+    if action == "restore":
+        server.services = {}
+        code, text = cli(server, "restore", backup, "--project", "again", "--secrets", server.tmp / "s2", "--api-port",
+                         "9443", "--mqtt-port", "9883", env="new.env")
+        assert not (server.tmp / "s2").exists()
+    else:
+        code, text = cli(server, "rollback", backup)
+        untouched(server, before, text)
+    assert code == 1 and "did not say which version" in text and "Nothing was changed." in text, text
+
+
+def test_the_way_back_after_a_failed_upgrade_does_not_wait_for_an_answer(server):  # noqa: F811
+    """A server that is down is worse. The image was looked at before, and the id of what runs is compared after."""
+    name = "signalweave:1.2-" + "b" * 12
+    server.images[name] = ("3" * 64, name.partition(":")[2], True, None)
+    si.set_env_value(server.tmp / "signalweave.env", "SW_IMAGE", name)
+    server.begin(name)
+
+    def silent(_):
+        server.fail["podman image"] = lambda h: (125, "locked")
+    server.images[NEW] = ("2" * 64, "new", False, silent)
+    code, text = cli(server, "upgrade", "--image", NEW)
+    assert code == 1 and f"the server runs {name} again" in text, text
+    assert running(server) and server.services["core"]["image"] == name
 
 
 @pytest.mark.parametrize("words", [[], ["--online"], ["--image", "signalweave:kept-" + "0" * 12]])

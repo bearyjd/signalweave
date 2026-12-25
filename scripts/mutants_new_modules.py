@@ -223,10 +223,10 @@ TARGETS: dict[str, Target] = {
     "offline_init": Target("scripts/signalweave_init.py", ("tests/test_offline_server.py",),
                            ("bundle_check", "pins", "broker_pin", "unusable", "fetch_image", "load_images",
                             "set_env_values", "image_id", "image_version", "own_ports", "changed_files", "startable",
-                            "image_trouble")),
+                            "image_trouble", "feed")),
     "offline_upkeep": Target("scripts/server_upkeep.py", ("tests/test_offline_server.py",),
                              ("nothing_to_download", "go_online", "known_id", "local", "start_line", "chosen",
-                              "startable", "given_image")),
+                              "startable", "given_image", "keep_image")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
@@ -237,7 +237,6 @@ EQUIVALENT: dict[str, str] = {
     **{f"lines_camera:CameraAdapter.apply_remote:{how}:self._tell_tracker(*self.tracker.zones, *zones)#1":
        "each look at a picture tells the tracker before it uses it, and pushed zones are never among the protected"
        for how in ("drop", "swap")},
-    "offline_bundle:image_in:const:1#1": "one byte more than allowed is enough to see, two are as good",
     "lines:<module>:const:1e-09#1": "how much the arithmetic may be off: any tiny number will do",
     **{f"lines:Line.between:cmp:-END <= along <= 1 + END#{k}": "the tiny room for the arithmetic, to its last digit"
        for k in (1, 2)},
@@ -847,7 +846,7 @@ EQUIVALENT: dict[str, str] = {
     "offline_pi:room:const:512#1": "an estimate in MiB, off by a five-hundredth",
     "offline_init:bundle_check:const:0#5": "neither 0 bytes nor 1 is enough room",
     "offline_init:fetch_image:const:1800#1": "a slightly longer wait for podman",
-    "offline_init:load_images:const:1800#1": "a slightly longer wait for podman",
+    "offline_init:Host.feed:const:1800#1": "a slightly longer wait for podman",
     "offline_init:load_images:ret:return False#1": "None counts as no for the only caller",
     "offline_bundle:not_for_the_image:const:3#2": "a cache is told by the end of the path, not by its first letter",
     "offline_bundle:save:const:0#1": "any fixed date gives the same file each time",

@@ -33,6 +33,7 @@ The camera frame-rate probe is a quick check of 10 seconds, NOT a benchmark: it 
 from __future__ import annotations
 
 import argparse
+import functools
 import ipaddress
 import json
 import os
@@ -44,6 +45,7 @@ import socket
 import stat
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from dataclasses import replace as dataclass_replace
@@ -332,6 +334,22 @@ class Host:
             return None
         return done.returncode, (done.stdout or "") + (done.stderr or "")
 
+    def feed(self, cmd: list[str], write, timeout: float = 1800) -> tuple[int, str] | None:
+        """Run a command as `run` does, with what `write` puts into its standard input. Only for one that says little
+        before it has read that: nobody reads what it says until then."""
+        try:
+            with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  env=command_env(None)) as process:
+                (late := threading.Timer(timeout, process.kill)).start()
+                try:
+                    write(process.stdin)
+                    said, _ = process.communicate()
+                finally:
+                    late.cancel()
+            return process.returncode, said.decode(errors="replace")
+        except OSError:
+            return None
+
     def machine(self) -> str:
         return os.uname().machine
 
@@ -438,8 +456,9 @@ def stack_running(host: Host, engine: str, project: str = PROJECT) -> bool:
 def own_ports(host: Host, engine: str, project: str) -> set[tuple[str, int]]:
     """(address, port) that running containers of this install hold, also before its dashboard runs."""
     got = host.run([engine, "ps", "--filter", f"label=com.docker.compose.project={project}", "--format", "{{.Ports}}"])
-    found = re.findall(r"([0-9a-f.:]*|\[[0-9a-f:]*\]):(\d+)->", got[1]) if got and got[0] == 0 else []
-    return {(address.strip("[]"), int(port)) for address, port in found}
+    found = re.findall(r"(\S*):(\d+)(?:-(\d+))?->", got[1]) if got and got[0] == 0 else []
+    return {(LOOPBACK if address == "localhost" else address.strip("[]"), port) for address, first, last in found
+            for port in range(int(first), int(last or first) + 1)}
 
 
 # ---------------------------------------------------------------- the preflight (read only)
@@ -706,13 +725,14 @@ def bundle_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None) -> 
         return Result("bundle", "fail", ", ".join(taken), case="name_taken")
     if any(here[ident] is None for _, ident, _ in load):
         store = host.run(["podman", "info", "--format", "{{.Store.GraphRoot}}"])
-        # measured with podman 5.7.0, in packed sizes: 3.3 in its store, 5.9 for its copy while it loads, 9.2 together
+        # in packed sizes: 3.3 in its store (measured with podman 5.7.0), and twice that while it loads: the archive as
+        # it comes in, and its layers
         places = [(store[1].strip() if store and store[0] == 0 else "/", 4),
-                  (os.environ.get("TMPDIR") or "/var/tmp", 6)]
+                  (os.environ.get("TMPDIR") or "/var/tmp", 7)]
         spots = [nearest_existing(Path(place)) for place, _ in places]
         one_disk = host.device(spots[0]) == host.device(spots[1])
         for spot, (place, times) in zip(spots, places, strict=True):
-            need = (10 if one_disk else times) * size
+            need = (11 if one_disk else times) * size
             if (host.free_bytes(spot) or 0) < need:
                 return Result("bundle", "fail", f"{need // 2**20} MiB are needed in {place}",
                               {"need_mb": need // 2**20}, "no_room")
@@ -739,7 +759,7 @@ def ports_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None, list
     if not busy:
         return Result("ports", "pass", data=data)
     ours = own_ports(host, eng[0], cfg.project) if eng else set()  # of a start that was cut off
-    others = {p for a, p in busy if not ours & {(every, p) for every in (a, "0.0.0.0", "::", "")}}
+    others = {p for a, p in busy if not ours & {(every, p) for every in (a, "0.0.0.0", "::")}}
     if eng and (not others or stack_running(host, eng[0], cfg.project)):
         return Result("ports", "warn", data=data)
     return Result("ports", "fail", ", ".join(str(p) for p in sorted(others)), data)
@@ -1297,12 +1317,13 @@ def fetch_image(host: Host, engine: str, reference: str) -> bool:
 
 def load_images(host: Host, cfg: Config, out) -> bool:
     """The images of the checked bundle into podman, each under the name that the settings file gets. They have no name
-    in the bundle, so loading takes none away; podman checks that the content is that of the id."""
+    in what podman gets, so loading takes none away: `copy_image` writes that, and checks that it is the id's."""
+    import offline_bundle  # which imports this file
     try:
         for path, ident, name in cfg.load:
             if image_id(host, "podman", ident) != ident:
                 out.write(f"  loading {path.name}...\n")
-                got = host.run(["podman", "load", "-q", "-i", str(path.absolute())], timeout=1800)
+                got = host.feed(["podman", "load", "-q"], functools.partial(offline_bundle.copy_image, path, ident))
                 if image_id(host, "podman", ident) != ident:
                     said = [line.strip() for line in got[1].splitlines() if line.strip()] if got else []
                     # podman tries every format that it knows, and complains about each
@@ -1333,12 +1354,16 @@ def image_trouble(host: Host, engine: str, cfg: Config, env: dict[str, str], out
     if state == "unclear":
         return (f"  {why}; {outcome}, and nothing was built. See what {engine} image ls says, and repair that. Then "
                 "run this again.\n"), False
+    # an image that somebody chose since is not in the bundle, and the settings that name it are in the way of both
+    chosen = (f" Is {image} not the image of that bundle? Then first change {cfg.env_path}: for --bundle write "
+              "SW_IMAGE=localhost/signalweave:VERSION, with the version in the name of the bundle's folder; for "
+              "--online take the line SW_IMAGE out.")
     if state == "other" and bundled or state == "gone" and never:
         faults.append(why)
     if faults:
         return (f"  {'; '.join(faults)}. This server was installed from a bundle, so nothing is "
                 f"downloaded; {outcome}. Run this again with --bundle and the same bundle"
-                + (", or, with internet, with --online" if state != "other" else "") + ".\n"), False
+                + (", or, with internet, with --online" if state != "other" else "") + f".{chosen}\n"), False
     if state == "gone":
         return (None, True) if image == IMAGE else (
             f"  the image {image}, which {cfg.env_path} names, is gone; {outcome}. To build {IMAGE} from this source "
@@ -1635,9 +1660,13 @@ def image_version(host: Host, engine: str, image: str, sure: bool = False) -> st
     """The source version that the image was built with; None if it carries none, or, unless `sure`, if the engine
     does not say."""
     got = host.run([engine, "image", "inspect", "--format", "{{json .Config.Env}}", image])
-    if sure and (not got or got[0]):
+    try:
+        env = json.JSONDecoder().raw_decode(got[1].lstrip())[0] if got and got[0] == 0 else ""  # warnings can follow
+    except ValueError:
+        env = ""
+    if sure and not (env is None or isinstance(env, list) and all(isinstance(v, str) for v in env)):
         raise NoAnswer(f"{engine} did not say which version the image {image} is.")
-    found = re.search(r'"SW_VERSION=([0-9A-Za-z.-]{1,60})"', got[1]) if got and got[0] == 0 else None
+    found = re.search(r'"SW_VERSION=([0-9A-Za-z.-]{1,60})"', json.dumps(env))
     return found[1] if found and found[1] != "unknown" else None
 
 

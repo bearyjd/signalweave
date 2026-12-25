@@ -606,8 +606,13 @@ class Upkeep:
             raise Stop(f"The image of the earlier version ({name}) is gone. Check out that version's source and use "
                        "`restore` with this backup, in a new project.")
         kept = f"signalweave:kept-{ident[:12]}"
-        self.change(f"name the image that ran before {kept}", lambda: self.must("tag", ident, kept))
-        self.kept_image = True
+        there = self.known_id(kept)
+        if there and there != ident:
+            raise Stop(f"Another image has the name {kept}, which the one that ran before needs. If nothing uses it, "
+                       f"take the name away, then repeat this: podman untag {kept} {kept}. Nothing was changed.")
+        if not there:
+            self.change(f"name the image that ran before {kept}", lambda: self.must("tag", ident, kept))
+            self.kept_image = not self.dry
         return kept
 
     def must(self, *cmd: str, timeout: float = 300) -> str:
@@ -741,22 +746,25 @@ class Upkeep:
         return full if self.bundled and "/" not in name and self.image_id(full) == self.image_id(name) else name
 
     def chosen(self, name: str) -> str:
-        """The name that is started and written to the settings. Init refuses a server from a bundle whose image is
-        another one than its name says, so it is refused here before anything is stopped."""
+        """The name that is started and written to the settings, before anything is stopped. An unclear answer stops
+        every server here. Init refuses a server from a bundle whose image is another one than its name says, so that is
+        refused here too. The way back after an upgrade that failed does not ask again: a server that is down is worse,
+        its image was looked at here, and `go_back` compares the id of what runs then."""
         name = self.local(name)
-        if self.from_bundle:
-            state, why = self.startable(name)
-            if state == "other" or state == "gone" and not self.dry:  # a dry run names and builds none
-                raise Stop(f"{BUNDLED} But {why}. " + (self.bundled or "Nothing was changed." if state == "gone" else
-                           "Nothing was changed. If you want that image all the same, take the name away, then repeat "
-                           f"this, and it gets a name of its own: podman untag {name} {name}"))
+        state, why = self.startable(name)
+        if self.from_bundle and (state == "other" or state == "gone" and not self.dry):  # a dry run makes none
+            raise Stop(f"{BUNDLED} But {why}. " + (self.bundled or "Nothing was changed." if state == "gone" else
+                       "Nothing was changed. If you want that image all the same, take the name away and repeat this "
+                       "at once, and it gets a name of its own. Until then podman takes it for one that nobody needs, "
+                       f"and a prune would delete it: podman untag {name} {name}"))
         return name
 
     def startable(self, name: str) -> tuple[str, str]:
         state, why = si.startable(self.host, "podman", name)
         if state == "unclear":
             self.signals.check()
-            raise Stop(f"{why}. Nothing was changed.")
+            raise Stop(f"{why}. Nothing was changed" + ", but an image was built or named." * self.kept_image
+                       + "." * (not self.kept_image))
         return state, why
 
     def up(self, env: dict[str, str], *extra: str) -> bool:

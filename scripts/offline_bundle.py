@@ -23,6 +23,7 @@ import contextlib
 import gzip
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -236,55 +237,54 @@ def mispacked(bundle: Bundle, root: Path) -> list[str]:
     return faults
 
 
-@dataclass(frozen=True)
-class Image:
-    ident: str
-    machine: str
-    version: str | None  # of the source that it says it was built from
+class Hashed:
+    """A file that is read once: its hash is known when it has been copied."""
+
+    def __init__(self, file):
+        self.file, self.hash = file, hashlib.sha256()
+
+    def read(self, size: int) -> bytes:
+        data = self.file.read(size)
+        self.hash.update(data)
+        return data
 
 
-TEXT = re.compile(r"manifest\.json|repositories|[0-9a-f]{64}(\.json|/json|/VERSION)")
+def copy_image(path: Path, ident: str, out) -> tuple[str, str | None] | None:
+    """The image `ident` out of an archive of `podman save`, into a new archive that has this image, without a name, and
+    nothing else. Returns what it says of itself: its processor, and the version of its source. None if it is not whole
+    in there, and then the new archive is none that podman can load.
 
+    podman never gets the file from the bundle. It reads some archives in another way than Python does, and could find a
+    second image there, with a name that it would take away from an image of this machine. Here only the content counts:
+    the id is the hash of the configuration, which has the hash of every layer."""
+    config, layers = b"", set()
 
-def image_in(path: Path) -> Image | None:
-    """The one image without a name in an archive of podman; None if it is anything else. A name in it would take that
-    name away from an image of this machine. So there may be nothing but what `podman save` writes: podman also reads
-    ./manifest.json, and a second format beside this one. That the layers are those of this id, it checks itself.
-
-    podman and Python do not agree on where an archive ends or on every header. So each entry has to be one plain
-    header and its data, right behind the one before, and behind the last there may be only a few zeros."""
-    texts, names, layers, end = {}, set(), set(), 0
+    def add(name: str, size: int, file) -> None:
+        entry = tarfile.TarInfo(name)
+        entry.size = size
+        new.addfile(entry, file)
     try:
-        with gzip.open(path) as whole:
-            with tarfile.open(fileobj=whole, mode="r|") as tar:
-                for entry in tar:
-                    if entry.name in names or (entry.offset, entry.offset_data) != (end, end + tarfile.BLOCKSIZE):
+        with (gzip.open(path) as whole, tarfile.open(fileobj=whole, mode="r|") as tar,
+              tarfile.open(fileobj=out, mode="w|", format=tarfile.USTAR_FORMAT) as new):
+            for entry in tar:
+                if entry.name == f"{ident}.json" and entry.size <= 16 * SMALL:
+                    config = tar.extractfile(entry).read()
+                elif entry.isfile() and re.fullmatch(r"[0-9a-f]{64}\.tar", entry.name) and entry.name not in layers:
+                    content = Hashed(tar.extractfile(entry))
+                    add(entry.name, entry.size, content)
+                    if f"{content.hash.hexdigest()}.tar" != entry.name:
                         return None
-                    names.add(entry.name)
-                    end = entry.offset_data + -(-entry.size // tarfile.BLOCKSIZE) * tarfile.BLOCKSIZE
-                    plain = entry.type == tarfile.REGTYPE
-                    if plain and TEXT.fullmatch(entry.name) and entry.size <= 16 * SMALL:
-                        texts[entry.name] = tar.extractfile(entry).read()
-                    elif plain and re.fullmatch(r"[0-9a-f]{64}\.tar", entry.name):
-                        layers.add(entry.name)
-                    elif not (entry.issym() and not entry.size and re.fullmatch(r"[0-9a-f]{64}/layer\.tar", entry.name)
-                              and re.fullmatch(r"\.\./[0-9a-f]{64}\.tar", entry.linkname)):
-                        return None
-            whole.seek(end)  # reads it a second time
-            rest = whole.read(SMALL + 1)
-            if len(rest) > SMALL or rest.strip(b"\0"):
+                    layers.add(entry.name)
+            about = json.loads(config)
+            wanted = [f"{layer.removeprefix('sha256:')}.tar" for layer in about["rootfs"]["diff_ids"]]
+            if hashlib.sha256(config).hexdigest() != ident or set(wanted) != layers:
                 return None
-        if json.loads(texts["repositories"]) != {}:  # names, as older programs write them
-            return None
-        [listed] = json.loads(texts["manifest.json"])
-        config = texts[listed["Config"]]
-        ident, about = hashlib.sha256(config).hexdigest(), json.loads(config)
-        if set(listed) != {"Config", "RepoTags", "Layers"} or listed["RepoTags"] or listed["Config"] != f"{ident}.json":
-            return None
-        if not set(listed["Layers"]) <= layers:
-            return None
-        says = [v.removeprefix("SW_VERSION=") for v in about["config"]["Env"] if v.startswith("SW_VERSION=")]
-        return Image(ident, f"{about['os']}/{about['architecture']}", says[0] if says else None)
+            says = [v.removeprefix("SW_VERSION=") for v in about["config"]["Env"] if v.startswith("SW_VERSION=")]
+            found = f"{about['os']}/{about['architecture']}", says[0] if says else None
+            listed = json.dumps([{"Config": f"{ident}.json", "RepoTags": None, "Layers": wanted}]).encode()
+            for name, text in ((f"{ident}.json", config), ("manifest.json", listed)):
+                add(name, len(text), io.BytesIO(text))
+        return found
     except (tarfile.TarError, OSError, EOFError, zlib.error, ValueError, KeyError, TypeError, AttributeError,
             RecursionError):
         return None
@@ -299,8 +299,9 @@ def wrong_server(bundle: Bundle, root: Path) -> list[str]:
         return [f"{name} is missing" for name in (SOURCE, SERVER, BROKER) if name not in there]
     faults = []
     for (path, ident, _), version in zip(bundle.loads(), (bundle.version, None), strict=True):
-        found = image_in(path)
-        if not found or (found.ident, found.machine) != (ident, "linux/amd64") or version and found.version != version:
+        with open(os.devnull, "wb") as nowhere:
+            machine, says = copy_image(path, ident, nowhere) or (None, None)
+        if machine != "linux/amd64" or version and says != version:
             faults.append(f"{path.name} is not the image that {ABOUT} names")
     if bundle.images[1] != signalweave_init.broker_pin(root)[1]:
         faults.append(f"{BROKER} is not the broker that this folder names")
@@ -452,6 +453,8 @@ def make(args: argparse.Namespace, root: Path) -> Bundle:
     head = host.run(["git", "-C", str(root), "rev-parse", "HEAD"])
     changes = host.run(["git", "-C", str(root), "status", "--porcelain"])
     version, commit = signalweave_init.source_version(host, root), head[1].strip() if head else ""
+    if changes == (0, ""):  # what git was told not to look at, it does not say, and the version neither
+        changes = (0, "\n".join(signalweave_init.changed_files(host, root)))
     if not VERSION.fullmatch(version) or not changes or changes != (0, ""):
         raise ValueError("a bundle is made from a committed version, in a git checkout. Not committed here:\n"
                          + (changes[1].rstrip() if changes else "git is missing"))

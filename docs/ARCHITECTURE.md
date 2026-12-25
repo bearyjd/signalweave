@@ -2225,17 +2225,17 @@ Tried with podman 5.7.0 in empty stores; a layer swapped under an unchanged conf
 1. *The same folder*, with `source.bundle` (git, with the history), `server-amd64.tar.gz` and `broker-amd64.tar.gz`. All three or none.
 2. *The image id says what an image is.* `infrastructure/docker/broker-images.txt` has the broker's id beside the pinned digest, and CI asks for it. The server image has the id in
    `bundle.json` and says itself that it is of the bundle's version.
-3. *Archives without names.* A load with a name takes that name away from an image of the machine. So the images are saved without one, and each image gets its name only after its id was compared. An
-   archive is read before podman gets it, and podman does not read as Python does: it goes on behind the first gzip member and behind headers that Python takes for the end (both seen with podman 5.7.0).
-   So the check does not say "nothing else is in it" from the entries that Python lists, but asks for more: each entry is one plain header and its data, right behind the one before, of a kind and
-   name that `podman save` writes, every layer that is named is there, and behind the last entry there are at most 64 KiB, all zeros. What passes is what we know podman to write; that every
-   version of podman reads it as we do is not proven. A name that another image has is refused, never moved; so is one of which podman does not say whether it is free.
+3. *Archives without names.* A load with a name takes that name away from an image of the machine. So the images are saved without one, and each image gets its name only after its id was compared. podman
+   never gets an archive of the bundle: it reads some of them in another way than Python does (four ways seen with podman 5.7.0, each of which moved a name), and a check of the file could only close
+   the ways that are known. `copy_image` takes out what counts, the configuration (its hash is the id) and the layers (their hashes are in it), and writes a new archive with only these, plain headers
+   and no name, straight into `podman load`. So what is loaded is what was hashed, also if the file is swapped after the check. What else is in the file has no effect and is not looked at. A name that another image has is refused, never moved; so is one of which podman does not say whether it is free.
 4. *Three lines in the settings file:* `SW_IMAGE`, `SW_BROKER_IMAGE` and `SW_PULL=never`, written at once and before the first start. Without them the compose file means what it
    meant before. The services with a `build` section have no `pull_policy`, because there each value changes what Docker does; our scripts ask for the image first instead, and its
    name begins with `localhost/`, for which podman asks no registry on the network.
 5. *Compose stops what runs before it finds that an image is missing.* So every command that starts the server asks for both images first and refuses while nothing is changed. The broker has
    to have the id that the source pins, the server image the version or the begin of the id that its name says (`startable`: one function for init, upgrade, rollback and restore, also with
-   `--online`). An engine that gives no clear answer stops the command. That holds for servers without a bundle too: only a clear "not there" leads to a build, and compose gets `--no-build`.
+   `--online`). An engine that gives no clear answer, or one that cannot be read, stops the command. Only the way back after an upgrade that failed does not ask again, because a server that is down is worse: its image was
+   looked at before the switch, and the id of what runs is compared afterwards. That holds for servers without a bundle too: only a clear "not there" leads to a build, and compose gets `--no-build`.
    Otherwise those servers are told of a name that does not fit, as before, and not refused; only an image given with `--image` has to fit its name everywhere.
 6. *First install only.* A project with containers or data, or a settings file that names another image, is refused. The same bundle again is not: that completes a cut and brings
    back a lost image.
@@ -2251,6 +2251,6 @@ the pin names. *Going online by itself when an image is missing:* that is the si
 **Limits.** amd64 and podman only; no arm64 broker id is recorded. No update or restore from a bundle yet. For a first install the source that checks the bundle comes out of the bundle, so everything
 hangs on the fingerprint. `source.bundle` is
 the history of the source, with the names and addresses of those who committed: what ADR-0039 says, that a bundle tells nothing about who made it, holds for the rest of it. `podman-compose up` by hand without `--no-build` would still build a missing server image, and a checkout from before this decision does not know the two
-settings. podman keeps a copy in `/var/tmp` while it loads and can leave it there if it is killed.
+settings. podman keeps the archive and a copy of its layers in `/var/tmp` while it loads, and can leave them there if it is killed.
 
 **Cost of reversing.** Low for servers with internet: the compose file has two variables more. A server from a bundle goes back with `--online`.
