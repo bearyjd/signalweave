@@ -1,5 +1,6 @@
 """A first install of a server from a bundle, and what the other commands do on such a server (ADR-0040). podman is
 faked and the images are small stand-ins with a real id; git is real. Loading real images: see the ADR."""
+import contextlib
 import functools
 import gzip
 import io
@@ -282,7 +283,15 @@ def test_what_a_program_is_fed_and_what_it_says(tmp_path):
     assert host.feed(["sh", "-c", "sleep 20; :"], lambda f: f.write(b"x" * 2**20), timeout=0.2)[0] == -9
 
 
-def test_an_interrupt_ends_what_is_fed(tmp_path):
+@pytest.fixture
+def ctrl_c_works():
+    """A shell starts a program in the background with SIGINT ignored, and then Python does not set its handler."""
+    old = signal.signal(signal.SIGINT, signal.default_int_handler)
+    yield
+    signal.signal(signal.SIGINT, old)
+
+
+def test_an_interrupt_ends_what_is_fed(tmp_path, ctrl_c_works):
     """Only this program gets the signal. What it started, and what that started, does not run on."""
     script = f"exec 0<&-; echo $$ > {tmp_path}/one; sleep 30 & echo $! > {tmp_path}/two; wait"
 
@@ -294,7 +303,10 @@ def test_an_interrupt_ends_what_is_fed(tmp_path):
     before = time.monotonic()
     with pytest.raises(KeyboardInterrupt):
         si.Host().feed(["sh", "-c", script], write)
-    assert time.monotonic() - before < 15 and not [t for t in threading.enumerate() if isinstance(t, threading.Timer)]
+    assert time.monotonic() - before < 15
+    for clock in [t for t in threading.enumerate() if isinstance(t, threading.Timer)]:
+        clock.join(5)  # it was cancelled, and is still there for a moment
+        assert not clock.is_alive()
     for name in ("one", "two"):
         stat = Path("/proc") / (tmp_path / name).read_text().strip() / "stat"
         for _ in range(100):
@@ -309,7 +321,7 @@ def test_an_interrupt_ends_what_is_fed(tmp_path):
 
 
 @pytest.mark.parametrize("moment", ["starting", "writing", "waiting", "ending", "again"])
-def test_ctrl_c_at_any_moment_ends_what_is_fed(monkeypatch, moment):
+def test_ctrl_c_at_any_moment_ends_what_is_fed(monkeypatch, moment, ctrl_c_works):
     """A real signal: while the command is being started, while it is fed or waited for, and a second one while this
     program is ending it, before the kill or after it."""
     ran = []
@@ -377,7 +389,7 @@ def test_what_a_program_that_failed_leaves_running_is_ended(tmp_path):
 
 
 @pytest.mark.parametrize("why", ["limit", "ctrl_c"])
-def test_a_second_process_is_ended_when_the_first_is_gone(tmp_path, why):
+def test_a_second_process_is_ended_when_the_first_is_gone(tmp_path, why, ctrl_c_works):
     """It holds the input and reads nothing, so that the writing never ends by itself."""
     pid = tmp_path / "pid"
     script = f"exec 3<&0; sleep 20 <&3 3<&- & echo $! > {pid}; exit 0"
@@ -408,7 +420,7 @@ def test_what_a_program_that_went_well_leaves_running_stays(tmp_path):
         os.kill(left, signal.SIGKILL)
 
 
-def test_ctrl_c_is_not_told_as_a_program_that_cannot_start(monkeypatch):
+def test_ctrl_c_is_not_told_as_a_program_that_cannot_start(monkeypatch, ctrl_c_works):
     class Popen(subprocess.Popen):
         def _execute_child(self, *a, **kw):
             os.kill(os.getpid(), signal.SIGINT)
@@ -420,18 +432,42 @@ def test_ctrl_c_is_not_told_as_a_program_that_cannot_start(monkeypatch):
     assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
 
 
-def test_how_an_image_comes_back():
-    """Always the same one, and never one that is only in this folder now."""
-    assert "git checkout" not in si.regain("podman", "signalweave:kept-" + "1" * 12)
-    assert "git checkout" not in si.regain("podman", "signalweave:1.2-nogit")
-    assert "git checkout" not in si.regain("podman", "signalweave:1.2-" + "a" * 12 + "-changed")
-    name = "localhost/signalweave:1.2-" + "a" * 12
-    assert (f"git checkout {'a' * 12}, then docker build -t {name} --build-arg SW_VERSION=1.2-{'a' * 12} -f "
-            "infrastructure/docker/Dockerfile.python .") in si.regain("docker", name)
+def test_how_an_image_comes_back(tmp_path, monkeypatch):
+    """Always the same one, and built from its commit: not from what lies in the folder now."""
+    for other in ("kept-" + "1" * 12, "1.2-nogit", "1.2-" + "a" * 12 + "-changed"):
+        assert "build" not in si.regain("podman", f"signalweave:{other}", tmp_path)
+    root = tmp_path / "the folder"
+    (root / "infrastructure/docker").mkdir(parents=True)
+    (root / "infrastructure/docker/Dockerfile.python").write_text("FROM x\n")
+    (root / "apps").mkdir()
+    (root / "apps/a.py").write_text("old\n")
+    git(root, "init", "-q")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "x")
+    commit = git(root, "rev-parse", "HEAD").strip()[:12]
+    (root / "apps/a.py").write_text("new\n")
+    (root / "apps/extra.py").write_text("extra\n")
+    name = f"localhost/signalweave:1.2-{commit}"
+    commands = "\n".join(si.regain("podman", name, root).split("\n")[1:])
+    (tmp_path / "podman").write_text('#!/bin/sh\necho "$1 $2 $3 $4 $5 $6"\nfor last; do :; done\n'
+                                     '[ -f "$8" ] && cd "$last" && cat apps/*\n')
+    (tmp_path / "podman").chmod(0o755)
+    done = subprocess.run(["sh", "-ec", commands], capture_output=True, text=True, cwd=tmp_path, env={
+        **os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "TMPDIR": str(tmp_path)})
+    assert done.stdout == f"build --no-cache -t {name} --build-arg SW_VERSION=1.2-{commit}\nold\n", done.stderr
+
+
+def test_an_interrupt_that_the_writer_swallows_still_counts(ctrl_c_works):
+    def write(f):
+        with contextlib.suppress(KeyboardInterrupt):
+            os.kill(os.getpid(), signal.SIGINT)
+            time.sleep(0.01)
+    with pytest.raises(KeyboardInterrupt):
+        si.Host().feed(["sleep", "20"], write)
 
 
 @pytest.mark.parametrize("moment", ["copying", "after"])
-def test_an_interrupt_ends_the_podman_that_saves(tmp_path, monkeypatch, moment):
+def test_an_interrupt_ends_the_podman_that_saves(tmp_path, monkeypatch, moment, ctrl_c_works):
     """Also when it has closed its output and does not come to an end."""
     pid = tmp_path / "pid"
     close = "exec >&-; " if moment == "after" else ""
@@ -445,7 +481,7 @@ def test_an_interrupt_ends_the_podman_that_saves(tmp_path, monkeypatch, moment):
     assert time.monotonic() - before < 5 and gone(int(pid.read_text()))
 
 
-def test_feeding_leaves_the_signals_alone():
+def test_feeding_leaves_the_signals_alone(ctrl_c_works):
     host = si.Host()
     assert host.feed(["cat"], lambda f: f.write(b"x")) == (0, "x")
     assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
@@ -758,6 +794,11 @@ def test_other_reasons_to_stop(new, monkeypatch):
     assert code == 1 and "not enough free disk space" in text and "in /var/tmp" in text
     monkeypatch.setattr(h, "free_bytes", lambda path: 7 * size if path == Path("/var/tmp") else 50 * si.GIB)
     assert init(h, "--check", "--bundle", bundle.path)[0] == 0
+    h.images[one] = h.images[name] = one  # as after a try that was cut off: only the broker is still to be loaded
+    rest = 7 * bundle.loads()[1][0].stat().st_size
+    monkeypatch.setattr(h, "free_bytes", lambda path: rest if path == Path("/var/tmp") else 50 * si.GIB)
+    assert init(h, "--check", "--bundle", bundle.path)[0] == 0
+    h.images.pop(one)
     h.images[name] = "f" * 64
     code, text = init(h, "--bundle", bundle.path)
     assert code == 1 and "another image under a name" in text and name in text
@@ -767,7 +808,8 @@ def test_other_reasons_to_stop(new, monkeypatch):
     assert code == 1 and "there is a server with data" in text
     h.volumes = []
     (h.tmp / "signalweave.env").write_text(f"SW_SECRETS={h.tmp / 'secrets'}\nSW_IMAGE=signalweave:old\n")
-    assert "there is a server with data" in init(h, "--bundle", bundle.path)[1]
+    text = init(h, "--bundle", bundle.path)[1]
+    assert "There is no server and no data yet" in text and "take the line SW_IMAGE out" in text
     assert not h.changes() and not (h.tmp / "secrets").exists()
     assert "SW_PULL" not in (h.tmp / "signalweave.env").read_text()
 
@@ -967,6 +1009,10 @@ def test_an_upgraded_server_gets_only_the_broker_back(new):
     assert sum("load" in c for c in h.changes()) == 1
     assert settings(h)["SW_IMAGE"] == "signalweave:kept-777777777777" and settings(h)["SW_BROKER_IMAGE"] == broker
     assert settings(h)["SW_PULL"] == "never"
+    # with nothing lost it is no update: that has to be said
+    code, text = init(h, "--bundle", bundle.path)
+    assert code == 1 and "A server cannot be updated from a bundle yet" in text and "line SW_IMAGE out" not in text
+    del h.images[broker], h.images[broker_id]
     # with its own image lost too, or with another broker, the bundle is not for it
     before = dict(h.images)
     for key, value in (("SW_IMAGE", "signalweave:1.4-nogit"), ("SW_BROKER_IMAGE", "mine:2"), ("SW_PULL", None)):

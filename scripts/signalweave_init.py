@@ -219,8 +219,11 @@ CASES: dict[tuple[str, str], tuple[str, str]] = {
     ("bundle", "in_use"): (
         "A bundle is for a first install so far, and there is a server with data, or the settings file names another "
         "image. A server cannot be updated from a bundle yet.",
-        "A server in use: update it with internet (docs/INSTALL.md). If it is only what an earlier try left, take the "
-        "line SW_IMAGE out of the settings file and run this again."),
+        "Update it with internet (docs/INSTALL.md). If its server image is lost, run this again without --bundle: that "
+        "says how to get the same one back. Do not write another one into the settings file."),
+    ("bundle", "left_over"): (
+        "The settings file names other images than the bundle has. There is no server and no data yet.",
+        "If it is only what an earlier try left, take the line SW_IMAGE out of the settings file and run this again."),
     ("server_image", "from_bundle"): (
         "The server image comes from the bundle.", "See what is said of the bundle."),
     ("lan_address", "no_address"): (
@@ -391,6 +394,8 @@ class Host:
                         with contextlib.suppress(BrokenPipeError):
                             process.stdin.close()
                         process.wait()
+                if stop:  # `write` can have taken the interrupt for something else
+                    raise KeyboardInterrupt
                 said.seek(0)
                 return process.returncode or -9 * expired, said.read().decode(errors="replace")
         except OSError:
@@ -773,9 +778,11 @@ def bundle_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None) -> 
     if any(kept.get(k) != v for k, v in wanted.items()) and (
             kept.get(IMAGE_KEY) or in_use(host, "podman", cfg.project)):
         # a server that was upgraded since gets the broker's image back, and keeps its own: never an older server
+        _, broker, name = load[1]
         if any(kept.get(k) != v for k, v in wanted.items() if k != IMAGE_KEY) or not kept.get(IMAGE_KEY) or (
-                startable(host, "podman", kept[IMAGE_KEY])[0] != "fits"):
-            return Result("bundle", "fail", case="in_use")
+                here[name] == broker or startable(host, "podman", kept[IMAGE_KEY])[0] != "fits"):
+            return Result("bundle", "fail",
+                          case="in_use" if in_use(host, "podman", cfg.project) else "left_over")
         load = load[1:]
     if taken := [name for _, ident, name in load if here[name] not in (None, ident)]:
         return Result("bundle", "fail", ", ".join(taken), case="name_taken")
@@ -786,7 +793,7 @@ def bundle_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None) -> 
         places = [(store[1].strip() if store and store[0] == 0 else "/", 4),
                   (os.environ.get("TMPDIR") or "/var/tmp", 7)]
         spots = [nearest_existing(Path(place)) for place, _ in places]
-        size = sum(sizes[path] for path, *_ in load)
+        size = sum(sizes[path] for path, ident, _ in load if here[ident] is None)
         one_disk = host.device(spots[0]) == host.device(spots[1])
         for spot, (place, times) in zip(spots, places, strict=True):
             need = (11 if one_disk else times) * size
@@ -1399,15 +1406,19 @@ def load_images(host: Host, cfg: Config, out) -> bool:
     return True
 
 
-def regain(engine: str, image: str) -> str:
+def regain(engine: str, image: str, root: Path) -> str:
     """How to get back an image that the settings name: exactly that one. Another one could be of an older version, and
-    that must not get the data."""
+    that must not get the data. Built from what git keeps of its commit, not from the folder: a file that was only
+    added there would get into it."""
     version = VERSION_TAG.fullmatch(image)
     parts = version[1].split("-") if version else []
-    return f"Get {image} back: load it from a copy ({engine} load)" + (
-        f", or, with internet, build it: git checkout {parts[1]}, then {engine} build -t {image} --build-arg "
-        f"SW_VERSION={version[1]} -f infrastructure/docker/Dockerfile.python ." if len(parts) == 2
-        and parts[1] != "nogit" else "") + ". Then run this again."
+    if len(parts) != 2 or parts[1] == "nogit":
+        return f"Get {image} back: load it from a copy ({engine} load). Then run this again."
+    return (f"Get {image} back: load it from a copy ({engine} load), or, with internet, build it with the two lines "
+            "below. Then run this again.\n"
+            f"    D=$(mktemp -d) && git -C {shlex.quote(str(root))} archive {parts[1]} | tar -x -C \"$D\"\n"
+            f"    {engine} build --no-cache -t {image} --build-arg SW_VERSION={version[1]} -f "
+            "\"$D/infrastructure/docker/Dockerfile.python\" \"$D\"")
 
 
 def image_trouble(host: Host, engine: str, cfg: Config, env: dict[str, str], outcome: str,
@@ -1427,7 +1438,7 @@ def image_trouble(host: Host, engine: str, cfg: Config, env: dict[str, str], out
     # an image that somebody chose since, or that an upgrade brought, is not in the bundle
     chosen = "" if state == "fits" else (
         f" Is {image} not the image of that bundle? Then neither helps, and do not write another one into "
-        f"{cfg.env_path}: an older server must not get the data of a newer one. {regain(engine, image)}")
+        f"{cfg.env_path}: an older server must not get the data of a newer one. {regain(engine, image, cfg.root)}")
     if state == "other" and bundled or state == "gone" and never:
         faults.append(why)
     if faults:
@@ -1436,7 +1447,7 @@ def image_trouble(host: Host, engine: str, cfg: Config, env: dict[str, str], out
                 + (", or, with internet, with --online" if state != "other" else "") + f".{chosen}\n"), False
     if state == "gone":
         return (None, True) if image == IMAGE else (
-            f"  the image {image}, which {cfg.env_path} names, is gone; {outcome}. {regain(engine, image)}\n",
+            f"  the image {image}, which {cfg.env_path} names, is gone; {outcome}. {regain(engine, image, cfg.root)}\n",
             False)
     if cfg.timezone and not image_knows_timezone(host, engine, cfg.timezone, image):
         return (f"  the server image does not know the time zone {cfg.timezone}; {outcome}. "
