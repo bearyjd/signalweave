@@ -48,7 +48,7 @@
           <label>Alert on <select id="alertkind"><option value="activity">Activity</option><option value="system">System problems</option></select></label>
           <fieldset data-kind="activity" class="row">
             <label>Event <select id="alerttype"></select></label>
-            <label>Zone <select id="alertzone"></select></label>
+            <label>Zone or line <select id="alertzone"></select></label>
             <label>From <input id="alertstart" type="time" value="22:00" required></label>
             <label>until <input id="alertend" type="time" value="06:00" required></label>
             <div id="alertdays" class="row" role="group" aria-label="Days"></div>
@@ -106,6 +106,8 @@
       <div id="watchgone"></div><p id="watchmsg" role="status" tabindex="-1"></p>
       <p class="viewersread muted" hidden></p>
       <p class="muted">Watched means that the camera kept reporting. It does not say that the picture was usable.</p></div>
+    <div class="card" id="linestodaycard" hidden><h2>Lines today</h2><table id="linestoday" class="stack"></table>
+      <p class="muted">Passages over a line since midnight. They are not among the arrivals. –: not known, which is not 0. Experimental.</p></div>
     <div class="card"><h2>Recent events</h2><div class="scroll tall"><table id="feed" class="stack"></table></div></div>
     <div class="card" id="presencecard" hidden><h2>Household presence</h2><table id="presence"></table></div>
     <div class="card" id="previewcard" hidden><h2>Camera preview (privacy-masked)</h2><img id="preview" alt="Masked camera preview"></div>
@@ -124,14 +126,14 @@
         <button id="maintstart" type="button">Put in maintenance</button></p>
       <p id="maintmsg" class="error" role="alert"></p>
       <p class="muted">While in maintenance a node or sensor is listed under Needs attention, not as a problem. It is checked normally again when the time ends. Server-wide items, clock problems and a second install of the same node are never held back.</p></div>
-    <div class="card" id="zonecard" hidden><h2>Property zones</h2><div id="zones-map"></div>
+    <div class="card" id="zonecard" hidden><h2>Zones and lines</h2><div id="zones-map"></div>
       <p id="zonesnone" hidden>No zones are drawn yet.</p>
       <p class="muted">As reported by the camera. Privacy masks are never shown here.</p>
       <div id="zonetools" hidden>
-        <p><select id="zonecam" aria-label="Camera"></select> <button id="zoneedit" type="button">Edit zones</button>
+        <p><select id="zonecam" aria-label="Camera"></select> <button id="zoneedit" type="button">Edit zones and lines</button>
           <button id="walkstart" type="button">Start walk test</button></p>
         <div id="zonedraft" hidden>
-          <p class="muted">Click the map to place the corners of a zone, name it, then add it. Sending applies the zones on the node at once.</p>
+          <p class="muted">Click the map to place the corners of a zone, name it, then add it. Sending applies what you changed on the node at once.</p>
           <p><input id="zonename" maxlength="32" placeholder="Zone name" aria-label="Zone name">
             <button id="zoneadd" type="button">Add this zone</button> <button id="zoneundo" type="button" class="quiet">Undo corner</button></p>
           <p><select id="zonepreset" aria-label="Zone preset"></select> <button id="zonepresetplace" type="button">Place preset</button>
@@ -144,6 +146,16 @@
             <span id="zonesuggestmsg" class="muted"></span></p>
           <p id="zonesuggestnote" class="muted"></p><ul id="zonesuggestlist"></ul>
           <ul id="zonelist"></ul>
+          <h3>Lines (experimental)</h3>
+          <p id="linecannot" class="muted" hidden></p>
+          <div id="linetools">
+            <p class="muted">A line counts who passes over it, each way on its own. The arrow points to "in".</p>
+            <p><input id="linename" maxlength="32" placeholder="Line name" aria-label="Line name"> <button id="lineadd" type="button">Add a line</button></p>
+            <ul id="linelist"></ul>
+            <p id="lineguess" class="muted" hidden></p>
+            <p class="muted">Drag a ring to move that end, or go to it with Tab and use the arrow keys (with Shift in larger steps). Put the line where the feet of people can be seen, across the way they take. Where they walk from side to side in the picture, an upright line counts better than a level one. Keep it away from places where people stand about and from the edge of a protected zone.</p>
+          </div>
+          <p id="linesaid" role="status"></p>
           <p><button id="zonesend" type="button">Send to node</button> <button id="zonecancel" type="button" class="quiet">Cancel</button></p>
         </div>
         <p id="zonemsg" class="muted"></p>
@@ -183,6 +195,8 @@
     <div class="card"><h2>Per week</h2><table id="weeks" class="stack"></table></div>
     <div class="card"><h2>Rain and arrivals</h2><table id="weather"></table><p id="weathernote" class="muted"></p></div>
     <div class="card"><h2>Visits by zone</h2><table id="zones" class="stack"></table><p class="viewersread muted" hidden></p></div>
+    <div class="card" id="linescard" hidden><h2>Lines, last 90 days</h2><table id="lines" class="stack"></table>
+      <p class="muted">Passages over a line, not visits: they are in no other figure here. –: not known, which is not 0. In minus out is not the number inside: every passage that was missed stays in that sum. SignalWeave does not show it. Experimental.</p></div>
     <div class="card"><h2>Arrivals by hour of week</h2><p class="swipe muted">Scroll sideways to see every hour.</p>
       <div class="scroll"><table id="heatmap" class="heat"></table></div>
       <p class="muted">A marked corner: this hour was not watched every time, or that is not known, so the number may be too low. ?: not known.</p></div>
@@ -202,7 +216,7 @@
       </form>
       <p id="reportmsg" role="status"></p>
       <p class="viewersread muted" hidden></p>
-      <p class="muted">Visits for the whole site and for each zone. An empty number means not known, not 0. Weeks run from Monday to Sunday and are always whole. Experimental.</p></div>
+      <p class="muted">Visits for the whole site and for each zone. Each line has its own rows, with its passages in the last six columns. An empty number means not known, not 0. Weeks run from Monday to Sunday and are always whole. Experimental.</p></div>
   </section>
 
   <section data-tab="History" hidden>
@@ -211,7 +225,7 @@
       <label>Day <span class="zonename"></span> <input id="histday" type="date" min="2000-01-01" max="2100-12-31" required></label>
       <button id="histnext" type="button" class="quiet">Next day</button>
       <label>Event <select id="histtype" data-filter="type"></select></label>
-      <label>Zone <select id="histzone" data-filter="zone"></select></label>
+      <label>Zone or line <select id="histzone" data-filter="zone"></select></label>
       <label>Node <select id="histnode" data-filter="node"></select></label>
       <label>Sensor <select id="histsensor" data-filter="sensor"></select></label>
       <label>Data <select id="histsource" data-filter="source"><option value="">Real and simulated</option>
@@ -385,6 +399,7 @@
 <script src="/static/places.js"></script>
 <script src="/static/names.js"></script>
 <script src="/static/coverage.js"></script>
+<script src="/static/lines.js"></script>
 <script src="/static/options.js"></script>
 <script src="/static/countcheck.js"></script>
 <script src="/static/signin.js"></script>

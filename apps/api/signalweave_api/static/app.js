@@ -113,7 +113,8 @@ const stat = (label, value, note) => {
 const kindCell = (e) => { const td = el("td", eventName(e.event_type)); td.title = e.event_type; return td; };
 
 let previewUrl = null, previewAspect = 9 / 16, previewGen = 0;  // own copy of the masked preview frame, drawn behind the zone editor
-let zoneDraft = null;  // {node, sensor, zones: [{zone, polygon}], points: []} while an admin edits zones
+let zoneDraft = null;  // {node, sensor, zones: [{zone, polygon}], points: [], lines: [{line, points}], was, others} while an admin edits
+let mapLines = [], lineCameras = [], lineHeld = false;  // lines as reported; which cameras can have one; an end is being dragged
 // Experimental (W10): boxes of the latest detections over the preview frame, and suggested zones. Both are numbers and
 // fixed words from the server; nothing of them is kept once the editor closes, the frame goes or the user signs out.
 let detBoxes = [], detGen = 0, suggestions = [], suggestNote = "";
@@ -121,15 +122,72 @@ const KINDS = ["person", "vehicle", "animal", "package", "motion"];  // the clos
 function resetExtras() {
   detBoxes = []; detGen++; suggestions = []; suggestNote = "";
   $("#zoneboxes").checked = false;
+  $("#linename").value = ""; $("#linesaid").textContent = "";
   $("#zoneboxmsg").textContent = ""; $("#zonesuggestmsg").textContent = ""; $("#zonesuggestnote").textContent = "";
 }
 
+// One line with its arrow and words. In the editor also a handle at each end; they move the line where it is, so that a
+// drag and the keyboard's place are not lost to a new drawing.
+function drawLine(s, line, i, W, H) {
+  const g = svg("g", { class: "countline" }), part = (tag, attrs) => { const n = svg(tag, attrs); g.append(n); return n; };
+  const edge = part("line", { class: "halo" }), stroke = part("line", { class: "stroke" }), arrow = part("path", { class: "arrow" });
+  const word = (text) => { const t = part("text", { "text-anchor": "middle" }); t.textContent = text; return t; };
+  const name = line.uncertain ? `${line.line} (not certain)` : line.line, words = [word("in"), word(`out · ${name}`)];
+  const width = Math.min(W, $("#zones-map").clientWidth || W), reach = 24 * W / width;  // 48 CSS pixels wide, also on a phone
+  const ends = zoneDraft ? LINE_ENDS.map((end, e) => {
+    const h = svg("g", { class: "lineend", tabindex: 0, role: "slider", "data-end": `${i}/${e}`, "aria-label": `${end} of ${line.line}`,
+      "aria-valuemin": 0, "aria-valuemax": 100 });
+    const grip = svg("circle", { r: reach, class: "grip" }), dot = svg("circle", { r: 5, class: "dot" });
+    h.append(grip, dot); g.append(h);
+    return { h, grip, dot };
+  }) : [];
+  const place = () => {
+    const d = lineDrawing(line.points, W, H, reach), xy = (n, [x, y], a = "x", b = "y") => { n.setAttribute(a, x); n.setAttribute(b, y); };
+    for (const n of [edge, stroke]) { xy(n, d.at[0], "x1", "y1"); xy(n, d.at[1], "x2", "y2"); }
+    arrow.setAttribute("d", `M${d.middle}L${d.tip}M${d.barbs[0]}L${d.tip}L${d.barbs[1]}`);
+    words.forEach((t, w) => xy(t, d.words[w]));
+    ends.forEach(({ h, grip, dot }, e) => {
+      xy(grip, d.grips[e], "cx", "cy"); xy(dot, d.at[e], "cx", "cy");
+      h.setAttribute("aria-valuenow", Math.round(line.points[e][0] * 100)); h.setAttribute("aria-valuetext", sayPlace(line.points[e]));
+    });
+  };
+  const move = (e, to) => {
+    const before = sayLine(line, W, H);
+    line.points = withEnd(line.points, e, to);
+    place(); listLines();
+    if (sayLine(line, W, H) !== before) $("#linesaid").textContent = `${sayLine(line, W, H)}.`;
+  };
+  ends.forEach(({ h }, e) => {
+    h.onkeydown = (ev) => {
+      const step = stepOf(ev.key, ev.shiftKey);
+      if (!step || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+      ev.preventDefault(); move(e, line.points[e].map((v, k) => v + step[k]));
+    };
+    h.onclick = (ev) => ev.stopPropagation();  // it places no corner of a zone
+    h.addEventListener("touchstart", (ev) => ev.preventDefault(), { passive: false });  // or a finger scrolls the page
+    h.onpointerdown = (ev) => {
+      if (ev.button || lineHeld) return;
+      const r = s.getBoundingClientRect(), begun = line.points[e], from = [ev.clientX, ev.clientY];
+      if (!(r.width > 0 && r.height > 0)) return;
+      h.setPointerCapture(ev.pointerId); lineHeld = true;
+      h.onpointermove = (to) => {
+        if (to.pointerId === ev.pointerId) move(e, [begun[0] + (to.clientX - from[0]) / r.width, begun[1] + (to.clientY - from[1]) / r.height]);
+      };
+      h.onlostpointercapture = () => { h.onpointermove = h.onlostpointercapture = null; lineHeld = false; if (zoneDraft) showDraft(); };
+    };
+  });
+  place(); s.append(g);
+}
+
 function drawZones(zones) {
-  $("#zonecard").hidden = !zones.length && !zoneDraft && !bareCameras().length;
+  if (lineHeld && zoneDraft) return;  // it is drawn anew when the end is let go
+  const lines = zoneDraft ? zoneDraft.lines : mapLines, held = document.activeElement?.closest?.(".lineend")?.dataset.end;
+  $("#zonecard").hidden = !zones.length && !lines.length && !zoneDraft && !bareCameras().length;
   $("#zonesnone").hidden = zones.length > 0;
   const backdrop = !!(zoneDraft && previewUrl && $("#zoneoverlay").checked && !$("#zoneoverlayrow").hidden);
   const box = $("#zones-map"), W = 640, H = backdrop ? Math.round(W * previewAspect) : 360;
-  const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Property zones", class: "zonemap" });
+  const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: zoneDraft ? "group" : "img",
+    "aria-label": ["Property zones and lines", ...lines.map((l) => sayLine(l, W, H))].join(". "), class: "zonemap" });
   s.append(svg("rect", { x: 0, y: 0, width: W, height: H, class: "frame" }));
   if (backdrop) s.append(svg("image", { href: previewUrl, x: 0, y: 0, width: W, height: H, preserveAspectRatio: "none", class: "backdrop" }));
   const unit = (v) => typeof v === "number" && v >= 0 && v <= 1;
@@ -166,7 +224,31 @@ function drawZones(zones) {
       showDraft();
     };
   }
+  lines.forEach((line, i) => drawLine(s, line, i, W, H));
   box.replaceChildren(s);
+  if (held) s.querySelector(`[data-end="${held}"]`)?.focus({ preventScroll: true });
+}
+const mapShape = () => ($("#zones-map svg")?.getAttribute("viewBox") ?? "0 0 640 360").split(" ").slice(2).map(Number);
+function listLines() {
+  const [W, H] = mapShape(), items = $("#linelist").children;
+  if (items.length === zoneDraft.lines.length && lineHeld) {  // only the words change while an end is dragged
+    zoneDraft.lines.forEach((l, i) => (items[i].firstChild.textContent = `${sayLine(l, W, H)}.`));
+    return;
+  }
+  $("#linelist").replaceChildren(...zoneDraft.lines.map((l, i) => {
+    const li = el("li"), turn = el("button", "Swap in and out", "quiet"), away = el("button", "Remove", "quiet");
+    turn.type = away.type = "button";
+    turn.setAttribute("aria-label", `Swap in and out of ${l.line}`); away.setAttribute("aria-label", `Remove the line ${l.line}`);
+    turn.onclick = () => {
+      l.points = turnedRound(l.points); showDraft();
+      $("#linesaid").textContent = `${sayLine(l, W, H)}.`; $("#linelist").children[i]?.querySelector("button").focus();
+    };
+    away.onclick = () => { zoneDraft.lines.splice(i, 1); showDraft(); $("#lineadd").focus(); };
+    li.append(el("span", `${sayLine(l, W, H)}.`), " ", turn, " ", away);
+    const also = alsoElsewhere(l.line, zoneDraft.others);
+    if (also) li.append(el("div", also, "muted"));
+    return li;
+  }));
 }
 
 function dropPreview() {  // no frame to show or to draw behind the editor
@@ -189,6 +271,11 @@ function showDraft() {
   if ($("#zoneboxrow").hidden) $("#zoneboxes").checked = false;
   drawZones(zoneDraft.zones);
   drawSuggestions();
+  const can = zoneDraft.can === "yes";
+  $("#linetools").hidden = !can; $("#linecannot").hidden = can; $("#linecannot").textContent = can ? "" : LINE_CANNOT[zoneDraft.can];
+  $("#lineguess").hidden = !zoneDraft.lines.length || (!$("#zoneoverlayrow").hidden && $("#zoneoverlay").checked);
+  $("#lineguess").textContent = $("#zoneoverlayrow").hidden ? LINE_BY_GUESS : "Tick \"Draw over the camera preview\" to place the line on the picture.";
+  listLines();
   $("#zonelist").replaceChildren(...zoneDraft.zones.map((z, i) => {
     const li = el("li", z.zone), b = el("button", "Remove", "quiet"); b.type = "button";
     b.onclick = () => { zoneDraft.zones.splice(i, 1); showDraft(); };
@@ -217,7 +304,7 @@ function drawSuggestions() {
     const ok = el("button", "Accept into the editor", "quiet"), no = el("button", "Discard", "quiet");
     ok.type = no.type = "button";
     ok.onclick = () => {
-      let n = 1; while (zoneDraft.zones.some((z) => z.zone === `Suggested ${n}`)) n++;
+      let n = 1; while (lineNameFault(`Suggested ${n}`, zoneDraft.zones, zoneDraft.lines)) n++;
       zoneDraft.zones.push({ zone: `Suggested ${n}`, polygon: g.polygon.map(([x, y]) => [x, y]) });
       suggestions.splice(suggestions.indexOf(g), 1); showDraft();
     };
@@ -278,7 +365,7 @@ $("#walkstart").onclick = () => {
 };
 
 function zoneTools(zones) {
-  const cams = [...new Set([...zones.map((z) => `${z.node_id}/${z.sensor_id}`), ...bareCameras()])];
+  const cams = [...new Set([...[...zones, ...mapLines, ...lineCameras.filter((c) => c.can === "yes")].map((z) => `${z.node_id}/${z.sensor_id}`), ...bareCameras()])];
   $("#zonetools").hidden = me.role !== "admin" || !cams.length;
   const pick = $("#zonecam");
   if (!zoneDraft && [...pick.options].map((o) => o.value).join() !== cams.join()) {
@@ -293,16 +380,20 @@ function closeDraft() { zoneDraft = null; zoneOpening++; resetExtras(); showDraf
 let zonePresets = [], zoneOpening = 0;  // the closed list of ready-made shapes, from the server; Edit clicks and closings
 $("#zoneedit").onclick = () => {
   const camera = $("#zonecam").value, [node, sensor] = camera.split("/"), n = ++zoneOpening;
-  Promise.all([api("/api/zones"), zonePresets.length ? zonePresets : api("/api/zones/presets")]).then(([all, presets]) => {
+  Promise.all([api("/api/zones"), zonePresets.length ? zonePresets : api("/api/zones/presets"), api("/api/lines"),
+    api("/api/lines/cameras")]).then(([all, presets, allLines, able]) => {
     if (n !== zoneOpening) return;  // another camera was chosen, or the editor closed
     zonePresets = presets; fillPresets(); $("#zonecam").value = camera;
     const now = all.filter((z) => z.node_id === node && z.sensor_id === sensor);
-    if (now.some((z) => z.uncertain)) {  // what is sent replaces every zone, so it must not start from these
-      $("#zonemsg").textContent = `It is not certain which zones ${camera} has now, so they cannot be changed. Wait for its next report (at most an hour) or restart the edge, then start again. If the node's clock is or was wrong, correct it; then this takes two hours.`;
+    const here = (l) => l.node_id === node && l.sensor_id === sensor, lines = allLines.filter(here);
+    if ([...now, ...lines].some((z) => z.uncertain)) {  // what is sent replaces every zone, so it must not start from these
+      $("#zonemsg").textContent = `It is not certain which zones and lines ${camera} has now, so they cannot be changed. Wait for its next report (at most an hour) or restart the edge, then start again. If the node's clock is or was wrong, correct it; then this takes two hours.`;
       return;
     }
     zoneDraft = { node, sensor, points: [], zones: now
-      .map((z) => ({ zone: z.zone, polygon: z.polygon })) };
+      .map((z) => ({ zone: z.zone, polygon: z.polygon })), lines: lines.map((l) => ({ line: l.line, points: l.points })),
+      others: allLines.filter((l) => !here(l)).map((l) => l.line), can: lines.length ? "yes" : able.find(here)?.can ?? "older" };
+    zoneDraft.was = draftWas(zoneDraft);
     resetExtras(); $("#zonemsg").textContent = ""; showDraft();
   }).catch((e) => { if (!(e instanceof SignedOut)) $("#zonemsg").textContent = `Could not open the editor: ${e.message}`; });
 };
@@ -322,25 +413,37 @@ $("#zoneadd").onclick = () => {
   const name = $("#zonename").value.trim();
   if (!/^[A-Za-z][A-Za-z0-9 _-]{0,31}$/.test(name)) { $("#zonemsg").textContent = "A name: letters, digits, space, _ or -, starting with a letter."; return; }
   if (zoneDraft.points.length < 3) { $("#zonemsg").textContent = "Click at least three corners on the map first."; return; }
-  if (zoneDraft.zones.some((z) => z.zone === name)) { $("#zonemsg").textContent = "That name is already used."; return; }
+  const fault = lineNameFault(name, zoneDraft.zones, zoneDraft.lines);
+  if (fault) { $("#zonemsg").textContent = fault; return; }
   zoneDraft.zones.push({ zone: name, polygon: zoneDraft.points }); zoneDraft.points = [];
   $("#zonename").value = ""; $("#zonemsg").textContent = ""; showDraft();
+};
+$("#lineadd").onclick = () => {
+  const name = $("#linename").value.trim(), fault = lineNameFault(name, zoneDraft.zones, zoneDraft.lines);
+  if (fault) { $("#zonemsg").textContent = fault; return; }
+  if (zoneDraft.lines.length >= LINE_LIMIT) { $("#zonemsg").textContent = `A camera can have ${LINE_LIMIT} lines.`; return; }
+  zoneDraft.lines.push({ line: name, points: newLine(zoneDraft.lines.length) });
+  $("#linename").value = ""; $("#zonemsg").textContent = ""; showDraft();
+  $(`#zones-map [data-end="${zoneDraft.lines.length - 1}/0"]`).focus();
 };
 $("#zoneoverlay").onchange = () => { if (zoneDraft) showDraft(); };
 $("#zoneundo").onclick = () => { zoneDraft?.points.pop(); showDraft(); };
 $("#zonecancel").onclick = () => { closeDraft(); $("#zonemsg").textContent = ""; load("Overview"); };
 $("#zonesend").onclick = async () => {
   if (zoneDraft.outdated) { $("#zonemsg").textContent = zoneDraft.outdated; return; }
-  if (!zoneDraft.zones.length) { $("#zonemsg").textContent = "Add at least one zone."; return; }
-  const draft = zoneDraft, zones = () => JSON.stringify({ zones: { [draft.sensor]: draft.zones.map((z) => ({ name: z.zone, polygon: z.polygon })) } });
-  const body = zones();
+  const draft = zoneDraft, all = () => JSON.stringify([draft.zones, draft.lines]), settings = draftSettings(draft), before = all();
+  if (settings.zones ? !draft.zones.length : !settings.lines) {
+    $("#zonemsg").textContent = draft.can === "yes" && !settings.zones ? "Add a zone or a line." : "Add at least one zone."; return;
+  }
+  const body = JSON.stringify(settings);
   try {
     const out = await api(`/api/nodes/${encodeURIComponent(draft.node)}/settings`, { method: "POST", body });
-    const changed = zones() !== body;  // while it was sent: the editor stays open with that
+    const changed = all() !== before;  // while it was sent: the editor stays open with that
     if (zoneDraft === draft && !changed) closeDraft();
     $("#zonemsg").textContent = `Sent for ${draft.node}/${draft.sensor} (command ${out.seq})${out.pushes === "off"
       ? ", but this node has settings pushes switched off." : ". The map updates when the node confirms."}${
-      changed ? " Zones changed since then are not sent." : ""}`;
+      changed ? " What was changed since then is not sent." : ""}${
+      settings.lines && draft.lines.length && out.pushes !== "off" ? ` ${LINE_SENT}` : ""}`;
   } catch (e) {
     if (e instanceof SignedOut) return;
     // the camera may have other zones than the editor was opened with: this draft is not sent later either
@@ -798,6 +901,7 @@ async function overview() {
   if (summary.provenance.simulated > 0 && summary.source !== "real") cards.forEach((c) => c.append(simBadge()));
   $("#stats").replaceChildren(...cards);
   drawWatched("#watchday", cover);
+  drawLineTable("#linestoday", summary, null);
   if (me.role === "admin") drawGone(longSilent(cover, sensors, serverNow()));
   table($("#sensors"), ["Sensor", "State", "Last heard", "Reading takes", "Data"], list.map(([id, s]) => {
     return [id, stateCell(s.stale ? "silent" : s.reported_state), when(s.last_seen),
@@ -811,8 +915,9 @@ async function overview() {
         : "Nothing is stored, but not every camera is known to have been watching.");
   loadState("Overview").part = true;
   if (me.role !== "viewer") {
-    const zones = await api("/api/zones");
+    const [zones, lines, able] = await Promise.all([api("/api/zones"), api("/api/lines"), api("/api/lines/cameras")]);
     if (newest("zones", n)) {
+      mapLines = lines; lineCameras = able;
       if (!zoneDraft) drawZones(zones);  // not while an admin is drawing
       zoneTools(zones);
     }
@@ -912,6 +1017,13 @@ function bars(node, entries, open, cover) {
   if (at >= 0) s.querySelector('.day[tabindex="0"]').focus({ preventScroll: true });
 }
 
+// The card of a table of lines (lines.js) is there only if there is a line.
+function drawLineTable(id, summary, at) {
+  const { head, rows } = lineTable(summary, at);
+  if (rows.length) table($(id), head, rows, ""); else $(id).replaceChildren();
+  $(`${id}card`).hidden = !rows.length;
+}
+
 async function activity() {
   reportDates();
   const n = ++activityGen, s = await activityData(), query = `source=${s.source}${zoneArg()}`;
@@ -940,6 +1052,7 @@ async function activity() {
   const zones = cover?.zones, names = [...new Set([...Object.keys(s.zones), ...Object.keys(zones ?? {})])];
   table($("#zones"), zones ? ["Zone", "Visits", "Watched", "Changes"] : ["Zone", "Visits"], names.map((z) => (zones
     ? [z, count(s.zones[z] ?? 0, zones[z]), sayShare(zones[z]), sayZone(cover, z, atNow()) || "none known"] : [z, s.zones[z]])), "No visits are stored for the last 90 days.");
+  drawLineTable("#lines", s, atNow());
   const heat = $("#heatmap"), max = Math.max(1, ...s.heatmap.flat());
   heat.replaceChildren();
   const head = el("tr"); head.append(el("th", s.timezone));
@@ -1266,6 +1379,7 @@ function drawCommandTables(nodes, commands, pushes) {
   };
   const change = (s) => [...Object.entries(s.adapters || {}).map(([k, v]) => `${k}: ${v.enabled ? "on" : "off"}`),
     ...Object.entries(s.zones || {}).map(([k, v]) => `${k}: zones ${v.map((z) => z.name).join(", ")}`),
+    ...Object.entries(s.lines || {}).map(([k, v]) => `${k}: ${v.length ? `lines ${v.map((l) => l.name).join(", ")}` : "no lines"}`),
     ...Object.entries(s.options || {}).map(([k, v]) => `${k}: use ${v}`)].join("; ");
   const resultClass = (r) => (r === "applied" ? "good" : ["no_answer", "replaced"].includes(r) ? "muted" : "bad");
   const detail = (c) => pendingText(c) || (c.reason ? `${c.result_text} (${c.reason.replaceAll("_", " ")})` : c.result_text);
@@ -1551,7 +1665,7 @@ function forgetPlaces(keepAddress) {
 }
 
 // ---- History: the events of one day ------------------------------------------------------------------------------
-const HISTORY_HEAD = ["Time", "Event", "Zone", "Node", "Sensor", "Detail", "Data"];
+const HISTORY_HEAD = ["Time", "Event", "Zone or line", "Node", "Sensor", "Detail", "Data"];
 let list = {}, listGen = 0;  // what is listed: its query, day, next page, counts
 
 function clearList() {
@@ -1597,7 +1711,7 @@ function drawChoices(c) {
   };
   const plain = (names) => names.map((v) => [v, v]);
   fill("#histtype", "All events", c.types.map((t) => [t.name, `${eventName(t.name)} (${t.count})`]), eventName);
-  fill("#histzone", "All zones", plain(c.zones));
+  fill("#histzone", "All zones and lines", plain(c.zones));
   fill("#histnode", "All nodes", plain(c.nodes));
   fill("#histsensor", "All sensors", plain(c.sensors));
   $("#histsource").value = kept.source || ""; $("#historder").value = kept.order || "";
@@ -1670,8 +1784,9 @@ function forget(keepAddress) {
     "#watchday", "#watchgone", "#watchmsg", "#watchperiod", "#rfwatched", "#histwatched",
     "#chain", "#audit", "#lab", "#privacy", "#levelpick", "#levelmsg", "#consents", "#consentmsg", "#forgetmsg", "#attention", "#attentionstatus", "#maintnode", "#maintmsg",
     "#timeline", "#nodemsg", "#diagnostic", "#forgotten",
+    "#linelist", "#linesaid", "#linecannot", "#linestoday", "#lines",
     "#loadedat", "#loaderror", "#histtitle", "#histstatus", "#histnote", "#histrows", "#histmsg", "#histtype", "#histzone", "#histnode", "#histsensor"].forEach((s) => $(s).replaceChildren());
-  document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, #maintenancetools, #forgottenbox, .admin").forEach((n) => (n.hidden = true));
+  document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, #maintenancetools, #forgottenbox, #linestodaycard, #linescard, .admin").forEach((n) => (n.hidden = true));
   $("#chain").className = "";
   $("#auditraw").checked = false; $("#audit").classList.remove("raw");
   attentionShown = null;
@@ -1688,6 +1803,7 @@ function forget(keepAddress) {
   $("#forgetform").reset(); forgetReset();
   $("#privacycard").hidden = true;
   zoneDraft = null; $("#zonecam").disabled = false;
+  mapLines = []; lineCameras = []; lineHeld = false;
 }
 
 // keepAddress: nobody has signed out as far as this page knows. The address and the number of its sign-in stay, so that

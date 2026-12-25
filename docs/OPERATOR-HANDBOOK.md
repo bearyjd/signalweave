@@ -35,7 +35,7 @@ Use this for a shift check, planned downtime or a data removal request. For inst
 - **Exports** made here begin with rows whose type starts with `coverage.`, unless the box beside the buttons is unticked. Do not count them as events.
 - **Walk test.** "Not known: the camera was not reporting" says nothing about the zone. Look at the camera, then walk again.
 - **Count check** (experimental, admins start one, operators read it). It tells how many of those who entered a zone the camera counted.
-  1. Stand where you see the whole zone, with a phone. Under **Property zones** choose the zone and what to count, then **Start count check**.
+  1. Stand where you see the whole zone, with a phone. Under **Zones and lines** choose the zone and what to count, then **Start count check**.
   2. Tap once each time one enters. Two together are two taps. Out and straight back in is one. At a door the camera counts that as two, which shows as a false count. Leave the screen on: another page, a locked phone or two
      minutes without a connection end the check.
   3. Count at least 20 passes, in at most an hour, then **Stop**. The result comes after the camera's next report, usually within minutes.
@@ -46,6 +46,21 @@ Use this for a shift check, planned downtime or a data removal request. For inst
   the node's clock is wrong: there is then no result.
 - **Empty lists** say which it is: nothing stored, not ready to be judged yet, or judged and nothing unusual.
 
+### Lines: who passes, and which way
+Experimental, tested with made-up data only. A line counts who passes over it, "in" and "out" apart. Needs a camera whose detector knows people and vehicles.
+
+1. On the Overview, under **Zones and lines**, an admin chooses the camera and presses **Edit zones and lines**. If the camera cannot count at lines, or its node is too old, the
+   editor says so.
+2. Type a name and press **Add a line**. Drag the ring at each end to its place. Or go to a ring with Tab and use the arrow keys, with Shift in larger steps.
+3. The arrow points to "in", and the list says it in words. **Swap in and out** turns it round.
+4. **Send to node**. Then walk over the line once each way: it should count 1 in and 1 out, a few seconds after you passed. Look at **Lines today**.
+
+- Put the line where the feet of people can be seen. Where they walk from side to side in the picture, an upright line counts better than a level one.
+- Not where people stand about, and not close to a protected zone: near one, passages are left out.
+- Two cameras with a line of the same name are added up, as zones are. To take back a change, press **Revert** in the settings history (Admin), as with zones.
+- **Lines today** is on the Overview, and **Lines, last 90 days** in Activity. A dash means not known. It is not 0. Passages are not arrivals and are in no other figure.
+- **In minus out is not the number inside.** Every passage that was missed stays in that sum. SignalWeave does not show it.
+
 ### Daily and weekly reports
 Experimental, tested with made-up data only. **Report** on the Activity view saves a CSV file with the visits of each day, or of each week from Monday to Sunday.
 Anyone who can sign in can make one, and each download is in the audit log.
@@ -54,8 +69,10 @@ Anyone who can sign in can make one, and each download is in the audit log.
 - **A number is a lower bound** if `state` is `partly`, `not_watched` or `unknown`. `watched_s`, `not_watched_s` and `unknown_s` are seconds and add up to
   `length_s`; `some_s` is the time in which at least one camera was watched. `reasons` says why time is missing: the words are those of ADR-0029 in
   [Architecture](ARCHITECTURE.md).
-- **Choose `site` or `zone` in the column `area` before you add anything up.** The first row of each period is the whole site. A visit through two zones counts in
+- **Choose `site`, `zone` or `line` in the column `area` before you add anything up.** The first row of each period is the whole site. A visit through two zones counts in
   both, and one outside every zone only for the site, so the zones do not add up to it.
+- **Rows for lines** have `line` in `area` and the name of the line in `zone`. Their passages are in the last six columns, `people_in` to `animals_out`; `vehicles`, `people`,
+  `animals` and `packages` are empty there, because a passage is no visit. In all other rows the six are empty. A file without a line does not have these columns.
 - **A week is whole**, whatever days were asked for, and counts each visit once. One that was seen on several days is one of each of them, so the days can add up to a little more than the week, as on the dashboard. A day has 23 or 25 hours when the clocks change; `starts` and `ends` show it.
 - **A later file can differ.** If `may_change` is `yes`, the period is not over or a node may still hold something back. A deletion changes it too.
   `made_utc` says when the file was made.
