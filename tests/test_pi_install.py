@@ -643,7 +643,7 @@ def test_a_preparation_that_was_cut_off_is_done_again(installer):
     active(pi, args)
     assert not (root / "releases/v1/half").exists()
     (root / "releases/v1/runtime.json").unlink()  # the active one is damaged: never deleted
-    with pytest.raises(OSError):
+    with pytest.raises(ValueError, match="v1 was changed or damaged.*rollback"):
         pi.install(args)
     assert (root / "releases/v1").is_dir()
 
@@ -717,7 +717,7 @@ def deploy(monkeypatch, *words):
         return 0
     monkeypatch.setattr(pi_deploy, "on_the_pi", on_the_pi)
     pi_deploy.run(pi_deploy.parser().parse_intermixed_args([*words, "--host", "user@pi"]))
-    return sent[0]
+    return sent[-1]  # before an installation it clears what others left
 
 
 def test_deploy_reads_the_servers_settings(installer, monkeypatch, tmp_path):

@@ -2153,10 +2153,12 @@ by hand, with whatever versions it had, without a hash check and without the cam
 7. The version of the bundle has to be that of the folder, though packages of a neighbouring version would often be the same: one rule, which also holds once the server's images are in it.
 8. *A package is what it was built for, not what it is called.* pip chooses by the file name, and the list has one pool of hashes for all files of a package: two with exchanged names
    pass both. So the `Tag:` lines inside have to be those of the name, and fit the Pi's Python, processor and C library, on the server and again on the Pi.
-9. *pip on the Pi reaches nothing.* `--no-index` alone leaves `find-links` of a `pip.conf` or a variable: no such setting and no proxy is passed on. Online and in `make` they count, because
+9. *pip on the Pi reaches nothing.* `--no-index` alone leaves `find-links` of a `pip.conf` or a variable: no such setting and no proxy is passed on. It gets exactly the files
+   that were looked at and never the folder, where it could take another by its name. Online and in `make` they count, because
    a site may need its own index; the hashes hold there too.
 10. *Each install is received in a directory of its own* below the node's (`/tmp` is often kept in memory), locked while something of it runs. So a computer that falls silent blocks nobody,
-    and what is left over is known, counted as free space and cleared by the next install. Only the installation itself is one at a time.
+    and what is left over is known. It counts as free space, and is cleared by a short command of its own before anything is received, so that the space is there. Only a directory with the
+    name and the mark that this program gives, of this account and no link, is ever deleted; a version that an older installer began, without a mark, is known by the installer's copy in it. The installation itself is one at a time.
 11. *A version is kept only if its packages load.* One that was made in this run and does not start goes; one that never ran and does not work is made again.
 
 **What a bundle without a signature proves**
@@ -2175,8 +2177,8 @@ words follow from this: `check` says "Every file is as it was when the bundle wa
 **Rejected.** *A single archive:* a damaged part has no name, and it needs the space twice. *A question "does it match? y/n":* people press y. *A key made for this only:* a signature that
 nobody can check against a known key says less than it seems to. *Trying the internet when a part is missing:* on a closed network that is the one thing that must not happen.
 
-**Limits.** Hardware-dependent. On one Pi 5, cut off from every network, a version with the camera packages was prepared and they loaded; it was not switched on. `python3-venv` has to be on the Pi. Packages are
-sent in full with every install, also if the version is there already. Between the check and the use somebody with access to the folder can change it: a changed package is refused on the Pi, a
-changed detector model is not if it happens in the moment after its hash was looked at. Server and broker images, updates and restores are not covered yet.
+**Limits.** Hardware-dependent. What was measured on a Pi is in research/HARDWARE-BENCHMARKS.md. `python3-venv` has to be on the Pi. Packages are
+sent in full with every install, also if the version is there already. Between the check and the use somebody with access to the folder can change it: a changed package is refused on the Pi, and
+of the detector model exactly the bytes are sent whose hash was looked at. Server and broker images, updates and restores are not covered yet.
 
 **Cost of reversing.** Low: the online install is unchanged. Whoever has bundles needs a new one if the format changes; an unknown format is refused by name.

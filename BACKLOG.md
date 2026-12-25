@@ -1137,8 +1137,8 @@
 ### A Pi without internet (2026-12-25, branch `feat/offline-pi`, experimental, ADR-0039)
 - [x] `scripts/offline_bundle.py` (`make --nodes-only`, `check`), `pi_deploy.py --bundle`, `--wheels` with hashes and a camera. `tests/test_offline_bundle.py`,
   `tests/test_offline_pi.py`; `tests/test_offline_install.py` installs and updates for real in a sandbox without a network (amd64).
-- [x] Prepared on a real Pi 5 without a network (`--stage-only`): the packages load; about 29 s, of which 12 s sending over WiFi; 257 MB on disk.
-- [ ] On that Pi: switched on with a server, as an update, and cut off in the middle of pip.
+- [ ] Enter the trials on a real Pi without a network in `research/HARDWARE-BENCHMARKS.md`, after the last one with the final commit.
+- [ ] On that Pi: switched on with a server.
 - [ ] The server's images in the bundle, `SW_PULL=never`, update and restore from it (the next parts of ROADMAP item 9).
 - [ ] Owner decision: camera packages always in, as built (`--no-camera` leaves them out)?
 - [ ] Owner decision: `--wheels` refuses folders with other versions than the list, as built?

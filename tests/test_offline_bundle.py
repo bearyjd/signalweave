@@ -502,6 +502,18 @@ def test_a_stick_that_cannot_be_read_names_the_file(folder, tmp_path, monkeypatc
     assert why(path).splitlines()[1:] == [f"  {n} cannot be read: Input/output error" for n in (ob.START, ob.LICENSE)]
 
 
+def test_a_list_that_cannot_be_read_is_named_too(folder, tmp_path, monkeypatch):
+    path = made(tmp_path).path
+    real = Path.open
+
+    def failing(self, *a, **k):
+        if self.name == ob.SUMS:
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "open", failing)
+    assert why(path).splitlines()[1:] == ["  SHA256SUMS cannot be read: Input/output error"]
+
+
 def test_what_a_mac_adds_is_told_as_that(folder, tmp_path):
     path = made(tmp_path).path
     (path / "._START.txt").write_text("x")

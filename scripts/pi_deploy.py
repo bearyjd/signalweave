@@ -97,10 +97,16 @@ def release_name(*choices) -> str:
     return "src-" + digest.hexdigest()[:12]
 
 
+def add_bytes(tar: tarfile.TarFile, name: str, data: bytes) -> None:
+    info = tarfile.TarInfo(name)
+    info.size, info.mode = len(data), 0o600
+    tar.addfile(info, io.BytesIO(data))
+
+
 def bundle(node: str, credentials: Path | None, *, remote_settings: bool = False, model: Path | None = None,
-           wheels: tuple[Path, ...] = ()) -> bytes:
+           wheels: tuple[Path, ...] = (), secret: bool = True) -> bytes:
     """What an installation sends: the edge's source, and of the credentials only this node's. Also the packages, for
-    a Pi without internet."""
+    a Pi without internet. Not `secret`: only the certificate, but the other files have to be there."""
     pi_install.check_node(node)
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode="w:gz", dereference=True) as tar:
@@ -114,9 +120,10 @@ def bundle(node: str, credentials: Path | None, *, remote_settings: bool = False
                 path = credentials / name
                 if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
                     raise ValueError(f"{path} is missing or is no plain file")
-                tar.add(path, arcname=f"credentials/{sent_as}", recursive=False)
-        if model:
-            tar.add(model, arcname=pi_install.MODEL, recursive=False)
+                if secret or name == "ca.crt":
+                    tar.add(path, arcname=f"credentials/{sent_as}", recursive=False)
+        if model:  # looked at once more, and exactly that is sent: making an account takes a while
+            add_bytes(tar, pi_install.MODEL, detector_model(model))
         for path in wheels:  # looked at again on the Pi: by the installer and by pip
             try:
                 tar.add(path, arcname=f"wheels/{path.name}", recursive=False)
@@ -131,9 +138,7 @@ def only_installer(settings: list[str]) -> bytes:
     with tarfile.open(fileobj=data, mode="w:gz", dereference=True) as tar:
         tar.add(ROOT / "scripts/pi_install.py", arcname="scripts/pi_install.py")
         if settings:
-            info, text = tarfile.TarInfo("settings.json"), json.dumps(settings).encode()
-            info.size, info.mode = len(text), 0o600
-            tar.addfile(info, io.BytesIO(text))
+            add_bytes(tar, "settings.json", json.dumps(settings).encode())
     return data.getvalue()
 
 
@@ -143,36 +148,33 @@ def asked(given: str) -> str:
     return f"{key}={getpass.getpass(f'{key} (not shown): ')}" if value == "?" else given
 
 
-def detector_model(path: Path) -> Path:
+def detector_model(path: Path) -> bytes:
     if not path.is_file():
         raise ValueError(f"the detector model {path} is missing. "
                          + ("Get it with: python3 scripts/fetch_model.py, or without internet copy it from the folder "
                             "model of a bundle" if path == MODEL else "Copy the bundle again"))
-    if hashlib.sha256(path.read_bytes()).hexdigest() != fetch_model.SHA256:
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != fetch_model.SHA256:
         raise ValueError(f"{path} is damaged or another model. "
                          + ("Delete it and run: python3 scripts/fetch_model.py" if path == MODEL else
                             "Copy the bundle again"))
-    return path
+    return data
 
 
 IN_TMP = """d=$(mktemp -d)
 trap 'rm -rf -- "$d"' EXIT
 """
-# An installation is too much for /tmp, which is often kept in memory. Each has a directory of its own, locked as long
-# as something of it runs: so what others left, by a power cut or a kill, is known and goes first. Only that is done
-# under the lock of the node's directory. If nothing else came into that one, it goes too.
-ON_DISK = """n=$HOME/.local/share/signalweave/NODE
+# An installation is too much for /tmp, which is often kept in memory. Each has a directory of its own, marked, and
+# locked as long as something of it runs. What others left there is cleared by `pi_install.py clear`, never here.
+ON_DISK = f"""n=$HOME/.local/share/signalweave/NODE
+[ ! -L "$n" ] || {{ echo "$n is a link: {pi_install.NOT_OWN}" >&2; exit 1; }}
 mkdir -p "$n"
-exec 8<"$n"
-flock 8
+trap 'rmdir -- "$n" 2>/dev/null || :' EXIT
 d=$(mktemp -d "$n/.unpacked.XXXXXX")
 trap 'rm -rf -- "$d"; rmdir -- "$n" 2>/dev/null || :' EXIT
 exec 9<"$d"
 flock 9
-for old in "$n"/.unpacked*; do
-  [ "$old" = "$d" ] || [ -L "$old" ] || flock -n "$old" rm -rf -- "$old" || :
-done
-exec 8<&-
+: > "$d/{pi_install.MARK}"
 export TMPDIR="$d"
 """
 SILENCE_S = 60
@@ -185,7 +187,7 @@ while select.select([0], [], [], {SILENCE_S})[0]:
         sys.exit()
     sys.stdout.buffer.write(data)
     sys.stdout.buffer.flush()
-sys.exit("Nothing came for {SILENCE_S} seconds: the connection is lost. Nothing was changed")
+sys.exit("Nothing came for {SILENCE_S} seconds: the connection is lost.")
 """
 
 
@@ -198,8 +200,12 @@ def remote(host: str, sent: bytes, arguments: list[str], *, on_disk: str | None 
 umask 077
 trap 'exit 143' TERM HUP INT
 {place}cd "$d"
-{{ {shlex.join(["python3", "-I", "-c", RECEIVE])} && : > .whole; }} | tar xzf - --no-same-owner --no-same-permissions
-[ -e .whole ] || exit 1
+if {{ {shlex.join(["python3", "-I", "-c", RECEIVE])} 2> .why && : > .ended; }} |
+    tar xzf - --no-same-owner --no-same-permissions 2> .tar && [ -e .ended ]; then :; else
+  if [ -s .why ]; then cat .why; else tail -n 3 .tar; fi >&2
+  echo "What was sent did not arrive, or the disk is full. Nothing was changed: repeat the command" >&2
+  exit 1
+fi
 """ + shlex.join(["python3", "-I", "scripts/pi_install.py", *arguments])
     done = subprocess.run([*SSH, host, command], input=sent, stdout=subprocess.PIPE if answer else None)
     if done.returncode == 255:
@@ -318,8 +324,9 @@ def run(args) -> int:
             if args.action == "install":
                 raise ValueError(f"{exc}\nNothing was changed") from None
             fault = exc  # `check` goes on: the Pi has more to say
-    model = detector_model(model) if args.vision and args.action == "install" else None
+    model = model if args.vision and args.action == "install" else None
     if model:
+        detector_model(model)
         given += ["--model", pi_install.MODEL]
     for name in ("vision", "stage_only", "no_check", "no_wait", "replace_credentials", "server_moved", "json"):
         if getattr(args, name):
@@ -328,6 +335,8 @@ def run(args) -> int:
         given += ["--credentials", "credentials"]
     for wanted in args.offer or []:
         given += ["--offer", wanted]
+    if args.action == "install" and (code := on_the_pi(args.host, only_installer([]), ["clear", "--node", args.node])):
+        return code  # it said why: another one is at work, or that is no directory of a node
     if adding:  # last: it restarts the server's stack, so every slip that can be seen here is told before
         if args.wheels and on_the_pi(args.host, bundle(args.node, None), ["packages", "--wheels", args.wheels,
                                                                           *["--vision"] * args.vision]):
@@ -343,10 +352,8 @@ def run(args) -> int:
               "few minutes.", file=sys.stderr)
     else:
         wheels = ()  # `check` only asks for them
-    if model:
-        detector_model(model)  # again: making an account takes a while
     code = on_the_pi(args.host, bundle(args.node, args.credentials, remote_settings=args.remote_settings,
-                                       model=model, wheels=wheels), given,
+                                       model=model, wheels=wheels, secret=args.action == "install"), given,
                      on_disk=args.node if args.action == "install" else None)
     if fault:
         raise ValueError(f"the bundle cannot be used for this Pi. {fault}")

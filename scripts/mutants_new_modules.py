@@ -207,11 +207,11 @@ TARGETS: dict[str, Target] = {
                           ("lines_json", "coverage_json")),
     "offline_bundle": Target("scripts/offline_bundle.py", ("tests/test_offline_bundle.py",)),
     "offline_pi": Target("scripts/pi_install.py", ("tests/test_offline_pi.py",),
-                         ("names", "packages", "processor", "glibc", "fits", "honest", "select", "lacking",
-                          "shut_off", "fill", "unusable", "unfinished", "received", "room", "enrolled", "working",
-                          "or_gone")),
+                         ("names", "packages", "processor", "glibc", "fits", "honest", "select", "from_folder",
+                          "shut_off", "fill", "unusable", "ours", "begun", "discard", "alone", "unfinished",
+                          "leftovers", "own", "clear", "room", "enrolled", "working", "or_gone", "record", "stage")),
     "offline_deploy": Target("scripts/pi_deploy.py", ("tests/test_offline_pi.py",),
-                             ("remote", "ask_the_pi", "from_bundle", "detector_model")),
+                             ("remote", "ask_the_pi", "from_bundle", "detector_model", "bundle")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
@@ -797,6 +797,10 @@ EQUIVALENT: dict[str, str] = {
         "two files that do not depend on each other",
     "offline_bundle:make:swap:print('Downloading from PyPI' + ' and GitHub: about 85 MB' * camera + #1":
         "the message is on its way before the first download either way",
+    "offline_pi:ours:ret:return False#1": "None counts as no for every caller",
+    "offline_pi:room:const:0#1": "a byte does not show in MiB",
+    "offline_pi:stage:swap:replace(dest / 'runtime.json', json.dumps(cfg).encode())#1":
+        "a cut between the two leaves the installer's copy, by which the version is known too",
     "offline_pi:processor:const:2#1": "sys.maxsize is 2**31 - 1 or 2**63 - 1: any limit between tells them apart",
     "offline_pi:processor:const:32#1": "sys.maxsize is 2**31 - 1 or 2**63 - 1: any limit between tells them apart",
     "offline_pi:processor:cmp:sys.maxsize > 2 ** 32#1": "sys.maxsize is never exactly 2**32",
@@ -804,7 +808,7 @@ EQUIVALENT: dict[str, str] = {
     "offline_pi:fill:const:300#1": "one more character of what pip said",
     "offline_pi:fits:const:99#1": "any number that no glibc has stands for a name that asks for none known",
     "offline_pi:honest:const:4#1": "the character after `Tag:` is a space, which is stripped",
-    "offline_pi:lacking:const:2#1": "a third part of the version has no place in the text",
+    "offline_pi:from_folder:const:2#1": "a third part of the version has no place in the text",
     "offline_pi:unusable:const:180#1": "a slightly longer wait for the import",
     "offline_pi:unusable:const:300#1": "one more character of what Python said",
     "offline_pi:room:const:512#1": "an estimate in MiB, off by a five-hundredth",

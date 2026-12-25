@@ -144,8 +144,10 @@ def test_an_install_and_an_update_that_was_cut_off_without_a_network(site):
     assert code == 1 and "does not fit this folder" in err and "Nothing was changed" in err
     second = bundle()
     (tmp / "cut").write_bytes(b"\x1f\x8b\x08")  # the connection ends early
-    (node / ".unpacked.x").mkdir()  # and this is from a power cut before that
-    (node / ".unpacked.x/porch.password").write_text("left")
+    for left in (node / ".unpacked.abc123", node / "releases/src-cut"):  # and this is from a power cut before that
+        left.mkdir()
+        (left / "porch.password").write_text("left")
+        (left / pi_install.MARK).touch()
     code, out, err = go("deploy", *common, "--no-check", "--no-wait", "--bundle", second, cut="yes")
     assert code not in (0, 3) and os.readlink(node / "current") == running and not list(node.glob(".unpacked*"))
     assert os.listdir(node / "releases") == [running.split("/")[1]]

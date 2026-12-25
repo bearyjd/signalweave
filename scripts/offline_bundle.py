@@ -103,8 +103,11 @@ def allowed(name: str) -> bool:
 
 def small_file(path: Path) -> bytes:
     """A text of the bundle, once `present` or lstat said that it is a plain file."""
-    with path.open("rb") as f:
-        data = f.read(SMALL + 1)
+    try:
+        with path.open("rb") as f:
+            data = f.read(SMALL + 1)
+    except OSError as exc:
+        raise Faults("The bundle cannot be used:", [f"{path.name} cannot be read: {exc.strerror}"]) from None
     if len(data) > SMALL:
         raise Faults("The bundle cannot be used:", [f"{path.name} is far too large"])
     return data

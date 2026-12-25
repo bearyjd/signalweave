@@ -29,19 +29,21 @@ def test_what_is_asked_of_pip_on_the_pi(installer, monkeypatch, tmp_path):
         command, status[0], "", "ERROR: a\nERROR: No matching distribution found for attrs"))
     monkeypatch.chdir(tmp_path)
     pi.fill("py", tmp_path, "the list")
-    pi.fill("py", tmp_path, "the list", Path("wheels"))
-    for command in ran:
+    pi.fill("py", tmp_path, "the list", {Path("wheels/a_b-1-py3-none-any.whl"): "0" * 64, Path("w x/c-2-any.whl"): "1"})
+    for command, listing in zip(ran, ("requirements.txt", "wheels.txt"), strict=True):
         assert command[:4] == ["py", "-m", "pip", "install"]
-        assert command[-2:] == ["-r", str(tmp_path / "requirements.txt")]
+        assert command[-2:] == ["-r", str(tmp_path / listing)] and "--find-links" not in command
         assert {"--require-hashes", "--only-binary=:all:"} <= set(command)
-    assert "--no-index" not in ran[0] and "--find-links" not in ran[0]
-    assert "--no-index" in ran[1] and ran[1][ran[1].index("--find-links") + 1] == str(tmp_path / "wheels")
+    assert "--no-index" not in ran[0] and {"--no-index", "--isolated"} <= set(ran[1])
+    assert (tmp_path / "wheels.txt").read_text() == (  # exactly these, and never a directory
+        f"a_b @ file://{tmp_path}/wheels/a_b-1-py3-none-any.whl --hash=sha256:{'0' * 64}\n"
+        f"c @ file://{tmp_path}/w%20x/c-2-any.whl --hash=sha256:1\n")
     assert (tmp_path / "requirements.txt").read_text() == "the list"
     status[0] = 1
     with pytest.raises(ValueError, match="needs internet access.*--bundle.*No matching distribution"):
         pi.fill("py", tmp_path, "")
-    with pytest.raises(ValueError, match="exactly the listed versions.*No matching distribution"):
-        pi.fill("py", tmp_path, "", Path("wheels"))
+    with pytest.raises(ValueError, match="from the folder given.*No matching distribution"):
+        pi.fill("py", tmp_path, "", {Path("w"): "0"})
 
 
 def test_with_or_without_internet_a_version_is_the_same(installer, monkeypatch, tmp_path):
@@ -54,9 +56,10 @@ def test_with_or_without_internet_a_version_is_the_same(installer, monkeypatch, 
     pi.stage(root, args)
     record = (root / "releases/v1/runtime.json").read_bytes()
     args.wheels = tmp_path
+    monkeypatch.setattr(pi, "from_folder", lambda args: ("", {tmp_path / "w": "0"}, ""))
     pi.stage(root, args)  # it is there already, and is the same
     listed = pi.packages(args)
-    assert seen == [(listed, None)] and all(f"{name}==" in listed for name in pi.NEEDS) and "numpy==" not in listed
+    assert seen == [(listed, {})] and all(f"{name}==" in listed for name in pi.NEEDS) and "numpy==" not in listed
     args.vision = True
     assert "numpy==" in pi.packages(args)
     args.vision, args.python = False, Path("/py")
@@ -64,7 +67,7 @@ def test_with_or_without_internet_a_version_is_the_same(installer, monkeypatch, 
     args.python = None
     args.release = "v2"
     pi.stage(root, args)
-    assert seen[1] == (seen[0][0], tmp_path)
+    assert seen[1] == (seen[0][0], {tmp_path / "w": "0"})
     assert (root / "releases/v2/runtime.json").read_bytes() == record.replace(b"/v1/", b"/v2/")
 
 
@@ -120,6 +123,7 @@ def test_a_cut_while_packages_are_installed_leaves_the_running_version(installer
     active(pi, args)
     args.release, args.python, args.wheels = "v2", None, tmp_path
     monkeypatch.setattr(pi.venv, "create", lambda *a, **k: None)
+    monkeypatch.setattr(pi, "from_folder", lambda args: ("", {}, ""))
 
     def fill(python, dest, wanted, wheels):
         (dest / "half").touch()
@@ -366,11 +370,11 @@ def test_what_a_failed_first_install_leaves(installer, monkeypatch):
     with pytest.raises(ValueError, match="no"):
         pi.install(args)
     assert not root.exists()
-    (root / ".unpacked.x").mkdir(parents=True)  # it runs from there: not its own to delete
+    (root / ".unpacked.abc123").mkdir(parents=True)  # it runs from there: not its own to delete
     root.chmod(0o700)
     with pytest.raises(ValueError, match="no"):
         pi.install(args)
-    assert os.listdir(root) == [".unpacked.x"]
+    assert os.listdir(root) == [".unpacked.abc123"]
     monkeypatch.setattr(pi, "stage", real)
     active(pi, args)
     before = sorted(os.listdir(root))
@@ -386,27 +390,115 @@ def test_what_a_failed_first_install_leaves(installer, monkeypatch):
     assert (root / "install.lock").exists()
 
 
-def test_what_a_cut_off_try_left_counts_as_room_and_goes_first(installer, monkeypatch):
+def leave(pi, path, size=0, mark=True):
+    path.mkdir(parents=True)
+    (path / "large").write_bytes(b"x" * size * 2**20)
+    if mark:
+        (path / pi.MARK).touch()
+
+
+def test_what_a_cut_off_try_left_counts_as_room_and_is_cleared(installer, monkeypatch):
     pi, args, root, calls = installer
+    assert pi.clear(root) is None and not root.exists()
     active(pi, args)
-    for name, size in (("releases/v0", 3), (".unpacked.a", 2), (".unpacked.b", 4)):
-        (root / name).mkdir()
-        (root / name / "large").write_bytes(b"x" * size * 2**20)
-    (root / ".unpacked.link").symlink_to(root / "releases/v1")
+    assert not (root / "releases/v1" / pi.MARK).exists()
+    leave(pi, root / "releases/v0", 3)
+    leave(pi, root / ".unpacked.aaaaaa", 2)
+    leave(pi, root / ".unpacked.bbbbbb", 4)
+    (root / ".unpacked.bbbbbb/sub").mkdir()
+    (root / ".unpacked.bbbbbb/link").symlink_to(root / "releases/v1")
     usage = shutil.disk_usage(root)
     with monkeypatch.context() as m:
         m.setattr(pi.shutil, "disk_usage", lambda path: type(usage)(0, 0, 100 * 2**20))
         assert pi.room(root) == 109
-        held = os.open(root / ".unpacked.b", os.O_RDONLY)
-        pi.fcntl.flock(held, pi.fcntl.LOCK_EX)
-        assert pi.room(root) == 105 and pi.received(root) == [root / ".unpacked.a"]  # what is in use is not free soon
-        os.close(held)
-    (root / "releases/v1/runtime.json").rename(root / "kept")
-    assert [path.name for path in pi.unfinished(root)] == ["v0"]  # never the active one
-    (root / "kept").rename(root / "releases/v1/runtime.json")
-    args.release = "v2"
-    pi.stage(root, args)
-    assert sorted(os.listdir(root / "releases")) == ["v1", "v2"]
+        with pi.alone(root / ".unpacked.bbbbbb") as free:  # what is in use is not free soon
+            assert free and pi.room(root) == 105
+            pi.clear(root)
+            assert (root / ".unpacked.bbbbbb").is_dir() and not (root / ".unpacked.aaaaaa").exists()
+            assert os.listdir(root / "releases") == ["v1"]
+        leave(pi, root / "releases/v0", 3)
+        with pi.alone(root / "install.lock"):  # another one may be making it
+            assert pi.room(root) == 104
+            with pytest.raises(BlockingIOError):
+                pi.clear(root)
+            assert (root / "releases/v0").is_dir() and (root / ".unpacked.bbbbbb").is_dir()
+        assert pi.room(root) == 107
+        pi.clear(root)
+        assert pi.room(root) == 100 and not list(root.glob(".unpacked*"))
+    (root / "releases/v1/runtime.json").unlink()
+    (root / "releases/v1" / pi.MARK).touch()
+    pi.clear(root)
+    assert (root / "releases/v1").is_dir()  # never the active one
+
+
+def test_only_what_this_program_made_is_deleted(installer, tmp_path):
+    pi, args, root, calls = installer
+    active(pi, args)
+    kept = [".unpacked", ".unpacked.backups", ".unpacked.abc12", ".unpacked.abc-12", "releases/.hidden"]
+    for name in kept:
+        leave(pi, root / name)
+    for name in (".unpacked.backup", "releases/notes"):
+        leave(pi, root / name, mark=False)
+    leave(pi, root / ".unpacked.lnkmrk", mark=False)
+    (root / ".unpacked.lnkmrk" / pi.MARK).symlink_to(root / "edge.toml")
+    leave(pi, tmp_path / "elsewhere")
+    (root / ".unpacked.linked").symlink_to(tmp_path / "elsewhere")
+    (root / ".unpacked.isfile").touch()
+    before = sorted(root.rglob("*"))
+    pi.clear(root)
+    assert sorted(root.rglob("*")) == before and len(os.listdir(tmp_path / "elsewhere")) == 2
+    (root / "releases").rename(tmp_path / "releases")
+    leave(pi, tmp_path / "releases/v0")
+    (root / "releases").symlink_to(tmp_path / "releases")
+    pi.clear(root)
+    assert (tmp_path / "releases/v0").is_dir()
+
+
+@pytest.mark.parametrize("odd", ["link", "open", "file"])
+def test_a_directory_that_is_not_the_nodes_own_is_refused_first(installer, tmp_path, monkeypatch, capsys, odd):
+    pi, args, root, calls = installer
+    other = tmp_path / "other"
+    leave(pi, other / ".unpacked.saved1")
+    root.parent.mkdir(parents=True)
+    if odd == "link":
+        root.symlink_to(other)
+    elif odd == "open":
+        other.rename(root)
+        root.chmod(0o755)
+    else:
+        root.touch()
+    monkeypatch.setattr(sys, "argv", ["x", "clear", "--node", "sample"])
+    assert pi.main() == 1 and "must be private and owned" in capsys.readouterr().err
+    assert pi.room(root) <= shutil.disk_usage(tmp_path).free // 2**20 + 1
+    assert (root / ".unpacked.saved1/large").exists() or odd == "file"
+
+
+def test_what_an_older_installer_left_is_known_too(installer):
+    pi, args, root, calls = installer
+    active(pi, args)
+    old = root / "releases/v0"
+    leave(pi, old, mark=False)
+    (old / "scripts").mkdir()
+    (old / "scripts/pi_install.py").touch()  # that one copied itself first
+    pi.clear(root)
+    assert os.listdir(root / "releases") == ["v1"]
+
+
+def test_what_is_deleted_loses_its_mark_last(installer, monkeypatch, tmp_path):
+    pi, *_ = installer
+    leave(pi, tmp_path / "x", mark=False)
+    (tmp_path / "x/sub").mkdir()
+    (tmp_path / "x/runtime.json").touch()
+
+    def cut(path):
+        raise KeyboardInterrupt
+    for place, step in ((Path, "unlink"), (Path, "iterdir"), (pi.shutil, "rmtree")):  # cut at each step
+        with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+            m.setattr(place, step, lambda path, **k: cut(path))
+            pi.discard(tmp_path / "x")
+        assert pi.ours(tmp_path / "x") and (tmp_path / "x/runtime.json").exists() == (step == "unlink")
+    pi.discard(tmp_path / "x")
+    assert not (tmp_path / "x").exists()
 
 
 def test_a_version_whose_packages_do_not_work_is_not_kept_and_not_used_again(installer, monkeypatch, tmp_path):
@@ -510,13 +602,18 @@ def test_add_asks_about_the_folder_on_the_pi_before_it_makes_an_account(installe
     monkeypatch.setattr(pi_deploy, "add_account", lambda *a: done.append("account"))
     given = pi_deploy.parser().parse_intermixed_args
     words = ["--host", "user@pi", "--env-file", str(server(args, tmp_path)), "--node", "sample", "--wheels", "/w"]
+    assert pi_deploy.run(given(["add", *words, "--no-check"])) == 1
+    assert done == [["clear", "--node", "sample"]]  # it says why, and nothing follows
+    monkeypatch.setattr(pi_deploy, "on_the_pi",
+                        lambda host, data, words, **k: done.append(words) or status[0] * (words[0] == "packages"))
+    done.clear()
     with pytest.raises(ValueError, match="/w on the Pi cannot be used.*Nothing was changed"):
         pi_deploy.run(given(["add", *words, "--no-check"]))
-    assert done == [["packages", "--wheels", "/w"]]
+    assert done == [["clear", "--node", "sample"], ["packages", "--wheels", "/w"]]
     status[0] = 0
     done.clear()
     assert pi_deploy.run(given(["add", *words])) == 0
-    assert done[:2] == [["packages", "--wheels", "/w"], "account"] and done[2][0] == "install"
+    assert done[1:3] == [["packages", "--wheels", "/w"], "account"] and done[3][0] == "install"
     (tmp_path / "w").mkdir()
     monkeypatch.setattr(sys, "argv", ["x", "packages", "--wheels", str(tmp_path / "w"), "--vision"])
     assert pi.main() == 1 and "for: attrs " in (said := capsys.readouterr().err) and "numpy" in said
@@ -558,18 +655,31 @@ def test_a_computer_that_falls_silent_keeps_nobody_out(shell, end):
         silent.send_signal(signal.SIGTERM)
     assert silent.wait(20) != 0
     out, err = silent.stdout.read(), silent.stderr.read()
-    assert b"Nothing came for 4 seconds" in err and not out and not node.exists()
+    assert not out and not node.exists()
+    if end == "silence":  # that first, and nothing of tar's
+        assert err.startswith(b"Nothing came for 4 seconds") and len(err.splitlines()) == 2
 
 
-def test_every_install_clears_what_a_killed_one_left(shell):
+def test_what_does_not_arrive_whole_is_told_in_words(shell, capfd):
     pi_deploy, node, commands = shell
-    for name in (".unpacked", ".unpacked.old"):
-        (node / name).mkdir(parents=True)
-        (node / name / "porch.password").write_text("left")
-    (node / ".unpacked.link").symlink_to(node.parent)
-    (node / "kept").touch()
-    assert pi_deploy.remote("pi", b"no archive", ["probe"], on_disk="porch")[0] != 0
-    assert sorted(os.listdir(node)) == [".unpacked.link", "kept"]
+    whole = pi_deploy.only_installer([])
+    for data in (b"no archive", b"", whole[:len(whole) // 2]):
+        assert pi_deploy.remote("pi", data, ["probe"], on_disk="porch")[0] == 1
+        assert capfd.readouterr().err.endswith(
+            "What was sent did not arrive, or the disk is full. Nothing was changed: repeat the command\n")
+        assert not node.exists()
+
+
+def test_a_linked_node_is_left_alone(shell, tmp_path, capfd):
+    pi_deploy, node, commands = shell
+    (tmp_path / "other/.unpacked.backup").mkdir(parents=True)
+    (tmp_path / "other/.unpacked.backup/saved").touch()
+    node.parent.mkdir(parents=True)
+    node.symlink_to(tmp_path / "other")
+    assert pi_deploy.remote("pi", pi_deploy.only_installer([]), ["probe"], on_disk="porch")[0] == 1
+    assert "is a link" in capfd.readouterr().err
+    assert os.listdir(tmp_path / "other") == [".unpacked.backup"] and node.is_symlink()
+    assert os.listdir(tmp_path / "other/.unpacked.backup") == ["saved"]
 
 
 def test_every_install_is_received_below_the_node(installer, monkeypatch, tmp_path):
@@ -580,7 +690,7 @@ def test_every_install_is_received_below_the_node(installer, monkeypatch, tmp_pa
     for action in ("install", "check"):
         pi_deploy.run(pi_deploy.parser().parse_intermixed_args(
             [action, "--host", "pi", "--env-file", str(server(args, tmp_path)), "--node", "sample"]))
-    assert places == ["sample", None]
+    assert places == [None, "sample", None]  # clear, install; check
 
 
 def test_no_setting_of_the_machine_takes_pip_elsewhere(installer, monkeypatch, tmp_path):
@@ -621,10 +731,12 @@ def test_no_setting_of_the_machine_takes_pip_elsewhere(installer, monkeypatch, t
     listed = f"tiny==1 --hash=sha256:{pi.file_hash(wheels / 'tiny-1-py3-none-any.whl')}\n"
     gone = "gone==1 --hash=sha256:" + "0" * 64 + "\n"
     try:
-        pi.fill(python, tmp_path, listed, wheels)
+        # a file that lies about what it is, and that pip would take first if it saw the directory
+        shutil.copy(wheels / "tiny-1-py3-none-any.whl", wheels / "tiny-1-1-py3-none-any.whl")
+        pi.fill(python, tmp_path, listed, {wheels / "tiny-1-py3-none-any.whl": listed.split(":")[1].strip()})
         assert not asked and subprocess.run([python, "-c", "import tiny"]).returncode == 0
-        with pytest.raises(ValueError, match="exactly the listed versions"):
-            pi.fill(python, tmp_path, gone, wheels)
+        with pytest.raises(ValueError, match="from the folder given.*HASH"):
+            pi.fill(python, tmp_path, listed, {wheels / "tiny-1-py3-none-any.whl": "0" * 64})
         assert not asked
         with pytest.raises(ValueError, match="needs internet access"):
             pi.fill(python, tmp_path, gone)
@@ -654,3 +766,244 @@ def test_where_to_get_the_model_from(installer, monkeypatch, tmp_path):
         path.write_bytes(b"x")
         with pytest.raises(ValueError, match=damaged):
             pi_deploy.detector_model(path)
+
+
+def test_pip_is_given_what_was_looked_at_and_nothing_beside_it(installer, monkeypatch, tmp_path):
+    pi, args, root, calls = installer
+    wheels, sound = tmp_path / "wheels", "a-1-cp313-cp313-manylinux_2_17_aarch64.whl"
+    wheels.mkdir()
+    (wheels / sound).write_bytes(packed(sound))
+    liar = wheels / "a-1-cp313-cp313-manylinux_2_28_aarch64.whl"
+    liar.write_bytes(packed(liar.name, "a-1-cp313-cp313-manylinux_2_28_x86_64.whl"))
+    (tmp_path / "list").write_text(f"a==1 --hash=sha256:{pi.file_hash(wheels / sound)} "
+                                   f"--hash=sha256:{pi.file_hash(liar)}\n")
+    monkeypatch.setattr(pi, "SOURCE", tmp_path)
+    monkeypatch.setattr(pi, "LOCK", "list")
+    monkeypatch.setattr(pi, "names", lambda vision: ("a",))
+    monkeypatch.setattr(pi, "processor", lambda: "aarch64")
+    monkeypatch.setattr(pi, "glibc", lambda: 41)
+    monkeypatch.setattr(pi.sys, "version_info", (3, 13, 0))
+    monkeypatch.setattr(pi, "source_files", lambda: [])
+    monkeypatch.setattr(pi, "unusable", lambda *a: "")
+    monkeypatch.setattr(pi.venv, "create", lambda *a, **k: None)
+    given = []
+    monkeypatch.setattr(pi, "fill", lambda python, dest, wanted, files: given.append(files))
+    args.python, args.wheels = None, wheels
+    assert pi.stage(root, args)
+    assert given == [{wheels / sound: pi.file_hash(wheels / sound)}]
+    (wheels / sound).unlink()
+    args.release, args.no_check = "v2", True
+    with pytest.raises(ValueError, match="under its own name, for: a 1"):  # no option goes past it
+        pi.stage(root, args)
+    assert len(given) == 1 and not (root / "releases/v2").exists()
+    monkeypatch.setattr(pi, "unusable", lambda *a: "broken")
+    args.release = "v1"
+    with pytest.raises(ValueError, match="under its own name"):  # looked at before the old one goes
+        pi.stage(root, args)
+    assert (root / "releases/v1/runtime.json").exists()
+
+
+def test_a_directory_of_somebody_else_is_no_version_to_make_anew(installer):
+    pi, args, root, calls = installer
+    leave(pi, root / "releases/v1", mark=False)
+    with pytest.raises(ValueError, match="nothing shows that this program made it"):
+        pi.stage(root, args)
+    assert (root / "releases/v1/large").exists()
+    (root / "releases/v1/large").unlink()  # cut off before the mark
+    assert pi.stage(root, args)
+
+
+def test_room_can_be_asked_while_files_vanish(installer, monkeypatch):
+    pi, args, root, calls = installer
+    active(pi, args)
+    leave(pi, root / ".unpacked.abc123", 2)
+    monkeypatch.setattr(pi.os, "walk", lambda path: [(str(path), [], ["large", "gone"])])
+    usage = shutil.disk_usage(root)
+    monkeypatch.setattr(pi.shutil, "disk_usage", lambda path: type(usage)(0, 0, 0))
+    assert pi.room(root) == 2
+
+
+def test_a_damaged_version_does_not_blame_the_settings(installer, monkeypatch):
+    pi, args, root, calls = installer
+    active(pi, args)
+    real, own = pi.runtime, str(root / "releases/v1/venv/bin/python")
+    ended = [3, "ImportError: libssl.so: file too short"]
+    monkeypatch.setattr(pi.subprocess, "run", lambda command, **k: subprocess.CompletedProcess(command, ended[0], "",
+                                                                                                ended[1]))
+    monkeypatch.setattr(pi.ssl, "create_default_context", lambda **k: None)
+    monkeypatch.setattr(pi, "runtime", lambda *a, **k: (own, real(*a, **k)[1]))
+    way = "version v1 .*rollback.*--release NAME"
+    with pytest.raises(ValueError, match="file too short.*rollback.*--release NAME") as told:
+        pi.validate(root, "v1", "sample")
+    assert not isinstance(told.value, pi.BadConfig)
+    ended[:] = [1, "ModuleNotFoundError: No module named 'cv2'"]
+    with pytest.raises(ValueError, match=way):
+        pi.validate(root, "v1", "sample")
+    ended[:] = [1, "ValueError: bad sensor"]
+    with pytest.raises(pi.BadConfig, match="edge.toml: ValueError: bad sensor"):
+        pi.validate(root, "v1", "sample")
+
+    def absent(*a, **k):
+        raise FileNotFoundError(2, "No such file or directory")
+    monkeypatch.setattr(pi.subprocess, "run", absent)
+    with pytest.raises(ValueError, match=way):
+        pi.validate(root, "v1", "sample")
+    monkeypatch.setattr(pi, "runtime", real)
+    source = next(p for p in (root / "releases/v1/apps").rglob("*.py"))
+    source.write_text("changed")
+    with pytest.raises(ValueError, match=way):
+        pi.runtime(root, "v1", "sample")
+    with pytest.raises(ValueError, match="source differs.*rollback"):
+        pi.stage(root, args)
+    source.unlink()
+    with pytest.raises(ValueError, match="source differs.*rollback"):
+        pi.stage(root, args)
+    (root / "releases/v1/runtime.json").unlink()
+    with pytest.raises(ValueError, match=way):
+        pi.stage(root, args)
+
+
+def test_check_sends_no_secret(installer, monkeypatch):
+    import io
+    import tarfile
+
+    import pi_deploy
+    pi, args, root, calls = installer
+    (args.credentials / "commands").mkdir()
+    (args.credentials / "commands/sample.key").write_text("k" * 64)
+
+    def sent(**k):
+        with tarfile.open(fileobj=io.BytesIO(pi_deploy.bundle("sample", args.credentials, remote_settings=True,
+                                                              **k))) as tar:
+            return {name for name in tar.getnames() if name.startswith("credentials/")}
+    assert sent(secret=False) == {"credentials/ca.crt"}
+    assert sent() == {"credentials/ca.crt", "credentials/sample.password", "credentials/sample.key"}
+    with tarfile.open(fileobj=io.BytesIO(pi_deploy.bundle("sample", None))) as tar:
+        assert {"scripts/pi_install.py", pi.LOCK} <= set(tar.getnames())
+    with pytest.raises(ValueError):
+        pi_deploy.bundle("../x", None)
+    (args.credentials / "ca.crt").write_bytes(b"x" * 65536)
+    sent()
+    (args.credentials / "ca.crt").write_bytes(b"x" * 65537)
+    with pytest.raises(ValueError, match="ca.crt is missing or is no plain file"):
+        sent()
+    (args.credentials / "ca.crt").write_bytes(b"x")
+    (args.credentials / "sample.password").rename(args.credentials / "away")
+    with pytest.raises(ValueError, match="sample.password is missing"):
+        sent(secret=False)
+    (args.credentials / "away").rename(args.credentials / "sample.password")
+    asked = []
+    monkeypatch.setattr(pi_deploy, "bundle", lambda *a, **k: asked.append(k["secret"]) or b"")
+    monkeypatch.setattr(pi_deploy, "on_the_pi", lambda *a, **k: 0)
+    for action in ("check", "install"):
+        pi_deploy.run(pi_deploy.parser().parse_args([action, "--host", "pi", "--node", "sample", "--broker",
+                                                     "192.0.2.1", "--credentials", str(args.credentials)]))
+    assert asked == [False, True]
+
+
+def test_a_full_disk_leaves_no_empty_node(shell, monkeypatch, tmp_path):
+    pi_deploy, node, commands = shell
+    tools = tmp_path / "full"
+    tools.mkdir()
+    (tools / "mktemp").write_text("#!/bin/sh\necho 'No space left on device' >&2\nexit 1\n")
+    (tools / "mktemp").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+    assert pi_deploy.remote("pi", pi_deploy.only_installer([]), ["probe"], on_disk="porch")[0] == 1
+    assert not node.exists()
+
+
+@pytest.mark.parametrize("damage", ["no record", "no JSON", "half a record", "source"])
+def test_the_ways_out_of_a_damaged_version_work(installer, damage):
+    pi, args, root, calls = installer
+    active(pi, args)
+    v1 = root / "releases/v1"
+    if damage == "source":
+        (v1 / "scripts/pi_install.py").write_text("x")
+    elif damage == "no record":
+        (v1 / "runtime.json").unlink()
+    else:
+        (v1 / "runtime.json").write_text("{" if damage == "no JSON" else "{}")
+    with pytest.raises(ValueError, match="rollback.*--release NAME"):
+        pi.install(args)
+    args.release = "v2"
+    assert pi.install(args)["release"] == "v2" and os.readlink(root / "current") == "releases/v2"
+    args.release = "v3"
+    pi.install(args)
+    (root / "releases/v3/runtime.json").unlink()
+    args.action = "rollback"
+    assert pi.install(args)["release"] == "v2"
+
+
+def test_only_a_private_node_and_a_real_lock_are_looked_into(installer, monkeypatch, tmp_path):
+    pi, args, root, calls = installer
+    usage = shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(pi.shutil, "disk_usage", lambda path: type(usage)(0, 0, 0))
+    leave(pi, root / ".unpacked.abc123", 2)
+    leave(pi, root / "releases/v0", 3)
+    root.chmod(0o755)
+    assert pi.room(root) == 0  # nothing would be cleared there
+    root.chmod(0o700)
+    assert pi.room(root) == 2  # no lock: nobody knows what works on the versions
+    (tmp_path / "lock").touch()
+    (root / "install.lock").symlink_to(tmp_path / "lock")
+    assert pi.room(root) == 2
+    (root / "install.lock").unlink()
+    (root / "install.lock").touch()
+    assert pi.room(root) == 5
+
+
+def test_a_version_is_neither_a_link_nor_another_one(installer, tmp_path):
+    pi, args, root, calls = installer
+    assert pi.stage(root, args) and not pi.stage(root, args)
+    args.port += 1
+    with pytest.raises(ValueError, match="different content or settings"):
+        pi.stage(root, args)
+    args.port -= 1
+    (root / "releases/v1").rename(tmp_path / "v1")
+    (root / "releases/v1").symlink_to(tmp_path / "v1")
+    with pytest.raises(ValueError, match="local release directory"):
+        pi.stage(root, args)
+    (root / "releases/v1").unlink()
+    (tmp_path / "v1").rename(root / "releases/v1")
+    (root / "releases").rename(tmp_path / "releases")
+    (root / "releases").symlink_to(tmp_path / "releases")
+    with pytest.raises(ValueError, match="local release directory"):
+        pi.stage(root, args)
+
+
+def test_a_version_can_be_deleted_on_a_full_disk(installer, monkeypatch):
+    pi, args, root, calls = installer
+    leave(pi, root / "x", mark=False)
+
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(Path, "touch", full)
+    pi.discard(root / "x")
+    assert not (root / "x").exists()
+
+
+@pytest.mark.parametrize("ready", [False, True])
+def test_a_cut_while_a_version_is_deleted_is_repaired_by_repeating(installer, monkeypatch, ready):
+    pi, args, root, calls = installer
+    pi.stage(root, args)
+    args.python = None
+    monkeypatch.setattr(pi, "packages", lambda args: "")
+    monkeypatch.setattr(pi.venv, "create", lambda *a, **k: None)
+    monkeypatch.setattr(pi, "fill", lambda *a: None)
+    monkeypatch.setattr(pi, "unusable", lambda *a: "")
+    v1 = root / "releases/v1"
+    pi.discard(v1)
+    pi.stage(root, args)
+    if not ready:
+        (v1 / "runtime.json").unlink()
+    real, broken = pi.shutil.rmtree, ["broken"]
+    monkeypatch.setattr(pi, "unusable", lambda *a: broken.pop() if broken else "")
+
+    def cut(path):
+        real(path)
+        raise KeyboardInterrupt
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        m.setattr(pi.shutil, "rmtree", cut)
+        pi.stage(root, args)
+    broken.clear()
+    assert pi.stage(root, args) and pi.record(v1)

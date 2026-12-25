@@ -460,8 +460,8 @@ Set the server's clock **before** you make certificates. `timedatectl` on a Pi s
 
 ### A Pi without internet
 
-**Experimental, hardware-dependent.** Tried on an ordinary computer cut off from every network. On one Raspberry Pi 5 without a network of
-its own a version with the camera packages was prepared, and the packages loaded; it was not switched on there.
+**Experimental, hardware-dependent.** Tried on an ordinary computer cut off from every network. What was measured on a Pi is in
+[HARDWARE-BENCHMARKS.md](../research/HARDWARE-BENCHMARKS.md); what is not there was not shown.
 
 Everything that a Pi needs from the internet, also for a camera, is collected once in a folder, the *bundle*. The server sends
 it to each Pi. The bundle does not have the server's own image or the source: the server is installed and updated as usual.
@@ -512,7 +512,7 @@ between the two.
 - `add` runs the server's setup to make the account. So it stops, before the Pi is changed, if `signalweave.env` has a line
   [that is not written plainly](DEPLOYMENT.md), or if the server's address is not private (add `--allow-public-bind` if that is meant).
 - **After each update** of the server's folder you need a new bundle, made from that version.
-- **After a cut** (power, network, a closed laptop) repeat the command. What was left is cleared first. A connection that falls silent
+- **After a cut** (power, network, a closed laptop) repeat the command. What was left is cleared before anything is sent. A connection that falls silent
   while the packages are sent is given up after a minute and keeps no other install waiting.
 - **Your own index or proxy** (`pip.conf`, `PIP_…`, `https_proxy`) counts for `make` and for installs with internet; the hashes are asked for there
   too. With `--bundle` or `--wheels` every such setting of the Pi is ignored, and pip looks nowhere else.
