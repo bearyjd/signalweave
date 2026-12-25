@@ -49,7 +49,9 @@ class Target:
 TARGETS: dict[str, Target] = {
     "alertrules": Target("apps/core/signalweave_core/alertrules.py",
                          ("tests/test_lines.py", "tests/test_alert_rules.py", "tests/test_gaps_alert_rules.py",
-                          "tests/test_alert_viewer.py", "tests/test_viewer_zones.py")),
+                          "tests/test_alert_viewer.py", "tests/test_viewer_zones.py", "tests/test_gaps_alertrules.py",
+                          "tests/test_alert_delivery.py", "tests/test_gaps_alert_delivery.py",
+                          "tests/test_coverage_shown.py")),
     "delivery": Target("apps/core/signalweave_core/delivery.py",
                        ("tests/test_alert_delivery.py", "tests/test_gaps_alert_delivery.py",
                         "tests/test_coverage_shown.py")),
@@ -444,6 +446,14 @@ EQUIVALENT: dict[str, str] = {
     "cameras:_descriptions:bool:zone and meta['points']#1": "core refuses points without a name, and a count with one",
     "alertrules:AlertRules._fast:const:19#1":
         "7 days ago to the second: it matters only for a record of that very second",
+    "alertrules:AlertRules.problems_stored:const:16#1":
+        "a longer fingerprint: it is only compared with others that were made the same way",
+    "alertrules:AlertRules._note_quiet:const:2#1":
+        "old quiet hours are kept a day longer: a message looks back two days (and 24 seconds) at the most",
+    "alertrules:AlertRules._note_quiet:cmp:wall - parse_ts(s[0]) < timedelta(hours=2 * LATE_H)#1":
+        "quiet hours that ended two days ago to the microsecond",
+    "alertrules:AlertRules._note_quiet:const:49#1":
+        "one more is kept: the limit only bounds the row, and is above what anybody changes in two days",
     "problems:_Spans.__init__:cmp:s < e#1":
         "a span without length adds nothing",
     "problems:_Spans.overlap:cmp:a < b#1":
