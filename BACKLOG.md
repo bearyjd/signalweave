@@ -1139,3 +1139,13 @@
 - [ ] Owner decision: offer it to new installs during set-up. Recommended: not before it was used for some weeks.
 - [ ] Owner decision: a QR code, if typing the key turns out to be a nuisance.
 - [ ] A session made while the clock was far ahead lasts until that time (as before the second step). The browser drops its cookie after 12 hours.
+
+### A Pi without internet (2026-12-25, branch `feat/offline-pi`, experimental, ADR-0039)
+- [x] `scripts/offline_bundle.py` (`make --nodes-only`, `check`), `pi_deploy.py --bundle`, `--wheels` with hashes and a camera. `tests/test_offline_bundle.py`,
+  `tests/test_offline_pi.py`; `tests/test_offline_install.py` installs and updates for real in a sandbox without a network (amd64).
+- [x] The trials on a real Pi without a network are in `research/HARDWARE-BENCHMARKS.md` (prepared, never switched on).
+- [ ] On that Pi: switched on with a server.
+- [ ] The server's images in the bundle, `SW_PULL=never`, update and restore from it (the next parts of ROADMAP item 9).
+- [ ] Owner decision: camera packages always in, as built (`--no-camera` leaves them out)?
+- [ ] Owner decision: `--wheels` refuses folders with other versions than the list, as built?
+- [ ] Owner decision: a signing key. Until then a bundle proves only what ADR-0039 says.

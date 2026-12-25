@@ -106,6 +106,13 @@ for p in $(grep == infrastructure/docker/constraints.txt); do
 done
 ```
 
+`scripts/offline_bundle.py make` does the same for the packages of a node, with the hashes of `requirements-vision.txt` (for Python 3.13 and
+3.11), and fails if one is missing.
+
+### Bundles for Pis without internet (experimental)
+`python3 scripts/offline_bundle.py make --nodes-only` from the committed version ([guide](INSTALL.md#a-pi-without-internet)). None is published. A bundle is
+**not signed** (ADR-0039): give its fingerprint to the people who use it by another way than the bundle itself, and never in the same place.
+
 ## Moving the pins
 Images are pinned by the digest of the **multi-architecture index**. A single-platform digest would
 build on a PC and fail on the Pi. Check before committing a new one:
@@ -186,4 +193,4 @@ each node set a podman `policy.json` with a `sigstoreSigned` entry for that publ
 between cosign versions and the podman on the nodes must read the signature format that version writes: check both
 before relying on any of this.
 The camera
-detector model is checksum-pinned in `scripts/fetch_model.py`.
+detector model is checksum-pinned in `scripts/fetch_model.py`, and so is its licence, which goes into a bundle beside it. Both have to move together.

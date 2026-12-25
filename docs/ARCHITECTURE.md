@@ -2162,3 +2162,53 @@ first, because an older core refuses it. It is what the editor goes by now: one 
 **Reviewed** by two other Claude agents, whose findings are worked in. Codex declined to review with its security notice.
 
 **Cost of reversing.** Low: take the lines away. Stored crossings expire with the other events.
+
+### ADR-0039: A Pi without internet is installed from a folder that vouches for damage, not for its maker
+
+**Accepted for building** (2026-12-25; the owner has not yet answered the questions marked below), experimental.
+
+**Context.** Installing a node downloads its Python packages, and for a camera the detector model. On a closed network there was only `--wheels`: a directory that somebody collected
+by hand, with whatever versions it had, without a hash check and without the camera packages. There is no signing key, and nobody has decided who would hold one (ADR-0013).
+
+**Decision.**
+1. *One folder*, made by `scripts/offline_bundle.py make --nodes-only` from a committed version: the packages, the model with its licence, `bundle.json`, `START.txt` and `SHA256SUMS`.
+   Plain files without links, readable by `sha256sum -c`. It says nothing about who made it or where.
+2. *The source decides what is right.* Packages and model must have the hashes that the source folder on the server names. The bundle's own list finds damage; it does not decide
+   what may be installed. pip asks for the same hashes again on the Pi.
+3. *Checked before the first change*, every fault named: the list, the hashes, the format, the parts, the version of the folder, then the Pi's Python, processor and room. No option skips
+   it and nothing falls back to the internet. Names are held against fixed patterns, and no text of the bundle is used as a path or a command.
+4. *The same version, however it came.* The name of a release and its record do not depend on where the packages came from.
+5. `--wheels` asks for the same hashes (**owner to confirm**: directories collected by the old guide are refused).
+6. The camera packages are in it unless `--no-camera` is given (**owner to confirm**): nobody should find out on site that they are missing.
+7. The version of the bundle has to be that of the folder, though packages of a neighbouring version would often be the same: one rule, which also holds once the server's images are in it.
+8. *A package is what it was built for, not what it is called.* pip chooses by the file name, and the list has one pool of hashes for all files of a package: two with exchanged names
+   pass both. So the `Tag:` lines inside have to be those of the name, and fit the Pi's Python, processor and C library, on the server and again on the Pi.
+9. *pip on the Pi reaches nothing.* `--no-index` alone leaves `find-links` of a `pip.conf` or a variable: no such setting and no proxy is passed on. It gets exactly the files
+   that were looked at and never the folder, where it could take another by its name. Online and in `make` they count, because
+   a site may need its own index; the hashes hold there too.
+10. *Each install is received in a directory of its own* below the node's (`/tmp` is often kept in memory), locked while something of it runs. So a computer that falls silent blocks nobody,
+    and what is left over is known. It counts as free space, and is cleared by a short command of its own before anything is received, so that the space is there. Of what a cut left, only a directory with the
+    name and the mark that this program gives, of this account and no link, is deleted (a version that an older installer began has no mark, and goes only if it is the very one that is being installed). The lock of the installation is held by every program that it starts, so a pip that outlives it is not disturbed. The installation itself is one at a time.
+11. *A version is kept only if its packages load.* One that was made in this run and does not start goes; one that never ran and does not work is made again.
+
+**What a bundle without a signature proves**
+
+| Claim | True? | Because |
+|---|---|---|
+| No file was damaged on the way | yes | `SHA256SUMS` |
+| Nobody changed it on the way | **only** if the fingerprint was compared, and came by another way than the bundle | who changes a file can write a new list |
+| The packages and the model are the ones that the source names | yes, as far as the source folder on the server is trusted | their hashes are in the source |
+| It was made from the version that it names | **no** | that is a text that anyone can write. It has to fit the folder, no more |
+| It comes from the SignalWeave project, or from the person you think | **no** | that needs a signature |
+
+The fingerprint is the first 20 characters of the SHA-256 of `SHA256SUMS`: 80 bits, too many for somebody to make a second bundle with the same ones, few enough to read out by phone. The
+words follow from this: `check` says "Every file is as it was when the bundle was made. This does not say who made it", and never "verified" or "authentic".
+
+**Rejected.** *A single archive:* a damaged part has no name, and it needs the space twice. *A question "does it match? y/n":* people press y. *A key made for this only:* a signature that
+nobody can check against a known key says less than it seems to. *Trying the internet when a part is missing:* on a closed network that is the one thing that must not happen.
+
+**Limits.** Hardware-dependent. What was measured on a Pi is in research/HARDWARE-BENCHMARKS.md. `python3-venv` has to be on the Pi. Packages are
+sent in full with every install, also if the version is there already. Between the check and the use somebody with access to the folder can change it: a changed package is refused on the Pi, and
+of the detector model exactly the bytes are sent whose hash was looked at. Server and broker images, updates and restores are not covered yet.
+
+**Cost of reversing.** Low: the online install is unchanged. Whoever has bundles needs a new one if the format changes; an unknown format is refused by name.
