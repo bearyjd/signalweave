@@ -432,29 +432,113 @@ def test_ctrl_c_is_not_told_as_a_program_that_cannot_start(monkeypatch, ctrl_c_w
     assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
 
 
-def test_how_an_image_comes_back(tmp_path, monkeypatch):
-    """Always the same one, and built from its commit: not from what lies in the folder now."""
-    for other in ("kept-" + "1" * 12, "1.2-nogit", "1.2-" + "a" * 12 + "-changed"):
-        assert "build" not in si.regain("podman", f"signalweave:{other}", tmp_path)
-    root = tmp_path / "the folder"
-    (root / "infrastructure/docker").mkdir(parents=True)
-    (root / "infrastructure/docker/Dockerfile.python").write_text("FROM x\n")
-    (root / "apps").mkdir()
-    (root / "apps/a.py").write_text("old\n")
-    git(root, "init", "-q")
-    git(root, "add", "-A")
-    git(root, "commit", "-qm", "x")
-    commit = git(root, "rev-parse", "HEAD").strip()[:12]
-    (root / "apps/a.py").write_text("new\n")
-    (root / "apps/extra.py").write_text("extra\n")
-    name = f"localhost/signalweave:1.2-{commit}"
-    commands = "\n".join(si.regain("podman", name, root).split("\n")[1:])
-    (tmp_path / "podman").write_text('#!/bin/sh\necho "$1 $2 $3 $4 $5 $6"\nfor last; do :; done\n'
-                                     '[ -f "$8" ] && cd "$last" && cat apps/*\n')
-    (tmp_path / "podman").chmod(0o755)
-    done = subprocess.run(["sh", "-ec", commands], capture_output=True, text=True, cwd=tmp_path, env={
-        **os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "TMPDIR": str(tmp_path)})
-    assert done.stdout == f"build --no-cache -t {name} --build-arg SW_VERSION=1.2-{commit}\nold\n", done.stderr
+def test_how_an_image_comes_back():
+    """Always the same one: never "write another one into the settings"."""
+    for other in ("signalweave:kept-" + "1" * 12, "signalweave:1.2-nogit", "signalweave:1.2-" + "a" * 12 + "-changed"):
+        assert si.regain("docker", other) == (
+            f"Get {other} back: load it from a copy (docker load). Then run this again.")
+    name = "localhost/signalweave:1.2-" + "a" * 12
+    assert si.regain("podman", name).endswith(f"\n    python3 scripts/offline_bundle.py image {name}")
+
+
+@pytest.fixture
+def lost(maker, monkeypatch):
+    """(a machine with the source and no server image, the name of the image of the first commit)."""
+    host = si.Host()
+    monkeypatch.setattr(ob.signalweave_init, "engine_of", lambda host: ("podman", ["podman-compose"]))
+    monkeypatch.setattr(ob, "ROOT", maker)
+    version = si.source_version(host, maker)
+    images = {}
+
+    def run(cmd, *a, really=host.run, **k):
+        if cmd[:3] == ["podman", "image", "inspect"] and "Id" in cmd[4]:
+            return (0, images[cmd[5]] + "\n") if cmd[5] in images else (125, "")
+        if cmd[:3] == ["podman", "image", "exists"]:
+            return 0 if cmd[3] in images else 1, ""
+        if cmd[:2] == ["podman", "tag"]:
+            images[cmd[3]] = cmd[2]
+            return 0, ""
+        if cmd[:2] == ["podman", "image"] and cmd[5] in images:
+            return really([*cmd[:5], images[cmd[5]]], *a, **k)
+        return really(cmd, *a, **k)
+    host.run = run
+    monkeypatch.setattr(ob.signalweave_init, "Host", lambda: host)
+    return SimpleNamespace(host=host, images=images, root=maker, version=version, name=f"signalweave:{version}")
+
+
+def again(name):
+    return ob.run(ob.parser().parse_args(["image", name]))
+
+
+def test_a_lost_image_is_built_from_its_own_commit(lost, tmp_path, capsys):
+    """Whatever the folder has become since, and whatever else has that name for git."""
+    old = git(lost.root, "rev-parse", "HEAD").strip()
+    (lost.root / "scripts").mkdir(exist_ok=True)
+    (lost.root / "scripts/new.py").write_text("of a later commit\n")
+    git(lost.root, "add", "-A")
+    git(lost.root, "commit", "-qm", "later")
+    git(lost.root, "tag", old[:12])
+    git(lost.root, "branch", lost.version.split("-")[1])
+    (lost.root / "scripts/added.py").write_text("not in git\n")
+    (lost.root / ".git/info").mkdir(exist_ok=True)
+    (lost.root / ".git/info/attributes").write_text("compose.secure.yml export-ignore\n")
+    assert again(lost.name) == 0 and "is here again" in capsys.readouterr().out
+    context = tmp_path / "tools/context"
+    assert (context / "compose.secure.yml").exists() and not (context / "scripts/new.py").exists()
+    assert not (context / "scripts/added.py").exists()
+    assert list(lost.images) == [lost.name]
+    said = (tmp_path / "tools/said").read_text()
+    assert f"--build-arg SW_VERSION={lost.version}" in said
+    (tmp_path / "tools/said").write_text("")
+    assert again(lost.name) == 0 and "is here already" in capsys.readouterr().out
+    assert "build" not in (tmp_path / "tools/said").read_text()
+
+
+def test_what_is_not_built_again(lost, tmp_path, monkeypatch):
+    for name in ("mine:1", "signalweave:1.2-nogit", "signalweave:1.2-" + "a" * 12 + "-changed", "signalweave:kept-" +
+                 "1" * 12, "-x"):
+        with pytest.raises(ValueError, match="no image that can be built"):
+            ob.build_again(lost.host, lost.root, name)
+    with pytest.raises(ValueError, match="does not have the commit"):
+        ob.build_again(lost.host, lost.root, "signalweave:1.2-" + "a" * 12)
+    tree = git(lost.root, "rev-parse", "HEAD^{tree}").strip()[:12]
+    with pytest.raises(ValueError, match="does not have the commit"):
+        ob.build_again(lost.host, lost.root, f"signalweave:1.2-{tree}")
+    lost.images[lost.name] = "9" * 64
+    with monkeypatch.context() as m:
+        m.setattr(ob.signalweave_init, "image_version", lambda *a, **k: "1.1")
+        with pytest.raises(ValueError, match="another image has the name"):
+            ob.build_again(lost.host, lost.root, lost.name)
+    lost.images.clear()
+    with monkeypatch.context() as m:
+        m.setattr(ob.signalweave_init, "engine_of", lambda host: None)
+        with pytest.raises(ValueError, match="is needed"):
+            ob.build_again(lost.host, lost.root, lost.name)
+    run = lost.host.run
+    lost.host.run = lambda cmd, *a, **k: (1, "") if cmd[1] == "tag" else run(cmd, *a, **k)
+    with pytest.raises(ValueError, match="could not be named"):
+        ob.build_again(lost.host, lost.root, lost.name)
+
+
+def test_an_interrupted_clean_up_leaves_no_clock_that_acts(monkeypatch, ctrl_c_works):
+    """The number of the group can be somebody else's by then."""
+    killed = []
+
+    def killpg(group, sig, really=os.killpg):
+        really(group, sig)
+        killed.append(group)
+        if len(killed) == 1:
+            os.kill(os.getpid(), signal.SIGINT)
+            time.sleep(0.01)
+
+    def write(f):
+        raise ValueError
+    monkeypatch.setattr(si.os, "killpg", killpg)
+    with pytest.raises(KeyboardInterrupt):
+        si.Host().feed(["sleep", "20"], write, timeout=0.3)
+    count = len(killed)
+    time.sleep(0.5)
+    assert len(killed) == count
 
 
 def test_an_interrupt_that_the_writer_swallows_still_counts(ctrl_c_works):
@@ -809,7 +893,8 @@ def test_other_reasons_to_stop(new, monkeypatch):
     h.volumes = []
     (h.tmp / "signalweave.env").write_text(f"SW_SECRETS={h.tmp / 'secrets'}\nSW_IMAGE=signalweave:old\n")
     text = init(h, "--bundle", bundle.path)[1]
-    assert "There is no server and no data yet" in text and "take the line SW_IMAGE out" in text
+    assert "there is no server and no data" in text and "add --project" in text
+    assert "take the lines SW_IMAGE, SW_BROKER_IMAGE and SW_PULL out" in text
     assert not h.changes() and not (h.tmp / "secrets").exists()
     assert "SW_PULL" not in (h.tmp / "signalweave.env").read_text()
 
@@ -1011,7 +1096,7 @@ def test_an_upgraded_server_gets_only_the_broker_back(new):
     assert settings(h)["SW_PULL"] == "never"
     # with nothing lost it is no update: that has to be said
     code, text = init(h, "--bundle", bundle.path)
-    assert code == 1 and "A server cannot be updated from a bundle yet" in text and "line SW_IMAGE out" not in text
+    assert code == 1 and "A server cannot be updated from a bundle yet" in text and "SW_IMAGE" not in text
     del h.images[broker], h.images[broker_id]
     # with its own image lost too, or with another broker, the bundle is not for it
     before = dict(h.images)

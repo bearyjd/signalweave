@@ -88,6 +88,7 @@ MIN_YEAR, MAX_YEAR = 2025, 2100
 GIB = 1024 ** 3
 # an image of a release says its version in its name, and one that an upgrade kept the begin of its id
 VERSION_TAG = re.compile(r"(?:localhost/)?signalweave:([0-9][0-9a-z.]*-(?:[0-9a-f]{12,40}|nogit)(?:-\w+)?)", re.I)
+BUILT_TAG = re.compile(r"(?:localhost/)?signalweave:([0-9][0-9a-z.]*-([0-9a-f]{12,40}|nogit))")  # of a commit
 KEPT_TAG = re.compile(r"(?:localhost/)?signalweave:kept-([0-9a-f]{12})")
 IMAGE_KEY, BROKER_KEY, PULL_KEY = "SW_IMAGE", "SW_BROKER_IMAGE", "SW_PULL"
 
@@ -222,8 +223,10 @@ CASES: dict[tuple[str, str], tuple[str, str]] = {
         "Update it with internet (docs/INSTALL.md). If its server image is lost, run this again without --bundle: that "
         "says how to get the same one back. Do not write another one into the settings file."),
     ("bundle", "left_over"): (
-        "The settings file names other images than the bundle has. There is no server and no data yet.",
-        "If it is only what an earlier try left, take the line SW_IMAGE out of the settings file and run this again."),
+        "The settings file names other images than the bundle has. Under this project name there is no server and no "
+        "data.",
+        "If the server has another project name, add --project. If there is none, and the file is only what an earlier "
+        "try left, take the lines SW_IMAGE, SW_BROKER_IMAGE and SW_PULL out of it and run this again."),
     ("server_image", "from_bundle"): (
         "The server image comes from the bundle.", "See what is said of the bundle."),
     ("lan_address", "no_address"): (
@@ -348,9 +351,11 @@ class Host:
         process, stop, expired, over = None, False, False, False
 
         def end() -> None:
+            nonlocal over
             if process and not over:
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(process.pid, signal.SIGKILL)
+                over = True  # so that the clock does nothing later, if an interrupt ends the cleaning up
 
         def too_late() -> None:
             nonlocal expired
@@ -1406,19 +1411,15 @@ def load_images(host: Host, cfg: Config, out) -> bool:
     return True
 
 
-def regain(engine: str, image: str, root: Path) -> str:
+def regain(engine: str, image: str) -> str:
     """How to get back an image that the settings name: exactly that one. Another one could be of an older version, and
-    that must not get the data. Built from what git keeps of its commit, not from the folder: a file that was only
-    added there would get into it."""
-    version = VERSION_TAG.fullmatch(image)
-    parts = version[1].split("-") if version else []
-    if len(parts) != 2 or parts[1] == "nogit":
-        return f"Get {image} back: load it from a copy ({engine} load). Then run this again."
-    return (f"Get {image} back: load it from a copy ({engine} load), or, with internet, build it with the two lines "
-            "below. Then run this again.\n"
-            f"    D=$(mktemp -d) && git -C {shlex.quote(str(root))} archive {parts[1]} | tar -x -C \"$D\"\n"
-            f"    {engine} build --no-cache -t {image} --build-arg SW_VERSION={version[1]} -f "
-            "\"$D/infrastructure/docker/Dockerfile.python\" \"$D\"")
+    that must not get the data."""
+    built = BUILT_TAG.fullmatch(image)
+    copy = f"Get {image} back: load it from a copy ({engine} load)"
+    if not built or built[2] == "nogit":
+        return f"{copy}. Then run this again."
+    return (f"{copy}, or, with internet, build it from its commit with the line below. Then run this again.\n"
+            f"    python3 scripts/offline_bundle.py image {image}")
 
 
 def image_trouble(host: Host, engine: str, cfg: Config, env: dict[str, str], outcome: str,
@@ -1438,7 +1439,7 @@ def image_trouble(host: Host, engine: str, cfg: Config, env: dict[str, str], out
     # an image that somebody chose since, or that an upgrade brought, is not in the bundle
     chosen = "" if state == "fits" else (
         f" Is {image} not the image of that bundle? Then neither helps, and do not write another one into "
-        f"{cfg.env_path}: an older server must not get the data of a newer one. {regain(engine, image, cfg.root)}")
+        f"{cfg.env_path}: an older server must not get the data of a newer one. {regain(engine, image)}")
     if state == "other" and bundled or state == "gone" and never:
         faults.append(why)
     if faults:
@@ -1447,7 +1448,7 @@ def image_trouble(host: Host, engine: str, cfg: Config, env: dict[str, str], out
                 + (", or, with internet, with --online" if state != "other" else "") + f".{chosen}\n"), False
     if state == "gone":
         return (None, True) if image == IMAGE else (
-            f"  the image {image}, which {cfg.env_path} names, is gone; {outcome}. {regain(engine, image, cfg.root)}\n",
+            f"  the image {image}, which {cfg.env_path} names, is gone; {outcome}. {regain(engine, image)}\n",
             False)
     if cfg.timezone and not image_knows_timezone(host, engine, cfg.timezone, image):
         return (f"  the server image does not know the time zone {cfg.timezone}; {outcome}. "

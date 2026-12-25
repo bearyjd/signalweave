@@ -4,6 +4,7 @@
     python3 scripts/offline_bundle.py make                               # with internet; writes ~/signalweave-<version>
     python3 scripts/offline_bundle.py make --nodes-only                  # without the server: only what the Pis need
     python3 scripts/offline_bundle.py check ~/signalweave-<version>      # is every file whole, does it fit this folder?
+    python3 scripts/offline_bundle.py image signalweave:<version>        # with internet: a lost server image anew
     python3 scripts/signalweave_init.py --node porch --bundle ~/signalweave-<version>      # a new server (podman)
     python3 scripts/pi_deploy.py --host user@pi --node porch --bundle ~/signalweave-<version>
 
@@ -391,22 +392,46 @@ def export(root: Path, commit: str, dest: Path) -> None:
         os.umask(old)
 
 
-def build(host: signalweave_init.Host, root: Path, commit: str, version: str) -> str:
+def build(host: signalweave_init.Host, root: Path, commit: str, version: str, engine: str = "podman") -> str:
     """The id of a server image that was built from the commit now. It gets no name: an image that has the name of this
     version already can come from a working tree, so it is neither used nor replaced. The same goes for single steps in
     podman's cache: it does not see with which options (`-v`) an earlier build ran them."""
     with tempfile.TemporaryDirectory() as tmp:
         source, ident = Path(tmp) / "source", Path(tmp) / "id"
         export(root, commit, source)
-        done = host.run(["podman", "build", "--no-cache", "--iidfile", str(ident), "--build-arg",
+        done = host.run([engine, "build", "--no-cache", "--iidfile", str(ident), "--build-arg",
                          f"SW_VERSION={version}", "-f", "infrastructure/docker/Dockerfile.python", "."],
                         timeout=3600, cwd=source)
         if not done or done[0]:
             raise ValueError("the server's image could not be built:\n" + (done[1][-2000:].strip() if done else ""))
         built = ident.read_text().strip().removeprefix("sha256:")
-    if signalweave_init.image_version(host, "podman", built, sure=True) != version:
+    if signalweave_init.image_version(host, engine, built, sure=True) != version:
         raise ValueError("the server's image that was built does not carry the version of this source")
     return built
+
+
+def build_again(host: signalweave_init.Host, root: Path, name: str) -> str:
+    """A server image that was lost, from the commit in its name and under that name. What was done, in words."""
+    if not (tag := signalweave_init.BUILT_TAG.fullmatch(name)) or tag[2] == "nogit":
+        raise ValueError(f"{ascii(name)} is no image that can be built from a commit: signalweave:<version>-<commit>")
+    if not (found := signalweave_init.engine_of(host)):
+        raise ValueError("podman with podman-compose, or docker compose, is needed")
+    engine = found[0]
+    if signalweave_init.image_id(host, engine, name):
+        if signalweave_init.image_version(host, engine, name, sure=True) == tag[1]:
+            return f"{name} is here already."
+        raise ValueError(f"another image has the name {name}. Take that away first: {engine} rmi {name}")
+    # every object whose id begins so: a branch or tag of that name does not count
+    said = host.run(["git", "-C", str(root), "rev-parse", f"--disambiguate={tag[2]}"])
+    commits = [ident for ident in (said[1].split() if said and not said[0] else [])
+               if host.run(["git", "-C", str(root), "cat-file", "-t", ident]) == (0, "commit\n")]
+    if len(commits) != 1:
+        raise ValueError(f"this folder does not have the commit {tag[2]}. With internet: git fetch --all --tags")
+    built = build(host, root, commits[0], tag[1], engine)
+    host.run([engine, "tag", built, name])
+    if signalweave_init.image_id(host, engine, name) != built:
+        raise ValueError(f"the image was built, but it could not be named {name}")
+    return f"{name} is here again, built from its commit."
 
 
 def server_parts(host: signalweave_init.Host, root: Path, dest: Path, commit: str, version: str) -> dict[str, str]:
@@ -548,6 +573,8 @@ def parser() -> argparse.ArgumentParser:
     new.add_argument("--node-arch", action="append", choices=PROCESSORS, help="the processor (default: aarch64, a Pi)")
     old = sub.add_parser("check", help="is every file whole, and does the bundle fit this folder? changes nothing")
     old.add_argument("bundle", type=Path)
+    lost = sub.add_parser("image", help="build a lost server image again from the commit in its name; needs internet")
+    lost.add_argument("name", help="as the settings file has it: signalweave:<version>-<commit>")
     return ap
 
 
@@ -561,6 +588,9 @@ def run(args: argparse.Namespace) -> int:
               f"{bundle.describe()}.\n"
               f"Its fingerprint: {bundle.fingerprint}\nWrite it down or read it out by phone. It must not travel "
               "with the bundle.")
+        return 0
+    if args.action == "image":
+        print(build_again(signalweave_init.Host(), ROOT, args.name))
         return 0
     bundle = read(args.bundle)
     print(f"{bundle.compare()}\nIt says: version {bundle.version}, made {bundle.made:%Y-%m-%d} "
