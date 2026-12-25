@@ -342,6 +342,59 @@ def test_legs_that_go_out_of_sight_little_by_little_are_no_passage(slow, hz):
         assert feed(tracker(line), gone + GONE) == []
 
 
+GATE_7 = Line("Gate", (0.1, 0.7), (0.9, 0.7))
+
+
+def narrower(within, shorter, width, hz=8, start=0.0, back=9):
+    """Stands still beyond the line. From 4 s on the legs go, and with them part of the width. They come back at 9 s."""
+    out = []
+    for k in range(13 * hz):
+        t = k / hz + start
+        gone = max(0.0, min(1.0, (t - 4) / within, (back - t) / within))
+        w = 0.12 * (1 - (1 - width) * gone)
+        out.append((t, [(0.5 - w / 2, 0.38, 0.5 + w / 2, 0.78 - 0.4 * shorter * gone)]))
+    return out
+
+
+@pytest.mark.parametrize("shorter, width", [(0.5, 0.8), (0.5, 0.65), (0.4, 0.8), (0.4, 0.65)])
+@pytest.mark.parametrize("start", [0.0, 0.04, 0.08])
+def test_legs_that_go_at_once_take_the_stride_with_them(shorter, width, start):
+    """Also if one picture was taken in between, when only some of the leg was gone."""
+    seen = narrower(0.1, shorter, width, start=start)
+    assert feed(tracker(GATE_7), seen + GONE) == []
+    assert feed(tracker(GATE_7), [p for p in seen if p[0] < 8.5] + GONE) == []
+
+
+@pytest.mark.parametrize("shorter, width", [(0.5, 0.8), (0.5, 0.65), (0.4, 0.8)])
+@pytest.mark.parametrize("hz", [5, 8])
+def test_a_box_that_lost_its_legs_little_by_little_and_got_narrower_waits_for_them(shorter, width, hz):
+    assert feed(tracker(GATE_7), narrower(1, shorter, width, hz) + GONE) == []
+
+
+def test_who_goes_away_and_turns_is_told_when_the_track_ends_or_the_height_is_back():
+    """It looks like legs that are going, so the word waits. The time is that of the step."""
+    pictures = []
+    for k in range(80):
+        h = 0.6 - 0.45 * min(1, k / 32)
+        w = h / 3 * (1 + 0.22 * max(0, min(1, (k - 12) / 4)))
+        pictures.append((k / 8, [(0.5 - w / 2, 0.35, 0.5 + w / 2, 0.35 + h)]))
+    tr = tracker(GATE_7)
+    assert feed(tr, pictures) == []
+    (_, way, at), = feed(tr, GONE)
+    assert way == "out" and 2.1 < at < 2.4
+    x1, _, x2, y2 = pictures[-1][1][0]
+    tall = [(10 + k / 8, [(x1, 0.35 - 0.33 * min(1, k / 24), x2, y2)]) for k in range(40)]
+    assert feed(tracker(GATE_7), pictures + tall) == [("Gate", "out", at)]
+
+
+def test_goes_away_with_one_shape_is_told_at_once():
+    tr, pictures = tracker(GATE_7), []
+    for k in range(48):
+        h = 0.6 - 0.45 * min(1, k / 32)
+        pictures.append((k / 8, [(0.5 - h / 6, 0.35, 0.5 + h / 6, 0.35 + h)]))
+    assert [w for _, w, _ in feed(tr, pictures)] == ["out"]
+
+
 @pytest.mark.parametrize("gap", [0, 1, 2])
 def test_who_comes_nearer_grows_both_ways_and_is_a_passage(gap):
     """The head stays at one height in the picture. Also when nobody is seen at the line for a moment."""

@@ -185,6 +185,91 @@ for _s in (0.5, 1, 3):
     _legs_go(_s)
 
 
+def _legs_go_narrower(within, shorter, narrower):
+    def make(r):
+        """As above, but the stride was the widest part: without the legs the box is narrower too."""
+        def left(t):
+            return max(0.0, min(1.0, (t - 4) / within, (9 - t) / within))
+        return Case(Scene([Thing(lambda t: (0.5, 0.78 - 0.4 * shorter * left(t)), lambda t: (
+            0.12 * (1 - (1 - narrower) * left(t)), 0.4 * (1 - shorter * left(t))))], 13), LEVEL, {})
+    make.__name__ = f"legs_go_in_{within}s_{shorter:.0%}_shorter_width_x{narrower}".replace("%", "pc")
+    return case(make)
+
+
+for _s in (0.1, 1):
+    for _shorter, _narrower in ((0.5, 0.8), (0.5, 0.65), (0.4, 0.8), (0.4, 0.65)):
+        _legs_go_narrower(_s, _shorter, _narrower)
+
+
+@case
+def walks_along_behind_a_parked_car(r):
+    """Beyond the line and beside it. The car hides what is below .6 of the picture where the box is behind it."""
+    def left(t):
+        x = 0.1 + 0.1 * t
+        return max(0.0, min(0.12, x + 0.06 - 0.4, 0.65 - x + 0.06) / 0.12)
+    return Case(Scene([Thing(lambda t: (0.1 + 0.1 * t, 0.78 - 0.18 * left(t)), lambda t: (
+        0.12 * (1 - 0.25 * left(t)), 0.4 - 0.18 * left(t)))], 8), LEVEL, {})
+
+
+def _turns(narrower):
+    def make(r):
+        """Comes nearer as `comes_nearer_4s`, and turns from the side to the front on the line."""
+        def size(t):
+            h = 0.15 + 0.45 * t / 4
+            return h / 2.2 * (1 - (1 - narrower) * max(0.0, min(1.0, (t - 1.5) / 0.5))), h
+        return Case(Scene([Thing(lambda t: (0.5, 0.5 + 0.45 * t / 4), size)], 4), LEVEL, {"person in": 1})
+    make.__name__ = f"comes_nearer_and_turns_width_x{narrower}"
+    return case(make)
+
+
+_turns(0.7)
+_turns(0.6)
+
+
+@case
+def sits_down_a_step_beyond(r):
+    """Goes away over the line, and sits down .05 beyond it."""
+    down = lambda t: max(0.0, min(1.0, (t - 3) / 0.8))  # noqa: E731
+    return Case(Scene([Thing(lambda t: (0.5, 0.95 - 0.3 * min(t, 3) / 3), lambda t: (0.12, 0.4 - 0.16 * down(t)))], 9),
+                LEVEL, {"person out": 1})
+
+
+@case
+def gets_up_and_comes(r):
+    """Sits .05 before the line, gets up and comes over it."""
+    up = lambda t: max(0.0, min(1.0, (t - 3) / 0.8))  # noqa: E731
+    walk = lambda t: (0.5, 0.65 + 0.3 * max(0.0, t - 3.8) / 3)  # noqa: E731
+    return Case(Scene([Thing(walk, lambda t: (0.12, 0.24 + 0.16 * up(t)))], 6.8), LEVEL, {"person in": 1})
+
+
+@case
+def goes_away_and_turns_to_the_front(r):
+    """Goes away over the line with the head at one height, and stands there for 20 s."""
+    q = lambda t: max(0.0, 1 - t / 4)  # noqa: E731
+
+    def size(t):
+        h = 0.15 + 0.45 * q(t)
+        return h / 3.1 * (1 + 0.4 * max(0.0, min(1.0, (t - 2) / 0.5))), h
+    return Case(Scene([Thing(lambda t: (0.5, 0.5 + 0.45 * q(t)), size)], 24), LEVEL, {"person out": 1})
+
+
+@case
+def a_car_turns_on_the_line(r):
+    """Seen from the side at first (2.4 times as wide as high), and from the front after the line (1.2)."""
+    def size(t):
+        q = max(0.0, min(1.0, (t - 1.5) / 1.5))
+        return 0.36 - 0.12 * q, 0.15 + 0.05 * q
+    return Case(Scene([Thing(_towards(0, 4.5), size, "vehicle")], 4.5), LEVEL, {"vehicle in": 1})
+
+
+@case
+def goes_away_and_comes_back(r):
+    """Goes away over the line, stands there for 3 s and comes nearer again, with the head at one height."""
+    q = lambda t: min(max(0.0, 1 - t / 4), 1) if t < 7 else min(1.0, (t - 7) / 4)  # noqa: E731
+    size = lambda t: ((0.15 + 0.45 * q(t)) / 3, 0.15 + 0.45 * q(t))  # noqa: E731
+    return Case(Scene([Thing(lambda t: (0.5, 0.5 + 0.45 * q(t)), size)], 11), LEVEL, {"person out": 1, "person in": 1})
+
+
 def _nearer(gap, back=False):
     def make(r):
         """Comes nearer (or goes away) with the head at one height in the picture: the box grows from .15 to .6."""
@@ -220,6 +305,29 @@ def _stand_about(people, near):
 for _s in (0.02, 0.05):
     _stand_about(2, _s)
     _stand_about(4, _s)
+
+
+def _walk_about(people, near, upright):
+    def make(r):
+        """The same, but they walk to and fro along the line, 0.3 of the picture each way."""
+        things = []
+        for k in range(people):
+            d, w, u = near + r.uniform(0, 0.06), r.uniform(0.3, 1), r.uniform(0, 6)
+            d = d if k % 2 else -d
+            along = lambda t, w=w, u=u: 0.3 * math.sin(w * t + u)  # noqa: E731
+            things.append(Thing((lambda t, d=d, a=along: (0.5 + d, 0.65 + a(t))) if upright else (
+                lambda t, d=d, a=along: (0.5 + a(t), 0.7 + d))))
+        if not upright:
+            things.sort(key=lambda thing: -thing.path(0)[1])
+        return Case(Scene(things, 60), UPRIGHT if upright else LEVEL, {})
+    make.__name__ = f"{people}_walk_along_{'upright' if upright else 'level'}_{near}_from_it_1_minute"
+    return case(make)
+
+
+for _s in (0.02, 0.05):
+    for _n in (2, 4):
+        _walk_about(_n, _s, False)
+        _walk_about(_n, _s, True)
 
 
 @case
@@ -410,7 +518,7 @@ def main() -> None:
         return
     print(f"Share of {a.runs} runs with exactly the right counts / with a passage told that did not happen, in percent."
           "\neasy: boxes shake by 2%, 5% are missing; hard: 5% and 15%. 10 minutes: a tenth of the runs.\n")
-    print(f"{'case':40}" + "".join(f"{f'{f:g} fps {level}':>14}" for f in a.fps for level in ("easy", "hard")))
+    print(f"{'case':46}" + "".join(f"{f'{f:g} fps {level}':>14}" for f in a.fps for level in ("easy", "hard")))
     for name in a.case:
         runs = max(1, a.runs // 10) if "10_minutes" in name else a.runs
         cells = []
@@ -418,7 +526,7 @@ def main() -> None:
             for level in ("easy", "hard"):
                 right, false = zip(*(run(name, n, f, level) for n in range(runs)), strict=True)
                 cells.append(f"{100 * sum(right) / runs:.0f} / {100 * sum(false) / runs:.0f}")
-        print(f"{name:40}" + "".join(f"{c:>14}" for c in cells), flush=True)
+        print(f"{name:46}" + "".join(f"{c:>14}" for c in cells), flush=True)
 
 
 if __name__ == "__main__":

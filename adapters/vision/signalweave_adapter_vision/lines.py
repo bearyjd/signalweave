@@ -25,6 +25,9 @@ BAND_MIN, BAND_MAX = 0.01, 0.08
 FIRST = 3  # clear sightings that tell on which side a track began
 FEET = 0.2  # of the height of the box: the lower edge that was found may be this much too low, as with a shadow
 LEGS = 0.25  # a box that is less high by this much, and not as much narrower, lost its legs
+STEP_S = 0.5  # so soon after the last sighting nobody has come nearer by `LEGS`
+LATELY_S, AT_ONCE = 0.3, 0.34  # nor by this much since the sightings before it, of which one shakes more than another
+SHAPE = 0.88  # height by width, against before: who goes away keeps it, and a box below this may have lost its legs
 MIX = 0.3  # of the newest box, in the mean of the last ones
 END = 1e-9  # the ends belong to the line, whatever the arithmetic leaves of them
 
@@ -83,6 +86,7 @@ class Walk:
     foot: Point
     box: Box
     at: datetime
+    lately: list[tuple[datetime, Box]]  # the sightings of the last `LATELY_S`
     sides: dict[Line, _Side] = field(default_factory=dict)
 
 
@@ -113,14 +117,38 @@ def _only_legs(line: Line, was: Box, box: Box) -> bool:
     """Whether the lower edge of the box went over the line without the object: its legs went out of sight or came into
     it. Then the box is less high, or higher, but not as much narrower, or wider: somebody who comes nearer grows both
     ways. And with the height that goes with its width, below its upper edge, it is still on the same side."""
-    (w, h), (wide, high) = ((b[2] - b[0], b[3] - b[1]) for b in (was, box))
+    (w, h), (wide, high) = _size(was), _size(box)
     if min(w, h, wide, high) <= 0:
         return False
     grew, less = high / h, 1 - LEGS
     if not (max(grew, grew * w / wide) <= less or min(grew, grew * w / wide) >= 1 / less):
         return False
-    feet = (box[0] + box[2]) / 2, box[1] + h * wide / w
+    return _stays(line, was, box, h * wide / w)
+
+
+def _size(box: Box) -> Point:
+    return box[2] - box[0], box[3] - box[1]
+
+
+def _stays(line: Line, was: Box, box: Box, height: float) -> bool:
+    """Whether `box` has its feet on the side of the line where `was` has them, if it is so high."""
+    feet = (box[0] + box[2]) / 2, box[1] + height
     return (line.beside(feet) > 0) == (line.beside(((was[0] + was[2]) / 2, was[3])) > 0)
+
+
+def _legs_at_once(line: Line, was: Box, box: Box, much: float) -> bool:
+    """The same for two sightings that are close in time. The stride may be the widest part of somebody, so without the
+    legs the box can be narrower too, and only the height tells."""
+    h, high = _size(was)[1], _size(box)[1]
+    return abs(high - h) >= much * max(high, h) and _stays(line, was, box, h) and not _stays(line, was, box, high)
+
+
+def _legs_may_be_gone(line: Line, was: Box, box: Box) -> bool:
+    """Whether the legs may have gone out of sight little by little. The boxes do not tell for sure: somebody who went
+    away and turned looks like that too."""
+    (w, h), (wide, high) = _size(was), _size(box)
+    return min(w, h, wide, high) > 0 and high / h <= 1 - LEGS and high / h * w / wide <= SHAPE and (
+        _stays(line, was, box, h))
 
 
 def maybe_in(hidden: list[Zone], box: Box) -> bool:
@@ -173,13 +201,21 @@ class Counter:
             elif quiet > self.max_age_s or any(_touches(walk.foot, foot, z) for z in self.hidden):
                 walk = None  # nobody knows which way it went, or it went through a hidden place
         before = walk.sides if walk else {}
-        t.walk = Walk(foot, t.box, now, {line: before.get(line) or _Side() for line in self.lines})
+        lately = [(at, box) for at, box in walk.lately if seconds_since(now, at) <= LATELY_S] if walk else []
+        near = [(box, AT_ONCE) for _, box in lately[:-1]]
+        near += [(walk.box, LEGS)] if walk and seconds_since(now, walk.at) <= STEP_S else []
+        t.walk = Walk(foot, t.box, now, [*lately, (now, t.box)],
+                      {line: before.get(line) or _Side() for line in self.lines})
         out = []
         for line, side in t.walk.sides.items():
             if walk and (line.beside(walk.foot) > 0) != (line.beside(foot) > 0):
                 went = line.between(walk.foot, foot) and not _only_legs(line, walk.box, t.box)
                 side.through = now if went else None
-            if self._settles(side, line.beside(foot), line.band(t.box), t.box, now):
+            if side.through and any(_legs_at_once(line, box, t.box, much) for box, much in near):
+                side.through = None  # also just after the step
+            if self._settles(side, line.beside(foot), line.band(t.box), t.box, now) and not (
+                    # then wait: the feet come back with the legs, or the track ends, or the box is as high as before
+                    side.box and _legs_may_be_gone(line, side.box, side.beyond)):  # type: ignore[arg-type]
                 if self._passed(line, side):
                     out.append(self._over(line, side))
                 side.settled, side.hits, side.through, side.box = side.next, 0, None, side.beyond
