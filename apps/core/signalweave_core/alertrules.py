@@ -300,7 +300,8 @@ class AlertRules:
         """What is found out by now of changes of the quiet hours that are stamped later than `now`: `at`, when it was
         by the nodes' clocks, which the events are stamped with. One of the two readings of core's clock is wrong. The
         events that came near the change tell whether that one was, and by how much. If none did, but `now` is right,
-        the time is lost: null, and the change does not count for what happened before. Else it is left open."""
+        the time is lost: null, and the change does not count for what happened before. So too if the next stamps
+        are over two days later, as such a time is hardly right. Else it is left open."""
         placed, found = conf.get("placed", {}), {}
         for until, _ in conf.get("quiet", []):
             known, stamp = placed.get(until, {}), parse_ts(until)
@@ -310,7 +311,8 @@ class AlertRules:
             off = self._clock_off(stamp) if off is None else off  # by what came before it, or else by any
             if off is not None:
                 found[until] = {**known, "at": format_ts(stamp - off) if off > AHEAD else until}
-            elif "row" in known and (off := self._clock_off(now, known["row"] + 1)) is not None and abs(off) <= AHEAD:
+            elif ("row" in known and (off := self._clock_off(now, known["row"] + 1)) is not None and abs(off) <= AHEAD
+                  or any(parse_ts(later) - stamp > timedelta(hours=2 * LATE_H) for later, _ in conf["quiet"])):
                 found[until] = {**known, "at": None}
         return found
 

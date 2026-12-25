@@ -209,6 +209,16 @@ def test_a_clock_that_is_wrongly_set_back_for_a_while_changes_nothing(site, look
     assert c.told() == 1
 
 
+@pytest.mark.parametrize("hours, says", [(48, "open"), (48.01, None)])
+def test_a_stamp_two_days_before_another_that_did_not_come_yet(site, hours, says):  # noqa: F811
+    c = Clock(site, silent=True)
+    c.at(1, off=80).quiet(12, 13)
+    c.at(1 + hours).quiet()
+    c.at(50, off=0)
+    site.after()
+    assert placed(site) == [says, "open"]
+
+
 def test_a_change_is_left_open_while_nothing_tells_which_clock_is_right(site):  # noqa: F811
     c = Clock(site, silent=True)
     c.at(0).quiet(12, 14)
