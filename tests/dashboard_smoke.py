@@ -1989,8 +1989,11 @@ def line_editor(page, tab) -> None:
     page.click("#lineadd")
     expect(listed).to_have_count(1)
     expect(listed).to_contain_text("Gate: in is towards the bottom of the picture.")
-    focused = "n => n === document.activeElement"
-    check("lines: a new one is placed, with the keyboard on its start", start.evaluate(focused))
+    def focused(which: str) -> bool:
+        """Asked in one step: a refresh draws the map anew at any moment, and gives the new end the keyboard."""
+        return page.evaluate("document.activeElement?.dataset?.end ?? null") == which
+
+    check("lines: a new one is placed, with the keyboard on its start", focused("0/0"))
     check("lines: without a picture it says that the place is a guess", "by guess" in page.inner_text("#lineguess"))
     check("lines: its name and the words in and out are on the map",
           page.locator("#zones-map .linenames text, #zones-map .linetop text").all_text_contents()
@@ -2005,9 +2008,9 @@ def line_editor(page, tab) -> None:
     check("lines: the arrow keys move an end by 1 and by 5 percent, and the place is said",
           start.get_attribute("aria-valuetext") == "31% from the left, 40% from the top"
           and start.get_attribute("aria-label") == "Start of Gate"
-          and start.evaluate(focused), start.get_attribute("aria-valuetext"))
+          and focused("0/0"), start.get_attribute("aria-valuetext"))
     page.keyboard.press("Tab")
-    check("lines: Tab goes on to the other end", end.evaluate(focused))
+    check("lines: Tab goes on to the other end", focused("0/1"))
     for _ in range(4):
         page.keyboard.press("Shift+ArrowDown")
     page.click("#linelist button:text-is('Swap in and out')")

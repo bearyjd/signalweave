@@ -357,7 +357,7 @@ when it starts, and going back, is then a button.
 2. Bring the new version to the Pi without starting it:
    `python3 scripts/pi_deploy.py --stage-only --host user@192.168.1.60 --node porch --also garden=user@192.168.1.61`
    (`--also` for each further node; `--vision` as at the install if they have a camera). For Pis without internet add
-   `--bundle ~/signalweave-<version>`, with a bundle made from the new version ([how](#a-pi-without-internet)). The switch itself needs no internet.
+   `--bundle ~/signalweave-<version>`, with a bundle made from the new version ([how](#a-pi-without-internet)). If the server itself was installed from a bundle and the Pi has internet, `--online` in its place. The switch itself needs no internet.
    With `--vision` the packages are prepared, but not the detector model: a version that needs another model has to be installed with the usual command.
 3. In the dashboard, Admin, **Versions**, press **Switch to**. It asks for your password, and for a code if you have a second step. The same card has **Go back to** afterwards.
 
