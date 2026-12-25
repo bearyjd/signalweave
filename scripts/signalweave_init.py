@@ -874,6 +874,7 @@ class Odd:
     line: int
     name: str | None    # the SW_ name that it sets for compose
     opens: bool         # a quote is not closed in this line, so compose can take the following ones as part of it
+    mark: bool = False  # it begins with a byte order mark, which an editor does not show
 
 
 RENAME = ("If the directory itself has such a name: stop the server, rename the directory, write the new path behind "
@@ -892,13 +893,15 @@ class Unclear(ValueError):
             f"Line{'s' * many} {', '.join(str(o.line) for o in odd)} of the settings file {'are' if many else 'is'} "
             "not written plainly, and compose could read it otherwise than this program. Write it as NAME=value: no "
             "space at the start or around the =, no export, no quotes, no ${...} and no comment behind the value."
+            + (" It begins with a byte order mark, which editors do not show: save the file as UTF-8 without BOM."
+               if any(o.mark for o in odd) else "")
             + (f" {RENAME}" if any(o.name == "SW_SECRETS" for o in odd) else ""))
         self.odd = odd
 
 
 # one statement of python-dotenv, with which podman-compose reads the file for a person who starts the server by hand:
 # the name, and what follows the = if there is one. A line that does not match, such as a comment, has no effect there.
-STATEMENT = re.compile(r"""\s*(?:export\s+)?(?:'([^']+)'|([^=#\s'][^=#\s]*))\s*(?:=\s*(.*)|\#.*)?""", re.S)
+STATEMENT = re.compile(r"""\s*(?:export\s+)?(?:'([^']+)'|([^=#\s'][^=#\s]*))\s*(?:=(\s*)(.*)|\#.*)?""", re.S)
 QUOTED = re.compile(r"""(['"])((?:\\\1|(?!\1).)*)(?<!\\)\1(.*)""", re.S)
 OPEN_NAME = re.compile(r"\s*(?:export\s+)?'[^']*")
 
@@ -913,11 +916,22 @@ class Statement:
 
 
 def statement(line: str) -> Statement:
+    if not line.startswith("\ufeff"):
+        return unmarked(line)
+    # a byte order mark, as some editors write: old versions of python-dotenv take it for a part of the name, newer ones
+    # pass over it at the start of the file. So the value is not known, and a quote is open if either leaves it open
+    old, new = unmarked(line), unmarked(line[1:])
+    return Statement(new.name if new.sets else None, new.sets, opens=old.opens or new.opens)
+
+
+def unmarked(line: str) -> Statement:
     if not (m := STATEMENT.fullmatch(line)):
         return Statement(opens=bool(OPEN_NAME.fullmatch(line)))
-    name, value = m[1] or m[2], m[3]
+    name, value = m[1] or m[2], m[4]
     if value is None:
         return Statement(name)
+    if m[3] and value.startswith("#"):  # the value, or a comment: that too depends on the version
+        return Statement(name, True)
     if value.startswith(("'", '"')):
         if not (q := QUOTED.fullmatch(value)):
             return Statement(name, True, opens=True)
@@ -945,7 +959,7 @@ def odd_lines(text: str) -> list[Odd]:
         if got.sets:
             seen.add(name)
         if got.opens or not same:
-            odd.append(Odd(n, name, got.opens))
+            odd.append(Odd(n, name, got.opens, line.startswith("\ufeff")))
     return odd
 
 
@@ -955,7 +969,7 @@ def by_compose(text: str) -> dict[str, str | None]:
     got = {}
     for line in text.split("\n"):
         s = statement(line)
-        if s.name and s.name.startswith("SW_") and (s.sets or s.name in got):
+        if s.name and re.fullmatch(r"SW_\w+", s.name) and (s.sets or s.name in got):
             got[s.name] = s.value if s.sets else ""
     return got
 

@@ -475,7 +475,7 @@ class Upkeep:
             right = False
         return (f"The settings are in the backup too. Look at what is at {self.env_file}, at the rights of its "
                 "folder and at the room on the disk; take away a link or a directory that is there. Then: "
-                + quoted("cp", "-f", copy, self.env_file)
+                + quoted("cp", "-fT", copy, self.env_file)
                 + ("" if right else f" and write SW_IMAGE={image} into it, in place of another line with that name."))
 
     def settings(self, backup: bool = False, source: Path | None = None) -> dict[str, str]:
