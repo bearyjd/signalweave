@@ -792,6 +792,9 @@ EQUIVALENT: dict[str, str] = {
     "accounts:AuthStore.delete_user:swap:forget_step(db, name)#1":
         "different tables, in one transaction",
     "accounts:AuthStore.confirm:const:0#1": "an unknown user has an empty hash, and inverted it is still empty",
+    "places:Limits.lift:swap:db.execute('BEGIN IMMEDIATE')#1":
+        "the look for a damaged file comes before the lock: no program makes that damage meanwhile, and all that is "
+        "changed is read after the lock",
     "places:Limits.change:swap:db.execute('INSERT INTO limited VALUES (?,?)', (name, salt))#1":
         "different tables, in one transaction",
     "places:Limits.change:swap:db.executemany('INSERT INTO places VALUES (?,?,?,?)', [(name, *place) #1":
