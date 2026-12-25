@@ -392,6 +392,35 @@ def test_the_sightings_of_the_last_third_of_a_second_are_compared_too(gap, told)
     assert [w for _, w, _ in feed(tracker(GATE_7), stands + half + gone + GONE)] == told
 
 
+def comes(t):
+    h = 0.15 + 0.45 * t / 4
+    return 0.5 - h / 6, 0.35, 0.5 + h / 6, 0.35 + h
+
+
+@pytest.mark.parametrize("dropped", [(17,), (18,), (20,), (17, 21)])
+def test_legs_that_are_missing_in_single_pictures_do_not_wipe_out_the_step(dropped):
+    """The feet go over the line at picture 15. The legs go out of sight and come back: the time is that of the step."""
+    pictures = [(k / 8, [comes(k / 8)]) for k in range(32)]
+    (_, way, at), = feed(tracker(GATE_7), pictures + GONE)
+    for k in dropped:
+        x1, y1, x2, y2 = pictures[k][1][0]
+        pictures[k] = (k / 8, [(x1, y1, x2, y1 + 0.5 * (y2 - y1))])
+        assert y1 + 0.5 * (y2 - y1) < 0.7 < y2
+    assert feed(tracker(GATE_7), pictures + GONE) == [("Gate", way, at)] and way == "in"
+
+
+def test_a_step_back_ends_what_was_under_way():
+    """Over the line for 1 s and back. Long after it the legs go out of sight: that is no passage."""
+    def feet(t):
+        return 0.8 if t < 1 or t >= 2.5 else 0.66
+    pictures = []
+    for k in range(80):
+        t = k / 8
+        w, up = (0.039, 0.18) if t > 6 else (0.06, 0)
+        pictures.append((t, [(0.5 - w, feet(t) - 0.4, 0.5 + w, feet(t) - up)]))
+    assert feed(tracker(GATE_7), pictures + GONE) == []
+
+
 def test_only_a_box_that_lost_a_quarter_of_its_height_waits_for_legs():
     was, = shorter_box(0, 1)
     assert _legs_may_be_gone(GATE_7, was, *shorter_box(0.3, 0.9))

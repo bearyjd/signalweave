@@ -208,13 +208,19 @@ class Counter:
                       {line: before.get(line) or _Side() for line in self.lines})
         out = []
         for line, side in t.walk.sides.items():
-            if walk and (line.beside(walk.foot) > 0) != (line.beside(foot) > 0):
-                went = line.between(walk.foot, foot) and not _only_legs(line, walk.box, t.box)
-                side.through = now if went else None
-            if side.through and any(_legs_at_once(line, box, t.box, much) for box, much in near):
-                side.through = None  # also just after the step
+            if walk and (line.beside(walk.foot) > 0) != (there := line.beside(foot) > 0):
+                if not line.between(walk.foot, foot):
+                    side.through = None
+                elif not _only_legs(line, walk.box, t.box) and not any(
+                        _legs_at_once(line, box, t.box, much) for box, much in near):
+                    # a step back to the side it is counted on ends what was under way. If only the legs went or came, a
+                    # step before that stays
+                    side.through = now if there != side.settled else None
+            elif side.through and seconds_since(now, side.through) <= LATELY_S and any(
+                    _legs_at_once(line, box, t.box, much) for box, much in near):
+                side.through = None  # legs that went in two steps
             if self._settles(side, line.beside(foot), line.band(t.box), t.box, now) and not (
-                    # then wait: the feet come back with the legs, or the track ends, or the box is as high as before
+                    # then wait: the feet come back with the legs, the track ends, or height or shape are as before
                     side.box and _legs_may_be_gone(line, side.box, side.beyond)):  # type: ignore[arg-type]
                 if self._passed(line, side):
                     out.append(self._over(line, side))

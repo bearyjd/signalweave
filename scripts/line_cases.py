@@ -301,6 +301,67 @@ for _s in (0, 1, 2):
     _nearer(_s, True)
 
 
+def _legs_dropped(seconds, percent, back=False):
+    def make(r):
+        """In single pictures the detector finds only the upper 40 to 65% of somebody who walks over the line."""
+        salt = r.random()
+
+        def whole(t):
+            q = 1 - t / seconds if back else t / seconds
+            return 0.5 + 0.45 * q, 0.15 + 0.45 * q
+
+        def found(t):
+            one = random.Random(f"{salt}/{t}")
+            return one.uniform(0.4, 0.65) if one.random() < percent / 100 else 1.0
+        return Case(Scene([Thing(lambda t: (0.5, whole(t)[0] - whole(t)[1] * (1 - found(t))),
+                                 lambda t: (whole(t)[1] / 3, whole(t)[1] * found(t)))], seconds), LEVEL,
+                    {"person out" if back else "person in": 1})
+    make.__name__ = f"{'goes_away' if back else 'comes_nearer'}_{seconds}s_legs_dropped_in_{percent}pc"
+    return case(make)
+
+
+for _s, _p in ((4, 3), (4, 10), (6, 3), (6, 10)):
+    _legs_dropped(_s, _p)
+    _legs_dropped(_s, _p, True)
+
+
+@case
+def goes_over_and_back_and_then_the_legs_go(r):
+    """Goes away over the line for 1 s, comes back, stands before it, and the legs go out of sight at once."""
+    y = points((0, 0.8), (1, 0.8), (1.6, 0.66), (2.6, 0.66), (3.2, 0.8), (99, 0.8))
+    gone = lambda t: 1.0 if t > 6 else 0.0  # noqa: E731
+    return Case(Scene([Thing(lambda t: (0.5, y(t)[0] - 0.18 * gone(t)),
+                             lambda t: (0.12 * (1 - 0.35 * gone(t)), 0.4 - 0.18 * gone(t)))], 12), LEVEL, {})
+
+
+@case
+def strides_along_behind_a_parked_car(r):
+    """As `walks_along_behind_a_parked_car`, but the stride makes the box wider and narrower, about twice a second."""
+    u = r.uniform(0, 6)
+
+    def left(t):
+        x = 0.1 + 0.1 * t
+        return max(0.0, min(0.12, x + 0.06 - 0.4, 0.65 - x + 0.06) / 0.12)
+    return Case(Scene([Thing(lambda t: (0.1 + 0.1 * t, 0.78 - 0.18 * left(t)), lambda t: (
+        0.065 + 0.055 * abs(math.sin(u + 6 * t)) * (1 - left(t)), 0.4 - 0.18 * left(t)))], 8), LEVEL, {})
+
+
+@case
+def stands_with_a_pushchair_behind_a_hedge(r):
+    """For 5 s a hedge hides the lower 45% and with it the pushchair, which was half of the width."""
+    left = lambda t: max(0.0, min(1.0, t - 4, 10 - t))  # noqa: E731
+    return Case(Scene([Thing(lambda t: (0.5, 0.78 - 0.18 * left(t)), lambda t: (
+        0.2 * (1 - 0.45 * left(t)), 0.4 - 0.18 * left(t)))], 14), LEVEL, {})
+
+
+@case
+def turns_with_hidden_legs(r):
+    """The legs are out of sight from 4 to 14 s. Who stands there turns: the width goes up and down by 30%."""
+    left, u = lambda t: max(0.0, min(1.0, t - 4, 15 - t)), r.uniform(0, 6)
+    return Case(Scene([Thing(lambda t: (0.5, 0.78 - 0.18 * left(t)), lambda t: (
+        0.12 * (1 - 0.2 * left(t)) * (1 + 0.3 * math.sin(u + 2 * t) * left(t)), 0.4 - 0.18 * left(t)))], 19), LEVEL, {})
+
+
 def _stand_about(people, near):
     def make(r):
         """They stand on both sides of a level line for a minute, sway, and hide each other."""

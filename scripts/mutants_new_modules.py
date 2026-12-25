@@ -224,6 +224,8 @@ EQUIVALENT: dict[str, str] = {
         "a foot on the line itself, to the last digit",
     "lines:_only_legs:cmp:min(grew, grew * w / wide) >= 1 / less#1": "a quarter, to the last digit",
     "lines:_legs_at_once:cmp:abs(high - h) >= much * max(high, h)#1": "the share, to the last digit",
+    "lines:Counter.look:cmp:seconds_since(now, side.through) <= LATELY_S#1":
+        "so long after the step, no box from before it is among the last ones",
     "lines:_legs_may_be_gone:cmp:high / h <= 1 - LEGS#1": "a quarter, to the last digit",
     "lines:_legs_may_be_gone:cmp:high / h * w / wide <= SHAPE#1": "the shape, to the last digit",
     "lines:Counter._settles:cmp:abs(away) >= band#1": "the border of the band, to the last digit",

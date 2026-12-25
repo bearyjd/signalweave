@@ -1959,8 +1959,9 @@ the line or turn back on it. And near a masked place a wrong lower edge would te
    more, and the height divided by the width did so too in the same direction, and the feet would still be on the old side with the height that goes with the width, nobody passed.
    Somebody who comes nearer to the camera grows both ways and does count. The stride may be the widest part of somebody, so a box without legs can be narrower too. Two sightings
    at most 0.5 s apart are therefore also compared by height alone (a quarter; a third for the ones before them, up to 0.3 s back). If the legs go little by little, the boxes do
-   not tell for sure. Then the word waits: until the feet are back on the old side (nobody passed), until the box is as high as before, or until the track ends (somebody passed,
-   told late with the time of the step). This wait begins if the height fell by a quarter and height divided by width is below 0.88 of what it was.
+   not tell for sure. Then the word waits: until the feet are back on the old side (nobody passed), until the box is as high as before or its shape is as before, or until the track
+   ends (somebody passed, told late with the time of the step). This wait begins if the height fell by a quarter and height divided by width is below 0.88 of what it was. A step
+   that is taken for legs leaves the real step before it as it was, so a detector that misses the legs in single pictures does not wipe out a passage. A real step back does end it.
 5. *Hidden places: if in doubt, no crossing.* A sighting counts for nothing, and what the track had seen before it is forgotten, if a mask or a protected zone touches the place
    where the feet may be: from a fifth of the height above the lower edge, because a shadow lets the box end too low, down to the end of the picture, as wide as the box. The same
    if the straight step between two sightings touches one. This is asked first. After it, sightings with the feet cut off by the edge of the picture are skipped. A camera that was
@@ -2035,6 +2036,18 @@ right counts. False: a passage was told that did not happen. Easy: boxes shake b
 | goes away 4s not seen for 1s | 100 / 95 | 0 | 100 / 99 | 0 | 88 / 63 | 0 |
 | comes nearer 4s not seen for 2s | 97 / 84 | 0 | 92 / 91 | 0 | 20 / 12 | 0 |
 | goes away 4s not seen for 2s | 0 / 2 | 0 | 0 / 1 | 0 | 0 / 0 | 0 |
+| comes nearer 4s legs dropped in 3% | 85 / 88 | 0 | 94 / 88 | 0 | 64 / 37 | 0 |
+| goes away 4s legs dropped in 3% | 93 / 90 | 0 | 96 / 94 | 0 | 85 / 43 | 0 |
+| comes nearer 4s legs dropped in 10% | 65 / 59 | 0 | 68 / 65 | 0 | 56 / 33 | 0 |
+| goes away 4s legs dropped in 10% | 74 / 78 | 0 | 80 / 77 | 0 | 58 / 42 | 0 |
+| comes nearer 6s legs dropped in 3% | 91 / 80 | 0 | 90 / 90 | 0 | 84 / 71 | 0 |
+| goes away 6s legs dropped in 3% | 91 / 93 | 0 | 92 / 93 | 0 | 83 / 81 | 0 |
+| comes nearer 6s legs dropped in 10% | 49 / 50 | 0 | 61 / 62 | 0 | 74 / 60 | 0 |
+| goes away 6s legs dropped in 10% | 76 / 81 | 0 | 83 / 85 | 0 | 72 / 73 | 0 |
+| goes over and back and then the legs go | 100 / 99 | 0 / 1 | 100 / 92 | 0 / 8 | 41 / 39 | 59 / 61 |
+| strides along behind a parked car | 62 / 78 | 38 / 22 | 67 / 78 | 33 / 22 | 87 / 82 | 13 / 18 |
+| stands with a pushchair behind a hedge | 0 / 3 | 100 / 97 | 0 / 3 | 100 / 97 | 0 / 6 | 100 / 94 |
+| turns with hidden legs | 1 / 20 | 99 / 80 | 70 / 61 | 30 / 39 | 100 / 97 | 0 / 3 |
 | 2 stand about 0.02 from it 1 minute | 100 / 94 | 0 / 6 | 98 / 94 | 2 / 6 | 98 / 82 | 2 / 18 |
 | 4 stand about 0.02 from it 1 minute | 70 / 33 | 30 / 67 | 77 / 43 | 23 / 57 | 66 / 48 | 34 / 52 |
 | 2 stand about 0.05 from it 1 minute | 100 / 98 | 0 / 2 | 100 / 94 | 0 / 6 | 99 / 84 | 1 / 16 |
@@ -2056,11 +2069,14 @@ who stay near the line and hide each other, from who is a second or more beyond 
 *The rule about legs has two errors.*
 - *A false passage* when legs go out of sight or come back. While the width stays: 0 of 100. If the box gets narrower too, at 5 and 8 a second: 0 to 2 of 100 where 40 to 50% of the
   height goes at once with a fifth of the width, and little by little 0 to 9 of 100 in three of four cases. In the fourth, 40% of the height and 35% of the width, the box keeps
-  nearly its shape, like that of somebody who goes away: 86 to 100 of 100, and 1 to 31 if it is at once. Somebody who walks along behind a parked car: 0 to 1. Somebody who is lost
-  behind a hedge, or comes out from behind one: 38 to 83.
+  nearly its shape, like that of somebody who goes away: 86 to 100 of 100, and 1 to 31 if it is at once. Somebody who walks along behind a parked car: 0 to 1 if the width of the
+  box is steady, but 21 to 38 if the stride changes it, and 30 to 45 with a reviewer's walker. Somebody who is lost behind a hedge, or comes out from behind one: 38 to 83. Somebody
+  with a pushchair behind a hedge: 96 to 100, because the pushchair goes out of sight with the legs and the shape stays. Somebody who stands there with hidden legs and turns, so
+  that the width goes up and down by 30%: 25 to 100, and 8 to 53 in a reviewer's scenes, because the wait ends when the shape is as before.
 - *A real passage that is dropped* because it looks like legs. People who come nearer or go away in one shape and are seen all the time: 0 to 6 of 100 at 5 and 8 a second, and
   those are not all due to this rule. But if the shape changes at the line it costs more: who comes nearer and turns from the side to the front, with a width of 0.7 of before, is
-  missed in 0 to 35 of 100, with 0.6 in 82 to 100. Who sits down a step beyond the line is always missed.
+  missed in 0 to 35 of 100 (20 to 64 in a reviewer's scenes), with 0.6 in 82 to 100. Who sits down a step beyond the line is always missed. If the detector misses the legs in 3% of
+  the pictures, 3 to 24 of 100 passages are lost, and in 10% of them 15 to 55: a box without legs also spoils the mean that the next ones are compared with.
 
 *These numbers flatter the rule a little.* Its limits (a third at once, 0.88 for the shape, the 0.5 and 0.3 s) were chosen by trying several on the runs of this table. The ranges
 above are therefore over these runs and 100 others with other random numbers, made after the choice. The others were like the table, or a few of 100 worse. But they are the same
@@ -2101,7 +2117,9 @@ change what every camera sends, and an older core would refuse it.
   and 8 a second, with two in 0 to 6. If they walk to and fro along the line it is 0 to 29 with two and 18 to 80 with four. At an upright line it is 0 with two and 0 to 9 with
   four, because the feet do not come so near to it when one hides the other's legs.
 - *Legs out of sight for part of the way* (a parked car, a hedge, a counter) give false passages. The line has to be where the feet are visible.
-- *A passage that waits* is told when the track ends, perhaps long after it happened, and an alert is as late.
+- *A detector that misses the legs now and then* loses passages: up to a quarter if that is in 3% of the pictures, up to 55% if it is in 10% (numbers above).
+- *A passage that waits* is told when the track ends, perhaps long after it happened, and an alert is as late. It can wait as long as the person stays, and a stop, a fault or new
+  lines lose it.
 - *A change of the shape at the line* (turning to the front, sitting down) can lose a passage.
 - *Who was last seen a step beyond* the line counts, also if they turned back unseen: 34 to 81 of 100. A longer wait there would lose everybody who leaves the picture quickly.
 - *What is under way is lost* at a stop, a fault or a change of the lines.
