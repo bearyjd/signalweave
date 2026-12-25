@@ -1324,7 +1324,7 @@ dashboard's export begins with the coverage rows unless a person unticks the box
    - *Before the first description* the ability to tell vehicles is taken from the stored events that this viewer may see, not from the days on the list, which would tell of others. Until descriptions cover the period, such an event can change a viewer's state there.
    - *A forgotten node:* its cameras are left out completely. Once it is back, they are shown as if they had only been silent, without the time of the forget or of the return: the return is the receipt of whatever the node sent first, which may be an event in a zone that is not shown. So for a viewer the time in between is `silent`, while an operator sees that the camera was not expected.
 
-8. *When the setup changed.* Which zones existed last month cannot be derived from anything stored. Every 5 minutes core reads the complete descriptions stamped after the last one it took (each entry keeps that stamp: SQLite uses arrival numbers again after a deletion), in order of arrival, and compares each complete one with the present setup in the list. For each difference it writes the audit record `sensor.setup`: node, sensor, the stamp of the first report that says so and of the last one before it, adapter and version, what it can detect, and each zone's name with a short hash of its shape. The record also holds the setup before it, so that it explains the change when older ones are pruned. A description is complete only once a health report that the node made later has arrived, or the next description of the same camera (a failing camera sends no health, so a change of its zones is then taken up to an hour later), because the connection can drop in the middle of one. No other report completes it: a viewer may not read those, and must not learn from an answer that one came. The next description is the accepted exception: a viewer may not read it either, but what it says is a fact of the setup, and it tells nothing of a hidden zone. A description that may have lost zone reports to a deletion or to expiry is skipped, or the deletion would read as "zone no longer reported". So a change that was made and undone during an outage gives two records.
+8. *When the setup changed.* Which zones existed last month cannot be derived from anything stored. Every 5 minutes core reads the complete descriptions stamped after the last one it took (each entry keeps that stamp: SQLite uses arrival numbers again after a deletion), in order of arrival, and compares each complete one with the present setup in the list. For each difference it writes the audit record `sensor.setup`: node, sensor, the stamp of the first report that says so and of the last one before it, adapter and version, what it can detect, and each zone's name with a short hash of its shape. The record also holds the setup before it, so that it explains the change when older ones are pruned. A description is complete only once a health report that the camera made later has arrived, or the next description of the same camera (a failing camera sends no health, so a change of its zones is then taken up to an hour later), because the connection can drop in the middle of one. If the camera says nothing more, it counts an hour after it came, by core's clock (ADR-0041). No other report completes it: a viewer may not read those, and must not learn from an answer that one came. The next description is the accepted exception: a viewer may not read it either, but what it says is a fact of the setup, and it tells nothing of a hidden zone. A description that may have lost zone reports to a deletion or to expiry is skipped, or the deletion would read as "zone no longer reported". So a change that was made and undone during an outage gives two records.
    - *The first description of a camera* is a starting point, not a change. From then on `changes_from` counts.
    - *Before that,* zones are `not_recorded`. Whether the camera could tell vehicles is taken from the stored vehicle events when the list is first made: `watched` from the day of the first to the day of the last, or up to the first description if that names vehicles. Other time is `not_recorded`. A description does not speak for the time before its own stamp, except that the first one does so for up to an hour, if the camera was first heard then: it describes itself hourly. Between two descriptions that disagree nobody knows when it changed, so that time is `not_recorded` for vehicles and `zone_not_reported` for a zone.
    - *Why the audit log:* these are records about the install, like the pushes that already name zones there (`service.py:668-672`). It needs no migration and works on both backends. The list is one more row of `settings`, like `zone_reports_gone`. Older code ignores both, so `schema_version` stays 1 (ADR-0026).
@@ -2272,3 +2272,60 @@ the history of the source, with the names and addresses of those who committed: 
 settings. podman keeps the archive and a copy of its layers in `/var/tmp` while it loads, and can leave them there if it is killed. Ctrl-C ends it in the same way. Two in a row while an image is built can leave the folder with the exported source in the temporary folder.
 
 **Cost of reversing.** Low for servers with internet: the compose file has two variables more. A server from a bundle goes back with `--online`.
+
+### ADR-0041: An account can be limited to places, and every route is shut to it unless it is opened
+
+**Accepted** (2026-12-25), built in part, experimental: `signalweave_api/places.py`, `Places` in core's `service.py`. Of the views only the History is open so far.
+
+**Context.** Every viewer sees every zone that is not masked. A guest or a helper should see the gate and nothing else, "on every route and in every export".
+The filter for viewers is not enough for that: it lets pass what names no zone (radio, GPS, weather, health), and the coverage names every camera. Tried with two installs that differ only in
+what was not given, 16 of 18 viewer requests gave different answers with only that filter narrowed.
+
+**Decision.**
+1. *A place is a zone or a line, by its node, sensor and name.* The account sees the places it was given that viewers may see now (`AlertRules.zones_shown`), so never more than a viewer. A new or
+   renamed zone is not given. One that is masked or gone is not shown, and is again when viewers are shown it.
+2. *Only viewers can be limited.* To the code they stay viewers, with `places` beside the role: many rules ask `role != "viewer"` for "no limit", so a new role would have opened them.
+3. *A route is shut unless it is opened*, as for tokens (ADR-0033). `require` refuses a limited account; `limited=True` opens a route, which then answers with `allowed` or only about the account.
+   The session, the role and the places are one statement (`AuthStore.who`). With two, a request that ran while the account was deleted answered as for an ordinary viewer. The token says whether a session is limited, so no missing row can lift the limit.
+4. *A type of its own.* `allowed` returns `Places` for such an account, not the bare list of zones. Then only `vision.` and `contact.` events of these places count, and what names no zone does not.
+   The coverage starts with only the sensors of these places, and of each only what it sends: a deletion of weather data is no gap of a camera, and is not told.
+   What it sends goes by all that is stored in these places, and by the zones that it reports. When all of that is gone, the place is not shown any more and the list is "not certain": rather too much is told than too little. Two cases are not told: a camera's
+   own zone in which it also reported a contact, and the place of a contact in which it also saw something, with all of that second kind deleted. Only a plugin sends both. To tell it, every sensor would have to show that the other kind was deleted anywhere.
+   A sensor that never said what it is makes the list "not certain". It is judged by its reports and by what it sent in these places, and not by core's list, which goes by everything it sent. If an admin marked such a one as removed, that does not count here.
+   For an ordinary viewer too, its kind no longer goes by events in zones that viewers are not shown: a list that was complete can then be "not certain". Operators see no difference. A cache cannot take it for a viewer's answer with the same zones.
+5. *What cannot be shown is said.* If a place that was given is not shown now, the list is "not certain", not complete. The page says how many were given and how many cannot be shown.
+6. *An older version must not let the account in.* It would ignore the new tables and show everything. So the stored password hash is inverted, byte for byte, and the session is stored under another key: the
+   older version answers 401 and leaves everything as it is. **The seal is against an older program's ignorance, and not against a person who has the file**, who can invert it back. It is
+   reversible so that ending the limit gives the account back with the same password.
+7. *A mismatch shuts.* A session counts only if it is of the kind that the account is. A password that an older version set does not fit until an admin sets a new one, or ends the limit.
+   Places without the row that says "limited" (a damaged file) limit too, and shut the account until it has a new password.
+   If that row is lost and the account had no places, nothing shows the damage: nobody can sign in, but `add NAME` then makes an ordinary viewer.
+   What an admin changes is one transaction, and it ends the sessions of the account. The command, the account list and the audit log (`auth.shut`) name an account that is shut.
+8. *Only what viewers are shown now can be given*, so that a typing mistake does not wait for a zone of that name. Changes to accounts and places made with the command are in the audit log.
+
+**Owner to confirm**
+
+| # | Question | Built as |
+|---|---|---|
+| 1 | Viewers only, or operators too? | viewers only: an operator sees the map, the picture and who is at home |
+| 2 | Is a new zone hidden until it is given? | yes, always |
+| 3 | A zone redrawn, or used for another place, under the same name | is still shown, its old events too. An editor warning is to come |
+| 4 | Limited people cannot sign in while an older version runs | yes; otherwise they would see everything |
+| 5 | No weather, radio or list of problems for them | yes: they are about the site, not about a place |
+| 6 | Start with the History only | yes: the rest is refused, so the promise holds already |
+| 7 | Alerts and API tokens by place | when somebody asks for it |
+| 8 | "Site" | one server is one site. Two groups that must not know of each other get two servers |
+
+**Rejected.** *A new role word in `users`:* the older snapshot tool refuses such a file, so a rollback would put the older accounts back, without the limit. *Hiding in the page only. Rights to a whole
+camera or node, or a list of what is hidden:* the next zone would show by itself. *Tying the right to the shape:* every small correction would empty the account. *A filter over the finished answer:* it cannot mend a total.
+
+**Limits.** Places next to each other tell of each other: who enters the yard came through the gate. A deletion for the whole site shows as a gap in the coverage, and so does a restore after
+which `restore.carried` says that deletions or refusals were lost: the record does not say of what. In the lab profile alone, `reference()` follows the newest arrival of any sensor if that is over an hour ahead, so there the end of the time told can
+come from a hidden one. A hidden line of a shared camera can show: if the camera announces more lines than core has stored,
+its description is skipped, and a question about crossings answers "not certain" for the whole period. It says that something is missing, not what. How long an answer takes is not hidden. The list of cameras holds 500 for all: an account whose
+camera found no room on it sees "not certain", and so that there are many. What else a sensor sends can decide which one takes the last place on it. A description of a camera that then falls silent counts an hour after it came, because no other sensor may complete it. **The price, for every account:** such a change shows
+up to an hour late, and if the connection drops in the middle of a description for over an hour, the log gets two changes that never were (a zone gone, and back). The figure of that zone is then "not known" for the time between the descriptions around it, although the camera watched: 7,200 and 7,872 s in two
+trials with a connection that came back after 90 minutes. Operators see that, viewers no difference. That errs on the safe side. Home Assistant, alerts that are sent and
+`/metrics` know no accounts. A backup from before the limit brings full access back, as with any older role.
+
+**Cost of reversing.** Low while few accounts are limited: `places NAME --unlimited` for each gives it back as it was. The tables may stay.

@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from signalweave_api import auth as auth_module
 from signalweave_api.app import create_app
 from signalweave_api.auth import AuthStore
+from signalweave_api.places import Limits
 from signalweave_sim import Scenario, run_scenario
 from starlette.routing import Mount
 
@@ -117,6 +118,16 @@ ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/api/privacy/consent/clear"): "admin",
     ("POST", "/api/privacy/forget"): "admin",
 }
+# What an account that sees only the places it was given (ADR-0041) gets: "own" (about itself), "filtered" (only of
+# those places; compared in tests/test_place_limits.py) or "all" (the same as everybody). Every other route refuses it.
+LIMITED: dict[tuple[str, str], str] = {
+    ("POST", "/api/logout"): "own", ("POST", "/api/logout-everywhere"): "own",
+    ("GET", "/api/me"): "filtered", ("GET", "/api/account"): "own",
+    ("POST", "/api/account/second-step"): "own", ("POST", "/api/account/second-step/confirm"): "own",
+    ("POST", "/api/account/second-step/off"): "own", ("POST", "/api/account/recovery-codes"): "own",
+    ("GET", "/api/range"): "all",  # dates into times
+    ("GET", "/api/history"): "filtered", ("GET", "/api/history/choices"): "filtered",
+}
 SIGN_OUT = ("/api/logout", "/api/logout-everywhere")  # these end the session of the test that calls them
 STATE_CHANGING = {k for k in ROUTES if k[0] not in ("GET", "HEAD")}
 # concrete URL for each pattern; query strings only where a parameter is required
@@ -216,6 +227,22 @@ def test_each_route_as_each_role(app, role):
             assert r.json()["detail"].startswith("Not confirmed."), (label, r.text[:200])
         else:
             assert r.status_code not in (401, 403), (label, r.status_code, r.text[:200])
+
+
+def test_a_limited_account_is_refused_on_every_other_route(app, env):
+    """Also with places that it was given: it is the route that decides, and a new one that says nothing refuses."""
+    Limits(AuthStore(env[1])).change("viewer", [("node-a", "driveway-cam", "driveway")])
+    c = client(app, "viewer")
+    assert set(LIMITED) <= {k for k, need in ROUTES.items() if need == "viewer"}
+    for (method, pattern), need in ROUTES.items():
+        if need == "public" or pattern in SIGN_OUT:
+            continue
+        r = call(c, method, pattern)
+        if (method, pattern) in LIMITED:
+            assert r.status_code not in (401, 403) or r.json()["detail"].startswith("Not confirmed."), (pattern, r.text)
+        else:
+            why = "only the places it was given" if need == "viewer" else "requires "
+            assert r.status_code == 403 and why in r.json()["detail"], (method, pattern, r.status_code, r.text[:200])
 
 
 @pytest.mark.parametrize("role", ROLE_NAMES[1:])

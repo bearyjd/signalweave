@@ -28,6 +28,9 @@ from pathlib import Path
 PASSWORD = "correct horse battery"
 KINDS = ("empty", "simulated", "real", "gaps", "dark", "count")
 DAYS = 35
+# accounts that see only the places they were given (ADR-0041)
+GUESTS = {"guest": [("porch", "porch-cam", "Drive")], "guest-none": [], "guest-shut": [],
+          "guest-two": [("porch", "porch-cam", "Drive"), ("porch", "porch-cam", "Pool")]}
 
 
 def seed(kind: str, db: str) -> None:
@@ -35,6 +38,7 @@ def seed(kind: str, db: str) -> None:
     from datetime import datetime, timedelta, timezone
 
     from signalweave_api.auth import AuthStore
+    from signalweave_api.places import Limits
     from signalweave_core import CoreService
     from signalweave_core.walktest import WALK_SECONDS, WalkTests
     from signalweave_events import make_event
@@ -42,6 +46,11 @@ def seed(kind: str, db: str) -> None:
     store = AuthStore(db + ".auth")
     for role in ("admin", "operator", "viewer"):
         store.set_user(role, PASSWORD, role)
+    for name, places in GUESTS.items():
+        store.set_user(name, PASSWORD, "viewer", limited=True)
+        Limits(store).change(name, places)
+    with store._db() as accounts:  # as an older version sets a password
+        accounts.execute("UPDATE users SET salt=x'00' WHERE name='guest-shut'")
     now = datetime.now(timezone.utc).replace(microsecond=0)
     if kind == "simulated":
         from signalweave_sim import Scenario, run_scenario
@@ -1331,6 +1340,81 @@ def gaps_for_a_viewer(page) -> None:
     check("viewer: a camera that is no longer shown is not known", "nothing was heard from old-cam for days" in said)
 
 
+def limited_accounts(browser, url: str) -> None:
+    """They have the History and a line that says why there is no more. Nothing else is asked of the server."""
+    for name, says in (("guest", "You see 1 place: Drive. Other parts of this site are not shown."),
+                       ("guest-two", "You see 1 place: Drive. Other parts of this site are not shown. You were given "
+                                     "2 places; 1 cannot be shown now. Ask an admin."),
+                       ("guest-none", "No place has been given to this account yet. Ask an admin.")):
+        page = browser.new_context(viewport={"width": 390, "height": 844}).new_page()
+        refused: list[str] = []
+        page.on("response", lambda r, refused=refused: r.status == 403 and refused.append(f"{r.status} {r.url}"))
+        page.on("pageerror", lambda e, refused=refused: refused.append(str(e)))
+        sign_in(page, url, name)
+        page.wait_for_selector("#histstatus:not(:empty)")
+        check(f"{name}: is told what it sees", text(page, "#placesnote") == says, text(page, "#placesnote"))
+        shown = page.locator("#tabs button:visible").all_inner_texts()
+        check(f"{name}: has the History and nothing else", shown == ["History"], shown)
+        page.evaluate("location.hash = '#/overview'")
+        page.wait_for_timeout(300)
+        check(f"{name}: the address of another view shows the History",
+              page.locator("section[data-tab]:visible").evaluate_all("s => s.map((x) => x.dataset.tab)") == ["History"])
+        page.click("#histprev")
+        page.wait_for_function("() => !document.querySelector('#histprev').disabled")
+        page.wait_for_selector("#histstatus:not(:empty)")
+        said = page.inner_text("main")
+        check(f"{name}: no other zone, camera or radio on the page", not any(
+            word in said for word in ("Side", "old-cam", "roof-sdr", "shed")))
+        rows = page.locator("#histrows td.stack, #histrows [role=row]").count()
+        check(f"{name}: {'lists nothing' if name == 'guest-none' else 'lists what its place saw'}",
+              (rows == 0) == (name == "guest-none"), rows)
+        over = page.evaluate("document.documentElement.scrollWidth - innerWidth")
+        check(f"{name}: fits a phone", over <= 0, over)
+        page.evaluate("""() => { window.said = 0;
+            new MutationObserver((all) => { window.said += all.length; }).observe(
+                document.querySelector("#placesnote"), { childList: true, characterData: true, subtree: true }); }""")
+        page.evaluate("refreshFirstRun()")  # what runs every minute
+        page.wait_for_timeout(300)
+        check(f"{name}: a screen reader is not told the same again", page.evaluate("window.said") == 0)
+        check(f"{name}: asks for nothing that is refused", not refused, refused or "")
+        if os.environ.get("SW_SHOTS"):
+            page.screenshot(path=f"{os.environ['SW_SHOTS']}/state-{name}.png")
+        page.click("#logout")
+        page.wait_for_selector("#login:visible")
+        check(f"{name}: the line goes with the sign-out", text(page, "#placesnote") == "")
+        if name == "guest":  # in the same tab, without a reload
+            sign_in_again(page, "viewer")
+            check("limited: the next account has all its views and no such line",
+                  page.locator("#placesnote").is_hidden() and page.locator("#tabs button:visible").count() == 4)
+        page.context.close()
+    context = browser.new_context()  # two tabs, and somebody else signs in in the second
+    page, other = context.new_page(), context.new_page()
+    sign_in(page, url, "guest")
+    page.wait_for_selector("#histstatus:not(:empty)")
+    context.clear_cookies()
+    sign_in(other, url, "admin")
+    page.evaluate("refreshFirstRun()")
+    page.wait_for_function("() => document.querySelector('#whoname').textContent === 'admin (admin)'")
+    check("limited: a page whose session is another person's now starts anew",
+          page.locator("#placesnote").is_hidden() and page.locator("#tabs button:visible").count() > 1)
+    context.close()
+    page = browser.new_context().new_page()
+    sign_in(page, url, "admin")
+    tab(page, "Admin", "#accounts td")
+    said = page.locator("#accounts").inner_text()
+    check("admin: the account list says who cannot sign in", said.count("Cannot sign in: look at it") == 1, said)
+    check("admin: the account list says who is limited",
+          "viewer, only 1 place" in said and "viewer, only 2 places" in said and "viewer, only 0 places" in said, said)
+    page.context.close()
+
+
+def sign_in_again(page, name: str) -> None:
+    page.fill("input[name=username]", name)
+    page.fill("input[name=password]", PASSWORD)
+    page.click("#login button")
+    page.wait_for_function("() => document.querySelector('#loadedat').textContent.startsWith('Updated ')")
+
+
 def gaps_fit_a_phone(browser, url: str) -> None:
     page = browser.new_context(viewport={"width": 390, "height": 844}, color_scheme="dark").new_page()
     sign_in(page, url, "admin")
@@ -1709,6 +1793,7 @@ def main() -> int:
                     sign_in(other, url, "viewer")
                     gaps_for_a_viewer(other)
                     gaps_fit_a_phone(browser, url)
+                    limited_accounts(browser, url)
                 if kind == "count":
                     count(browser, url, db, python, shots)
                 else:
