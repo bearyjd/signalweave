@@ -45,6 +45,8 @@ VISION = ("flatbuffers", "numpy", "onnxruntime", "opencv-python-headless", "pack
 MODEL = "yolox_nano.onnx"
 OPTION_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")  # as in signalweave_events
 OPTIONS = "apps/edge/signalweave_edge/options.py"  # a version without it ignores what was chosen
+LINES = "adapters/vision/signalweave_adapter_vision/lines.py"  # and one without this, the lines of a camera (ADR-0038)
+SENSOR = re.compile(r"[A-Za-z0-9_.-]{1,128}")  # as in signalweave_events
 # what --offer can prepare, with the settings besides the ones that `firstrun use` has for the type
 OFFERED = {"camera": ("detector=yolox", f"model=models/{MODEL}"), "gpsd": (), "sdr": (), "absent": ()}
 NOT_YET = 3  # exit status: done and running, but no event is confirmed yet, or the sensor's device does not answer
@@ -1024,6 +1026,16 @@ def chosen(root, release):
     return {}
 
 
+def lines_sent(root):
+    """The sensors for which the server has sent lines, also an empty list: it takes away those of edge.toml."""
+    try:
+        said = json.loads((root / "remote.json").read_text())
+        own, chosen_for = said.get("lines") or {}, said.get("option_lines") or {}
+        return sorted(sensor for sensor in {*own.keys(), *chosen_for.keys()} if SENSOR.fullmatch(sensor))
+    except (OSError, ValueError, AttributeError, TypeError, RecursionError):
+        return []
+
+
 def offer(root, release, node, wanted):
     """Prepare the choices that are not there yet. One that is there was perhaps edited, and stays as it is."""
     python, env = runtime(root, release, node)
@@ -1413,6 +1425,8 @@ def install(args):
         kept, switched = (root / "broker.json").read_bytes(), False
         updates = (root / UPDATES).is_file()
         sensors = (root / "edge.toml").read_bytes()
+        # asked before the start: a version that does not know lines may write that file without them at once
+        no_lines = lines_sent(root) if old != target and not (root / "releases" / target / LINES).is_file() else []
         try:
             if args.action == "install":
                 if json.loads(kept) != address:
@@ -1470,6 +1484,8 @@ def install(args):
                "confirmed_s_ago": last_confirmed(root), **probe()}
         if args.action == "rollback" and old != target and chosen(root, old) and not chosen(root, target):
             got["ignored"] = sorted(chosen(root, old))
+        if no_lines:
+            got["ignored_lines"] = no_lines
         if got["waited"]:
             got["not_connected"] = delivered(root, service, started_at(service) or time.time() - 3)
         return got
@@ -1547,6 +1563,9 @@ def said(action, got):
     if got.get("ignored"):
         out += ("\n  This version does not know what was chosen in the dashboard, so it uses what is installed for: "
                 + ", ".join(got["ignored"]))
+    if got.get("ignored_lines"):
+        out += ("\n  This version does not know lines, so it counts at none. What the server has sent about them is "
+                "lost when it next saves its settings, for: " + ", ".join(got["ignored_lines"]))
     if not got["linger"]:
         out += ("\n  It will not start by itself after a reboot. On the Pi run: sudo loginctl enable-linger "
                 + pwd.getpwuid(os.getuid()).pw_name)

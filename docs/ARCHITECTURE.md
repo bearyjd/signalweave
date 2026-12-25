@@ -2017,7 +2017,9 @@ the line or turn back on it. And near a masked place a wrong lower edge would te
    of that step.
 3. *Joins and splits* (ADR-0036): what a track has seen of a line belongs to the track. While the tracker is guessing, it holds the sightings back and gives them to the rule
    afterwards, so a passage is told late but once, with the right time. After a fault of the tracker, a stop or a new line the count begins anew: what was under way is lost, not
-   told twice.
+   told twice. But a restart, and so a switch of version (ADR-0037), can also add a false passage, mostly where legs are hidden or a step ends just over the line, because
+   the new tracker does not know how high the person was before. A reviewer stopped the count at 11,402 moments (made-up tracks, 8 pictures a second, "hard"): after 306 stops
+   more was counted than without the stop, and in 305 of them more than really happened.
 4. *Legs.* Legs that go out of sight, or come into it, move the lower edge over the line though nobody walked. So the box on the new side is compared with the box on the old side:
    from one sighting to the next, and once more, by the mean of the last clear ones on each side, when the new side settles or the track ends. If the height changed by a quarter or
    more, and the height divided by the width did so too in the same direction, and the feet would still be on the old side with the height that goes with the width, nobody passed.

@@ -968,6 +968,45 @@ def test_offer_and_withdraw_later_and_what_status_and_rollback_say(installer):
         pi.install(args)
 
 
+@pytest.mark.parametrize("remote, named", [
+    ({"lines": {"sample-cam": [{"name": "Gate"}], "Yard.2": []}}, ["Yard.2", "sample-cam"]),
+    ({"option_lines": {"sample-cam": {"front": {}}}, "lines": {"sample-cam": []}}, ["sample-cam"]),
+    ({"lines": {}, "zones": {"sample-cam": []}}, []), ({"lines": {"\x1b[2J": [], "ok": []}}, ["ok"]),
+    (None, []), ("{", []), ([], []), ({"lines": ["sample-cam"]}, []), ({"lines": 5}, []), ("[" * 200_000, []),
+    ("a directory", [])])
+def test_a_rollback_to_a_version_from_before_the_lines_says_which_it_loses(installer, monkeypatch, remote, named):
+    pi, args, root, calls = installer
+    args.stage_only = False
+    pi.install(args)
+    args.release = "v2"
+    pi.install(args)
+    v1, file = root / "releases/v1", root / "remote.json"
+    (v1 / pi.LINES).unlink()
+    # the rest of this one asks for that module, so only its files are checked
+    monkeypatch.setattr(pi, "validate", lambda root, release, node, **k: pi.runtime(root, release, node))
+    (v1 / "runtime.json").write_text(json.dumps({**json.loads((v1 / "runtime.json").read_text()),
+                                                "source": pi.source_digest(v1, pi.source_files(v1))}))
+    if remote == "a directory":
+        file.mkdir()
+    elif remote is not None:
+        file.write_text(remote if isinstance(remote, str) else json.dumps(remote))
+    real = pi.restart
+
+    def restart(service):  # the old version writes the file without what it does not know, as soon as it runs
+        if file.is_file():
+            file.write_text("{}")
+        real(service)
+    monkeypatch.setattr(pi, "restart", restart)
+    args.action = "rollback"
+    got = pi.install(args)
+    assert got["release"] == "v1" and got.get("ignored_lines", []) == named
+    said = pi.said("rollback", got)
+    assert ("does not know lines" in said) is bool(named) and all(name in said for name in named)
+    if isinstance(remote, dict):  # and back to one that knows them: nothing to say
+        file.write_text(json.dumps(remote))
+        assert "ignored_lines" not in pi.install(args) and pi.selected(root, "current") == "v2"
+
+
 def test_deploy_passes_offers_on(installer, monkeypatch, tmp_path):
     pi, args, root, calls = installer
     env = tmp_path / "sw.env"

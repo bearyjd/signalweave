@@ -341,7 +341,9 @@ python3 scripts/pi_deploy.py --host user@192.168.1.60 --node porch      # with -
 ```
 
 The server's upgrade makes a backup first and goes back by itself if the new version is not healthy. On the Pi your settings and
-waiting events stay, the version before is kept for `rollback`, and older ones are deleted. Running the command twice
+waiting events stay, the version before is kept for `rollback`, and older ones are deleted. A version from before the lines (ADR-0038) counts
+at none. When it next saves its settings it also loses the lines that the server sent, and that some were taken away: send them again after the
+next update. `rollback` names the cameras this is about. Running the command twice
 changes nothing, and running it again after it was cut off finishes it.
 
 ### Update from the dashboard
@@ -356,7 +358,7 @@ when it starts, and going back, is then a button.
 3. In the dashboard, Admin, **Versions**, press **Switch to**. It asks for your password, and for a code if you have a second step. The same card has **Go back to** afterwards.
 
 The node stops for some seconds and starts the new version. If the server gets no event from it within five minutes, or if it stops
-within half a minute after the first one, the node goes back to the version before by itself, and the card says why. Settings, zones and waiting events stay. It does the same if the server cannot be reached
+within half a minute after the first one, the node goes back to the version before by itself, and the card says why. Settings, zones, lines and waiting events stay. It does the same if the server cannot be reached
 during that time, so update the server first and switch the nodes when it runs.
 
 A version that keeps its files in another way is not offered there: use the command above. So is every version from before this was
