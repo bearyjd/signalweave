@@ -134,11 +134,11 @@ def test_quiet_hours_switched_on_with_the_clock_ahead_hold_the_next_night(site, 
 def test_changes_with_the_clock_ahead_two_days_apart(site, silent):  # noqa: F811
     c = Clock(site, silent=silent)
     c.at(0).quiet(12, 13)
-    c.at(1, off=60).quiet()  # stamped with 01:00, two and a half days on
+    c.at(1, off=71.5).quiet()  # stamped with 12:30, three days on
     c.at(50).quiet(3, 4)
     c.at(51, off=0)
     assert c.told() == 0
-    c.at(61 - 5 / 3600).car()  # just before that time comes
+    c.at(72.5 - 5 / 3600).car()  # just before that time comes
     assert c.told() == 1
 
 
