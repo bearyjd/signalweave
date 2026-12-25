@@ -311,7 +311,7 @@ def test_no_answer_to_a_viewer_changes_with_hidden_events(tmp_path, monkeypatch,
                                 "days": list(range(7)), "start": 0, "end": 0, "source": "all", "cooldown": 1440,
                                 "enabled": True} for zone in (None, "Drive", "Hall"))):
             with monkeypatch.context() as m:  # an operator saved them when both were in use
-                m.setattr(AlertRules, "zones_in_use", lambda *a: {("pi", "Drive"), ("pi", "Hall")})
+                m.setattr(AlertRules, "names_in_use", lambda *a: ({"Drive", "Hall"}, set()))
                 AlertRules(s.core).save(rule, now, now, "op")
         c, span = s.client("viewer"), f"since={format_ts(s.ago(days=3))}&until={format_ts(s.ago(hours=-2))}&limit=1000"
         try:
@@ -335,7 +335,7 @@ def test_no_answer_to_a_viewer_changes_with_hidden_events(tmp_path, monkeypatch,
 
 def test_what_is_over_the_whole_store_stays_with_operators(masked):
     viewer = masked.client("viewer")
-    for url in ("/api/storage", "/api/zones", "/api/walktests", "/api/countchecks",
+    for url in ("/api/storage", "/api/zones", "/api/lines", "/api/walktests", "/api/countchecks",
                 "/api/zones/suggestions", "/api/preview", "/api/preview/detections", "/api/alerts/choices"):
         assert viewer.get(url).status_code == 403, url
     assert viewer.get("/api/export", params=masked.range()).status_code == 403

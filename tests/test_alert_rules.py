@@ -26,7 +26,8 @@ from signalweave_events.privacy import EVENT_TYPES
 UTC, BERLIN = timezone.utc, ZoneInfo("Europe/Berlin")
 NOW = datetime(2026, 3, 11, 12, 0, tzinfo=UTC)  # a Wednesday
 SQUARE = [0.1, 0.1, 0.9, 0.1, 0.9, 0.9]
-HIDDEN = ("presence.", "sensor.zones", "sensor.adapter", "sensor.option", "sensor.view", "node.command", "node.status")
+HIDDEN = ("presence.", "sensor.zones", "sensor.lines", "sensor.adapter", "sensor.option", "sensor.view", "node.command",
+          "node.status")
 RULE = {"kind": "activity", "type": "vision.vehicle.entered", "zone": "Porch", "days": [0, 1, 2, 3, 4, 5, 6],
         "start": 0, "end": 0, "source": "all", "cooldown": 30, "enabled": True}
 SYSTEM = {"kind": "system", "level": "all", "cooldown": 30, "enabled": True}
@@ -106,10 +107,10 @@ def test_a_rule_has_exactly_its_fields(bad):
 
 
 def test_every_activity_type_is_registered_and_the_periodic_ones_are_not_offered():
-    assert set(ACTIVITY_TYPES) < set(EVENT_TYPES) and len(ACTIVITY_TYPES) == 12
+    assert set(ACTIVITY_TYPES) < set(EVENT_TYPES) and len(ACTIVITY_TYPES) == 18
     assert not any(t.startswith(("sensor.", "node.", "audit.", "rf.", "gps.", "weather.")) for t in ACTIVITY_TYPES)
     for t in ACTIVITY_TYPES:
-        assert check({**RULE, "type": t}, {"Porch"})["type"] == t
+        assert check({**RULE, "type": t}, {"Porch"}, {"Porch"})["type"] == t
 
 
 def test_a_zone_shaped_like_an_address_is_refused_even_if_a_lab_sensor_reports_it():
