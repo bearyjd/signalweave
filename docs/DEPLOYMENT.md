@@ -29,12 +29,31 @@ files and layout as the manual path), writes `signalweave.env` (compose settings
 `SW_HOSTNAME`), starts the `server` profile of `compose.secure.yml` (`--profile full` adds a local edge), makes the first admin account and
 prints, **to your terminal only**: the dashboard URL, the CA certificate path (`secrets/ca.crt`: trust it in your browser, copy it to each
 Pi) and the one-time admin password. `--node <id>` makes that node's account (repeatable; also on later runs); `--host <name or IP>` adds a
-name to the certificates (repeatable; the LAN address is always included); `--no-start` stops before the stack (run it again to finish).
+name to the certificates (repeatable; the LAN address is always included); `--bind <address>` sets the address to listen on (below); `--no-start` stops before the stack (run it again to finish).
 
 - **Idempotent.** A second run changes no file (not even a time stamp) and shows no secret. It never replaces or rotates an existing
   secret, certificate, settings file or account. A half-finished run is completed: missing files are made, existing ones kept.
   Replacing is explicit: `--reissue-certs` (new broker and API certificates, same CA; the stack is restarted),
   `--reset-admin` (a new admin password), `--reset-second-step` ([Lost phone](#lost-phone)), and the old way for a node password (delete `<id>.password`, run again).
+- **One at a time.** An init, and `server_upkeep.py` too, holds a lock on the settings file and the secrets directory from before it reads them until
+  it ends; `init_secrets.py`, run by hand, holds the one on the secrets directory. A second run says that another one is working, changes nothing and ends with
+  status 1. `--check` takes no lock. The locks are names that the Linux kernel keeps, not files: they are gone with the run, also if it is killed. They hold on
+  one computer: do not run two of these from two computers on a shared directory, nor one inside a container and one outside. Any account on the computer can
+  hold such a name. If nothing of yours runs and the message stays, `ss -xap | grep signalweave-` shows the process, with `sudo` also that of another user.
+- **The settings file is plain `NAME=value` lines.** The `--env-file` of podman-compose may hold more: spaces around the `=`, `export`, quotes, `${...}`, a
+  comment behind the value. Some editors put an invisible byte order mark before the first line: save the file as UTF-8 without BOM. The commands do not guess what such a line means if it has one of the `SW_` names, or a quote that is left open. They name the line:
+
+  | Command | With such a line |
+  |---|---|
+  | `signalweave_init.py`, also with `--check` | stops, nothing is changed |
+  | `server_upkeep.py upgrade`, `rollback` | stops before anything is changed. Once begun, also on the way back from an upgrade that failed, it goes by the settings it read at the start, whatever happens to the file. If the file cannot be written then, the version to go back to is started all the same, and the command ends with status 3 and says how to get the file back from the backup. Only a rollback by hand that can still leave the server as it was does that, with status 1, or with status 3 if what runs is not healthy |
+  | `server_upkeep.py backup` | warns, makes the backup and ends with status 0. It stops if the line has `SW_SECRETS`, or `SW_SECRETS` is below a quote that is left open. It goes on with a path such as `/x/my #1` that an earlier init wrote, if the secrets are there and not where compose reads it |
+  | `server_upkeep.py restore` | leaves out the lines whose setting it writes itself, keeps the others at the end of the new file, does not use them, and says so |
+  | `pi_deploy.py` | stops only if it needs that setting (the address, port or secrets; not if you give them). Spaces are fine. `add` runs init, which stops |
+
+  Correct the line to `NAME=value`. Quotes around the path in `SW_COMMAND_KEY` are fine, comments on a line of their own too. Of a name that is there twice the last
+  counts, as with compose. A secrets directory whose own name has a space before a `#`, or `${`, cannot be written so: stop the server, rename the
+  directory, write the new path behind `SW_SECRETS=` (and `SW_COMMAND_KEY=`), and run init with the new path as `--secrets`.
 - **The first admin password** is 24 characters from the operating system's random source. It is handed to the API's account tool on its
   standard input (never a command line, so not in `ps`), stored only as the salted scrypt hash the API always uses, and printed once. If
   standard output is not a terminal (a pipe, a file, a log), no account is made and nothing is printed; run it again in a terminal. It
@@ -45,11 +64,23 @@ name to the certificates (repeatable; the LAN address is always included); `--no
   (see `init_secrets.py`); the directory is what keeps other host users out. Keep `ca.key` offline once certificates are issued.
 - **Add a node later:** `python3 scripts/signalweave_init.py --node porch` (nothing else changes), then
   install the Pi with `python3 scripts/pi_deploy.py` ([Install SignalWeave](INSTALL.md)).
-- Ports 8443 (dashboard) and 8883 (broker) bind the LAN address found; change with `--api-port`, `--mqtt-port`. The compose project is
+- **The address.** Ports 8443 (dashboard) and 8883 (broker; change with `--api-port`, `--mqtt-port`) bind one address: the one towards the
+  default route, or the one given with `--bind`, an IPv4 address that this machine has now (`0.0.0.0` is refused: it would listen on every
+  network). One that is not private needs `--allow-public-bind` too. Without a default route and `--bind` it is the first `--host` that is an
+  address of this machine. If there is none, init stops before it makes or changes anything of the server (only a
+  profile that you ask for with `--save-profile` is written first, as with every check that fails); earlier versions bound 127.0.0.1 then, and no node could
+  connect. `--bind 127.0.0.1` is for a trial on this computer alone.
+- **An existing settings file keeps its address**, also if `--bind` names another: the check and init say so. If an address in
+  it is not private, init stops until you add `--allow-public-bind`, also if the file was edited by hand. If the certificates do not carry that address, the message names the whole command: `--bind`, `--reissue-certs` and the flag. `--bind <address> --reissue-certs` moves the
+  server. A reissue without `--bind` keeps an address that was chosen with it (the line `SW_BIND_CHOSEN` in the settings file) while this
+  machine has it; else it takes the one towards the default route; without a route the one in the file if this machine has it, then `--host`.
+  A setup profile does not hold the address. Closed networks: [INSTALL.md](INSTALL.md#a-network-without-internet-or-router).
+- The compose project is
   `signalweave` (`--project`). It never starts the code of a newer source tree: for that see "Upgrade and roll back". Restart later with `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d`.
 - Verified: the real command against rootless podman (amd64) (first run, second run byte-identical, `--reset-admin`,
   login with the printed password), `tests/test_server_init.py` (faked probes), and `tests/compose_secure_smoke.sh` after the change.
-  Not run: Docker, arm64, a machine without a LAN address, a Pi.
+  Without a route: only the script, in a network namespace that has nothing but loopback (`bwrap`). Not run: Docker, arm64, a real network without a
+  router, a Pi on one.
 
 - **Site time zone**: `--timezone Europe/Berlin` (default UTC). It decides where a day starts on the dashboard, and the times it
   shows. An unknown name is refused before anything is written. On an existing install the option changes only this line of the settings
@@ -133,7 +164,7 @@ Where the host cannot be probed it says **NOT CHECKED** with the reason; that is
 | `storage_path` | install and secrets directories writable | pass, fail |
 | `clock` | system clock between 2025 and 2100 | pass, fail |
 | `ntp` | clock synchronised, if the platform says | pass, warn, not_checked |
-| `lan_address` | the LAN address and names the certificates will carry; an existing certificate that lacks them | pass, warn, fail |
+| `lan_address` | the LAN address and names the certificates will carry; an existing certificate that lacks them. Fails if init would not know where to listen (no default route, no `--bind`, no `--host` of this machine) or cannot use `--bind`; warns if the server listens on this computer alone, or if the settings file has another address than `--bind` or one this machine does not have, or if init will ask for `--allow-public-bind` (`data.needs_allow_public_bind`). `data.no_default_route` is there, and true, only without a default route | pass, warn, fail |
 | `existing_install` | secrets state: none, partial or complete (what init keeps, what it completes) | pass, warn |
 | `server_image` | the server image on this machine is built from this source folder. An existing image is kept: `--rebuild` builds it anew for a first install, `server_upkeep.py upgrade` for a server in use | pass, warn, not_checked |
 | `camera_device` | with `--camera /dev/videoN`: the device exists and is readable | pass, fail, not_checked |
@@ -982,7 +1013,9 @@ rollback ends with status 3.
 ### Back up
 1. `python3 scripts/server_upkeep.py backup --dry-run`, then the same without `--dry-run`.
 2. Read the last lines: the directory, the number of events and accounts. `--to DIR` chooses another place than `./backups`.
-3. Copy the directory to an encrypted place on another disk. Remove old ones on schedule: retention and deletion do not reach them.
+3. If the backup runs on a schedule, read what it prints: `ATTENTION: … Line N of the settings file is not written plainly` is a warning, with status 0, but an
+   upgrade will stop until that line is corrected. Status 1 means that no backup was made, 3 that the server needs attention.
+4. Copy the directory to an encrypted place on another disk. Remove old ones on schedule: retention and deletion do not reach them.
 
 Core and the dashboard stop while the files are copied (seconds for a small database); the broker keeps running, and the nodes keep
 what core has not confirmed. After a kill or a full disk the journal of the database can end in the middle of an entry. If nothing shows
@@ -1025,7 +1058,9 @@ A restore goes into a project, secrets directory and settings file that do not e
 4. Sign in, open the audit log, and check that the nodes report. They need no new enrolment **if they reach the server under the same
    name or address and port**. If the address is new, make certificates for it (`signalweave_init.py --reissue-certs --host <name or address>`,
    with the same `--project`, `--env-file` and `--secrets`) and change the address on each node. This keeps the ports and the other lines
-   of the settings file; the broker and the dashboard then listen on this machine's LAN address, also if you gave another with `--bind`.
+   of the settings file; an address that was chosen stays while this machine has it: the one you gave
+   the restore with `--bind`, or without that the one the old server was given with `--bind` (`SW_BIND_CHOSEN` in the settings file). Otherwise
+   the broker and the dashboard then listen on the address towards the default route, or without a route on the one in the settings file.
 5. Deletions, consent withdrawals, retention and account changes made after the backup are **not** known to the restored server, and the
    nodes start to report at once. Repeat them now: [After a restore](PI-OPERATIONS.md#after-a-restore) has the command that lists them
    from the replaced database. To repeat them before any node can connect, restore with `--no-start` and keep the broker's

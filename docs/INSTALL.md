@@ -47,7 +47,8 @@ about 300 MB of free space, or 1 GB with a camera (which needs the 2025 system, 
 
 **Network:** give both a fixed address in your router. The server's address is written into its certificate and into each
 Pi, so a server that changes its address loses its nodes until you [move them](#the-server-has-a-new-address). The Pi has to reach port 8883 on the server. If the server has a
-firewall, open 8883 and 8443 for your own network only. Never forward them from the internet.
+firewall, open 8883 and 8443 for your own network only. Never forward them from the internet. No router, or one without internet? See
+[A network without internet or router](#a-network-without-internet-or-router).
 
 ## 2. The server
 
@@ -152,7 +153,8 @@ python3 scripts/pi_deploy.py add --host user@192.168.1.61 --node garden
 ```
 
 This looks for slips in the command and whether the Pi answers, then makes the login if there is none, which restarts the server's containers for a moment, and then installs the Pi. (If you gave the server
-a `--project` name of its own, use the two commands.)
+a `--project` name of its own, use the two commands.) If the server listens on a public address or on every network (`0.0.0.0`, written into
+`signalweave.env` by hand), add `--allow-public-bind`, here and to every `signalweave_init.py` command.
 
 **Let the dashboard change this node** (switch its sensors on and off, draw camera zones): add `--remote-settings` to the install
 command, now or later. Without it, the node takes no settings from the server.
@@ -355,7 +357,7 @@ scp user@192.168.1.60:.local/share/signalweave/porch/remote.json porch-remote.js
 ### After a power cut
 
 The Pi starts by itself if `status` says so under "after a reboot". The server **does not**: sign in and run
-`python3 scripts/signalweave_init.py` again. It changes nothing and starts what is stopped. Nothing is lost meanwhile, because the
+`python3 scripts/signalweave_init.py` again (with `--allow-public-bind` if the server listens on a public address or on `0.0.0.0`). It changes nothing and starts what is stopped. Nothing is lost meanwhile, because the
 nodes keep their events. There is [an example for starting it at boot](DEPLOYMENT.md#after-a-host-reboot), not tested yet.
 
 ### Once in two years
@@ -382,6 +384,8 @@ Start with `check` and `status`. They name most of these themselves.
 | `running  NO`, with a reason | Mostly a slip in `edge.toml`. Correct it, then on the Pi: `systemctl --user restart signalweave-edge-porch` |
 | `server_image` WARN, or `ATTENTION, the server may run other code` | The server image is from another version of this folder. First install: add `--rebuild`. Server in use: `python3 scripts/server_upkeep.py upgrade` |
 | a sensor is `degraded` or `failed` | `logs` names the reason, for example a missing driver, an unplugged device, or a setting in `edge.toml` that this sensor cannot use |
+| `Another server_upkeep.py, signalweave_init.py or init_secrets.py is working on this server` | Wait until the other one is done. Nothing was changed. If nothing runs, the command in the message shows what holds it |
+| `Line N of the settings file is not written plainly` | Open `signalweave.env` and write that line as `NAME=value`: no spaces around the `=`, no quotes, no `export`, a comment on a line of its own. Then run the command again. [Which commands stop for it](DEPLOYMENT.md) |
 | `Another command is working on this node` | Wait until the other one is done |
 | Nothing helps | [When a node does not report](DEPLOYMENT.md#when-a-node-does-not-report) goes through every link of the chain |
 
@@ -397,6 +401,59 @@ python3 scripts/pi_deploy.py --host user@192.168.1.60 --node porch --server-move
 The first command makes certificates for the new address and restarts the server. The second changes the address on the Pi and
 keeps its settings and waiting events. It is refused if the Pi belongs to another server. `rollback` does not go back
 across a move.
+
+### A network without internet or router
+
+**Not tried on a real closed network, nor with a Pi there.** Only the setup command was tested, on a computer cut off from every network.
+The first install still needs internet, because it downloads. So install the server while it has internet, then take it to its place.
+
+**1. Fixed addresses.** Without a router nobody hands out addresses. Give each machine its own in its network settings: the same first
+three numbers, a different last one (`192.168.1.50` and `192.168.1.60`, mask 24), and leave the gateway empty. `ip -4 -brief address` shows what a machine has.
+
+**2. Tell the server its address.** Without a gateway the setup command cannot find out by itself which address counts. A server that was
+installed elsewhere is moved with:
+
+```sh
+python3 scripts/signalweave_init.py --bind 192.168.1.50 --reissue-certs
+```
+
+Repeat every `--host` name that you gave at the install, or the new certificates lack it. Then [tell each Pi](#the-server-has-a-new-address) that has a node already. If the address is the one the server had before, nothing has to be moved.
+For a first install add `--bind 192.168.1.50` to the usual command. Without it, a `--host` that is an address of this computer is taken; if
+there is none, the command stops before it makes or changes anything of the server (a file asked for with `--save-profile` is written all the same). `--bind 127.0.0.1` is for a trial on this computer alone: no Pi can connect.
+
+**3. The same time on all machines.** They normally get it from the internet. Without it clocks drift apart, and most Pis have no
+battery for theirs, so after a power cut they start with an old time. What goes wrong then:
+
+| Wrong clock | What you see |
+|---|---|
+| on the Pi, before the day the certificate was made, or after it ends | the Pi does not connect: the certificate is "not valid at this time" |
+| on the Pi, more than an hour ahead of the server | the server does not store the events, and the dashboard says that the clock seems wrong |
+| on the Pi, by less, or behind | events are stored under a wrong time, so counts land in the wrong hour or on the wrong day |
+| on the server | all of this for every node, and codes for the second step at sign-in are refused |
+
+Ways to set it, the best first:
+
+- **A time source on the network**: a router or GPS clock that offers NTP, or the server itself. For the server install `chrony` while there is
+  internet (`sudo apt install chrony`), write these two lines to `/etc/chrony/conf.d/closed-network.conf`, then `sudo systemctl restart chrony`. A firewall has to let UDP port 123 in from your own network.
+
+  ```
+  allow 192.168.1.0/24
+  local stratum 10
+  ```
+
+  On each Pi write this to `/etc/systemd/timesyncd.conf.d/closed-network.conf`, then `sudo systemctl restart systemd-timesyncd`:
+
+  ```
+  [Time]
+  NTP=192.168.1.50
+  ```
+
+  All machines then agree with the server. Whether the server is right is up to you: compare it with a good watch now and then.
+- **By hand**, on each machine, and on a Pi again after every power cut: `sudo timedatectl set-ntp false`, then
+  `sudo timedatectl set-time "2026-12-25 14:30:00"` (the local time of that machine).
+
+Set the server's clock **before** you make certificates. `timedatectl` on a Pi shows whether it is synchronised, and so does
+`pi_deploy.py check`. On a server that is itself the source, the setup check can go on saying `ntp` WARN. These settings are the usual ones of the two programs; they were not tried with SignalWeave.
 
 ### A Pi without internet
 

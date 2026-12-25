@@ -123,7 +123,11 @@ TARGETS: dict[str, Target] = {
                                                          "tests/test_gaps_init_profile.py"),
                            ("parse", "choices", "main", "write_env", "read_env", "wanted_names", "used_node_ids",
                             "nearest_existing",
-                            "disk_checks", "set_retention", "next_step_for", "secrets_state")),
+                            "disk_checks", "set_retention", "next_step_for", "secrets_state",
+                            "usable", "binds_of", "is_public", "is_address", "address", "served", "need_consent",
+                            "listen_on", "not_allowed", "how_to_allow", "statement",
+                            "odd_lines", "by_compose", "pairs", "fits", "work",
+                            "ports_check")),
     "nodecare": Target("apps/core/signalweave_core/nodecare.py",
                        ("tests/test_node_views.py", "tests/test_node_care_api.py", "tests/test_gaps_node_care.py")),
     "forget": Target("apps/core/signalweave_core/attention.py",
@@ -553,6 +557,8 @@ EQUIVALENT: dict[str, str] = {
         "two independent updates; the order does not matter",
     "maintenance:Attention._leave_out_maintained:guard:if not node:     continue#1":
         "a group with no node is never in maintenance, so it is kept either way",
+    "init_profile:listen_on:const:0#1": "the first or the second of two addresses that were just found to be equal",
+    "init_profile:how_to_allow:const:0#1": "the first or the second of two addresses that were just found to be equal",
     "init_profile:used_node_ids:const:2#1": "a longer or shorter wait for a lock that nothing holds",
     "init_profile:used_node_ids:drop:db.close()#1": "the connection is closed when it is collected, one line later",
     "privacy_surface:consent_sweep:const:1#1":
@@ -968,7 +974,7 @@ def copy_tree(dest: Path) -> None:
                                                     "docs", "research"} | {"pyproject.toml", "AGENTS.md"}:
             (dest / p).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / p, dest / p)
-    for extra in ("pyproject.toml",):
+    for extra in ("pyproject.toml", "compose.secure.yml"):
         shutil.copy2(ROOT / extra, dest / extra)
 
 
