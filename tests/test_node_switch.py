@@ -517,6 +517,39 @@ def test_a_broken_version_that_forgets_what_was_off_does_not_switch_it_on(root, 
     assert after["adapters"] == {"porch-gps": False, "porch-cam": False} and ("zones" in after) is gone
 
 
+@pytest.mark.parametrize("gone", [True, False])
+@pytest.mark.parametrize("sent", [{"porch-mic": False}, {"porch-gps": True}, {}])
+def test_a_command_switches_on_only_the_sensor_that_it_names(root, monkeypatch, gone, sent):
+    """The new version forgets what was off, and then a command arrives ({}: one that it rejects)."""
+    m = Machine(root, monkeypatch, **{NEW: "silent"})
+    (root / "remote.json").write_text(json.dumps({"last_seq": ASKED_AT, "adapters": {"porch-gps": False}}))
+    real, looks = pi.look, []
+
+    def look(service):
+        looks.append(1)
+        if len(looks) == 1:
+            (root / "remote.json").write_text(json.dumps({"last_seq": ASKED_AT, "adapters": {}}))
+        elif len(looks) == 3:
+            (root / "remote.json").write_text(json.dumps({"last_seq": ASKED_AT + 9, "adapters": sent}))
+        elif len(looks) == 5 and gone:
+            (root / "remote.json").unlink()
+        return real(service)
+    monkeypatch.setattr(pi, "look", look)
+    m.ask(seq=ASKED_AT)
+    m.go()
+    after = json.loads((root / "remote.json").read_text())
+    assert after == {"last_seq": ASKED_AT + 9, "adapters": {"porch-gps": False, **sent}}
+
+
+def test_the_node_keeps_an_entry_for_each_sensor_that_was_switched(root):
+    """`on_and_off` relies on it: on is said by name, and nothing is taken out."""
+    n = Node(root)
+    n.node.adapters = [Watcher("porch-gps", "porch")]
+    for on in (False, True):
+        n.tick(adapters={"porch-gps": {"enabled": on}})
+        assert json.loads((root / "remote.json").read_text())["adapters"]["porch-gps"] is on
+
+
 def test_what_is_remembered_of_the_settings_during_a_trial(root, monkeypatch):
     m = Machine(root, monkeypatch)
     notes, real = [], pi.note
@@ -546,7 +579,7 @@ def test_what_is_remembered_of_the_settings_during_a_trial(root, monkeypatch):
     (root / "remote.json").write_text(json.dumps(first))
     disk(monkeypatch, root, "full")
     pi.watch_settings(root, s)
-    assert json.loads(s["seen"])["adapters"] == {"porch-gps": False} and m.running == OLD
+    assert json.loads(s["seen"])["adapters"] == {"porch-cam": False, "porch-gps": False} and m.running == OLD
 
 
 @pytest.mark.parametrize("text", [
@@ -1251,9 +1284,15 @@ def test_what_a_person_changed_during_the_trial_stays(root, monkeypatch):
     ({"adapters": {"a": False}}, {"adapters": {}}, {"adapters": {"a": False}}),  # only a command switches it on
     ({"last_seq": 7, "adapters": {"a": False, "b": True}}, {"last_seq": 7, "adapters": {"a": True, "c": False}},
      {"last_seq": 7, "adapters": {"a": False, "c": False}}),
-    ({"last_seq": 7, "adapters": {"a": False}}, {"last_seq": 8}, {"last_seq": 8}),
-    ({"last_seq": 7, "adapters": {"a": False}}, {"last_seq": 86400}, {"last_seq": 86400}),
-    ({"last_seq": 7, "adapters": {"a": False}}, {"last_seq": 86401}, {"last_seq": 86401, "adapters": {"a": False}}),
+    ({"last_seq": 7, "adapters": {"a": False}}, {"last_seq": 8}, {"last_seq": 8, "adapters": {"a": False}}),
+    ({"last_seq": 7, "adapters": {"a": False}}, {"last_seq": 8, "adapters": {"b": False}},  # it was for another sensor
+     {"last_seq": 8, "adapters": {"a": False, "b": False}}),
+    ({"last_seq": 7, "adapters": {"a": False}}, {"last_seq": 8, "adapters": {"a": 1}},
+     {"last_seq": 8, "adapters": {"a": False}}),
+    ({"last_seq": 7, "adapters": {"a": False}}, {"last_seq": 86400, "adapters": {"a": True}},
+     {"last_seq": 86400, "adapters": {"a": True}}),
+    ({"last_seq": 7, "adapters": {"a": False}}, {"last_seq": 86401, "adapters": {"a": True}},
+     {"last_seq": 86401, "adapters": {"a": False}}),
     ({"last_seq": 7, "adapters": {"a": False}}, {"last_seq": 7, "adapters": [1]}, {"last_seq": 7, "adapters": [1]}),
     ({"adapters": {}}, {"last_seq": 1, "adapters": {"a": False}},  # the first command ever
      {"last_seq": 1, "adapters": {"a": False}}),

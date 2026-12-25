@@ -670,9 +670,16 @@ def commanded(asked, was, now):
     return number(was.get("last_seq")) < number(now.get("last_seq")) <= number(asked) + DAY_S
 
 
-def switched_off(*settings):
-    """What is off in any of them."""
-    return {sensor: False for one in settings for sensor, on in (one.get("adapters") or {}).items() if on is False}
+def switched_off(settings):
+    return {sensor: False for sensor, on in (settings.get("adapters") or {}).items() if on is False}
+
+
+def on_and_off(asked, was, now):
+    """What is on or off `now`. What was off stays off, unless a command came and it says on: a command for another
+    sensor does not do that, and the node keeps an entry for each sensor that was ever switched."""
+    adapters = now.get("adapters") or {}
+    named = [sensor for sensor, on in adapters.items() if on is True and commanded(asked, was, now)]
+    return {**adapters, **{sensor: False for sensor in switched_off(was) if sensor not in named}}
 
 
 def watch_settings(root, s):
@@ -680,7 +687,9 @@ def watch_settings(root, s):
     stays off, and what was answered since is not accepted again."""
     with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, RecursionError):
         now, was = json.loads(remote_state(root)), json.loads(s.get("seen") or s["settings"] or "{}")
-        if not commanded(s.get("seq"), was, now):
+        if commanded(s.get("seq"), was, now):
+            now["adapters"] = on_and_off(s.get("seq"), was, now)
+        else:
             now = {**was, "adapters": {**(was.get("adapters") or {}), **switched_off(now)}}
         if now != was:
             note(root, s, seen=json.dumps(now, sort_keys=True))
@@ -688,10 +697,10 @@ def watch_settings(root, s):
 
 def settings_before(root, before, seen=None, asked=None):
     """The settings without what the version that did not work changed by itself: a choice that it gave up after a crash
-    is on trial again, if it is still the same. And what was off is off again, unless a command came since. Nothing else
-    is touched, whoever changed it and however: a sensor that is switched off now stays off. If the file is gone, they
-    are those that were `seen` last. None if there is nothing to undo, or if the file cannot be read, because the node
-    then leaves its real sensors off."""
+    is on trial again, if it is still the same. And what was off is off again, unless a command changed that. Nothing
+    else is touched, whoever changed it and however: a sensor that is switched off now stays off. If the file is gone,
+    they are those that were `seen` last. None if there is nothing to undo, or if the file cannot be read, because the
+    node then leaves its real sensors off."""
     gone = not os.path.lexists(root / "remote.json")  # with it every "off" would be lost
     if gone and (not (seen or before) or os.path.lexists(root / "remote.json.unreadable")):
         return None
@@ -700,8 +709,8 @@ def settings_before(root, before, seen=None, asked=None):
     was, last, now = json.loads(before or "{}"), json.loads(seen or before or "{}"), json.loads(there)
     kept, changed = was.get("options"), gone
     with contextlib.suppress(AttributeError, TypeError):
-        adapters = {**(now.get("adapters") or {}), **switched_off(last)}
-        if not commanded(asked, last, now) and adapters != (now.get("adapters") or {}):
+        adapters = on_and_off(asked, last, now)
+        if adapters != (now.get("adapters") or {}):
             now["adapters"], changed = adapters, True
     for sensor, choice in now["options"].items() if isinstance(now.get("options"), dict) else ():
         with contextlib.suppress(AttributeError, KeyError, TypeError):
@@ -1215,8 +1224,9 @@ def remove(root, service, path, discard):
     def again():
         """It is not removed after all, so what ran runs again. Not waited for: it may still be stopping."""
         if known and (ran or not discard and left()):
-            if not path.exists():
-                replace(path, unit(root.name).encode())
+            with contextlib.suppress(OSError):  # systemd may still know the unit without its file
+                if not path.exists():
+                    replace(path, unit(root.name).encode())
             for order in (("enable", service), ("--no-block", "start", service)):
                 with contextlib.suppress(OSError, subprocess.SubprocessError):
                     systemctl(*order)

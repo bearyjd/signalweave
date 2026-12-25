@@ -624,7 +624,7 @@ def test_remove_lets_a_node_send_what_it_told_while_it_stopped(installer, stops)
 
 
 @pytest.mark.parametrize("discard", [False, True])
-@pytest.mark.parametrize("cut", ["slow", "ctrl-c", "closed", "disable", "disable-edge", "reload"])
+@pytest.mark.parametrize("cut", ["slow", "ctrl-c", "closed", "disable", "disable-edge", "reload", "full"])
 def test_a_node_that_could_not_be_removed_runs_again(installer, monkeypatch, cut, discard):
     import signal
     pi, args, root, calls = installer
@@ -643,8 +643,11 @@ def test_a_node_that_could_not_be_removed_runs_again(installer, monkeypatch, cut
             if cut in ("ctrl-c", "closed"):
                 signal.raise_signal(signal.SIGINT if cut == "ctrl-c" else signal.SIGHUP)
         # the second unit first, then the node's own, and after each systemd reads the units again
-        if (cut, len([c for c in calls if c[0] == a[0]])) in {("disable", 1), ("disable-edge", 2), ("reload", 2)} and (
-                a[0] == ("daemon-reload" if cut == "reload" else "disable")):
+        if (cut, len([c for c in calls if c[0] == a[0]])) in {
+                ("disable", 1), ("disable-edge", 2), ("reload", 2), ("full", 2)} and (
+                a[0] == ("daemon-reload" if cut in ("reload", "full") else "disable")):
+            if cut == "full":  # so the unit cannot be written again
+                monkeypatch.setattr(pi, "replace", lambda *a: (_ for _ in ()).throw(OSError(28, "full")))
             raise subprocess.CalledProcessError(1, "systemctl")
     monkeypatch.setattr(pi, "systemctl", systemctl)
     unit = Path.home() / ".config/systemd/user/signalweave-edge-sample.service"
@@ -653,7 +656,7 @@ def test_a_node_that_could_not_be_removed_runs_again(installer, monkeypatch, cut
     with pytest.raises(pi.Stopped if cut in ("ctrl-c", "closed") else subprocess.SubprocessError):
         pi.install(args)
     assert calls[-2:] == [("enable", unit.name), ("--no-block", "start", unit.name)] and root.is_dir()
-    assert unit.read_text() == pi.unit("sample")
+    assert cut == "full" or unit.read_text() == pi.unit("sample")
     assert limits == [pi.STOP_S] and pi.STOP_S > 90 and signal.getsignal(signal.SIGINT) is before
 
 
