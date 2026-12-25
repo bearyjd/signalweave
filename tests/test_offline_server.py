@@ -298,31 +298,79 @@ def test_an_interrupt_ends_what_is_fed(tmp_path):
     for name in ("one", "two"):
         stat = Path("/proc") / (tmp_path / name).read_text().strip() / "stat"
         for _ in range(100):
-            if not stat.exists() or stat.read_text().rsplit(")", 1)[1].split()[0] == "Z":
+            try:
+                if stat.read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                    break
+            except (FileNotFoundError, ProcessLookupError):
                 break
             time.sleep(0.05)
         else:
             pytest.fail(f"{name} still runs")
 
 
-@pytest.mark.parametrize("moment", ["start", "cancel"])
-def test_an_interrupt_beside_the_time_limit_ends_what_is_fed(monkeypatch, moment):
-    """Before the limit counts, and a second one after it was taken away."""
+@pytest.mark.parametrize("moment", ["starting", "writing", "waiting", "ending", "again"])
+def test_ctrl_c_at_any_moment_ends_what_is_fed(monkeypatch, moment):
+    """A real signal: while the command is being started, while it is fed or waited for, and a second one while this
+    program is ending it, before the kill or after it."""
     ran = []
 
-    class Popen(subprocess.Popen):
-        def __init__(self, *a, **kw):
-            super().__init__(*a, **kw)
-            ran.append(self)
+    def ctrl_c():
+        os.kill(os.getpid(), signal.SIGINT)
+        time.sleep(0.01)  # the signal is dealt with here at the latest
 
-    def stop(self, really=threading.Timer.cancel):
+    class Popen(subprocess.Popen):
+        def _execute_child(self, *a, **kw):
+            super()._execute_child(*a, **kw)
+            ran.append(self)
+            if moment == "starting":
+                ctrl_c()
+
+        def poll(self):
+            if moment == "ending" and self.returncode is None and len(ran) == 1:
+                ran.append("second")
+                ctrl_c()
+            return super().poll()
+
+    def write(f):
+        if moment == "waiting":
+            timer = threading.Timer(0.2, os.kill, (os.getpid(), signal.SIGINT))
+            timer.start()
+        else:
+            ctrl_c()
+
+    def cancel(self, really=threading.Timer.cancel):
         really(self)
-        raise KeyboardInterrupt
+        if moment == "again" and self.function is not os.kill:
+            ctrl_c()
     monkeypatch.setattr(si.subprocess, "Popen", Popen)
-    monkeypatch.setattr(threading.Timer, moment, stop)
+    monkeypatch.setattr(threading.Timer, "cancel", cancel)
+    before = time.monotonic()
     with pytest.raises(KeyboardInterrupt):
-        si.Host().feed(["sleep", "20"], lambda f: (_ for _ in ()).throw(KeyboardInterrupt), timeout=1)
-    assert ran[0].wait(5) == -9
+        si.Host().feed(["sh", "-c", "exec 0<&-; exec sleep 20"], write)
+    assert ran[0].wait(5) == -9 and time.monotonic() - before < 5
+    for _ in range(100):  # nothing of ours is left that would hold the program open, or its handler in the way
+        if not [t for t in threading.enumerate() if isinstance(t, threading.Timer) and not t.daemon]:
+            break
+        time.sleep(0.02)
+    else:
+        pytest.fail("a clock is left")
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+
+
+def test_feeding_leaves_the_signals_alone():
+    host = si.Host()
+    assert host.feed(["cat"], lambda f: f.write(b"x")) == (0, "x")
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+    said = []
+    thread = threading.Thread(target=lambda: said.append(host.feed(["cat"], lambda f: f.write(b"y"))))
+    thread.start()
+    thread.join(10)
+    old = signal.signal(signal.SIGINT, signal.SIG_IGN)  # as under nohup
+    try:
+        assert host.feed(["cat"], lambda f: f.write(b"z")) == (0, "z") and said == [(0, "y")]
+        assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGINT, old)
 
 
 @pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
@@ -725,19 +773,21 @@ def test_a_server_from_a_bundle_that_was_not_started_gets_no_command_that_downlo
     assert code == 0 and "run this again without --no-start: that also makes" in text and "compose command" not in text
 
 
-def test_the_settings_file_of_a_server_from_a_bundle_is_not_deleted_into_a_download(new):
-    """The file is all that says so. Without it, and without --bundle, the next run would build."""
+@pytest.mark.parametrize("started", [False, True])
+def test_nobody_is_told_to_delete_the_settings_of_a_server_from_a_bundle(new, started):
+    """The file is all that says so: without it the next run would build, or refuse a server that is there."""
     h, bundle = new
-    assert init(h, "--bundle", bundle.path, "--no-start", "--api-port", "9443")[0] == 0
+    assert init(h, "--bundle", bundle.path, "--api-port", "9443", *([] if started else ["--no-start"]))[0] == 0
     code, text = init(h, "--no-start")
-    assert code == 0 and "differs" in text and "run this again with --bundle and the same bundle" in text
-    (h.tmp / "signalweave.env").unlink()
+    assert code == 0 and "differs" in text and "elete it" not in text
+    assert "keep SW_PULL, SW_BROKER_IMAGE and SW_IMAGE as they are" in text
+    si.set_env_value(h.tmp / "signalweave.env", "SW_API_PORT", "9444")  # as the text says
     h.argv.clear()
-    assert init(h, "--bundle", bundle.path)[0] == 0 and "build" not in {a[-1] for a in h.argv}
-    assert settings(h)["SW_PULL"] == "never" and "SW_API_PORT" not in {k for k, v in settings(h).items() if v == "9443"}
+    assert init(h, "--api-port", "9444")[0] == 0 and "build" not in {a[-1] for a in h.argv}
+    assert settings(h)["SW_PULL"] == "never" and settings(h)["SW_API_PORT"] == "9444"
     for key in ("SW_PULL", "SW_BROKER_IMAGE"):
         si.set_env_value(h.tmp / "signalweave.env", key, None)
-    assert "it was kept. Delete it to have it rewritten.)" in init(h, "--no-start", "--api-port", "9443")[1]
+    assert "it was kept. Delete it to have it rewritten.)" in init(h, "--no-start")[1]
 
 
 def test_the_guide_restarts_a_server_without_a_build():

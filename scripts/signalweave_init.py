@@ -340,27 +340,42 @@ class Host:
     def feed(self, cmd: list[str], write, timeout: float = 1800) -> tuple[int, str] | None:
         """Run a command as `run` does, with what `write` puts into its standard input. It does not outlive this: podman
         runs itself a second time, so its whole process group, which is made here, is ended."""
-        process = late = None
+        process, stop = None, False
 
         def end() -> None:
             if process and process.poll() is None:
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(process.pid, signal.SIGKILL)
+
+        def interrupted(*_) -> None:
+            """The command goes first, whatever this program is doing then: also at a second Ctrl-C while it cleans up.
+            While the command is being started there is nothing to end yet, so that is finished first."""
+            nonlocal stop
+            stop = True
+            if process:
+                end()
+                raise KeyboardInterrupt
+        usual = signal.getsignal(signal.SIGINT) is signal.default_int_handler and (
+            threading.current_thread() is threading.main_thread())
         try:
             with tempfile.TemporaryFile() as said:  # a pipe that nobody reads yet would stop it
+                if usual:
+                    signal.signal(signal.SIGINT, interrupted)
+                late = threading.Timer(timeout, end)
+                late.daemon = True
                 try:
                     process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=said, stderr=subprocess.STDOUT,
                                                env=command_env(None), start_new_session=True)
-                    late = threading.Timer(timeout, end)
+                    if stop:
+                        raise KeyboardInterrupt
                     late.start()
                     with contextlib.suppress(BrokenPipeError):  # it ended early, and says why
                         write(process.stdin)
                         process.stdin.close()
                     process.wait()
                 finally:
-                    end()  # first: a second interrupt may come at any moment
-                    if late:
-                        late.cancel()
+                    end()
+                    late.cancel()
                     if process:
                         with contextlib.suppress(BrokenPipeError):
                             process.stdin.close()
@@ -369,6 +384,9 @@ class Host:
                 return process.returncode, said.read().decode(errors="replace")
         except OSError:
             return None
+        finally:
+            if usual:
+                signal.signal(signal.SIGINT, signal.default_int_handler)
 
     def machine(self) -> str:
         return os.uname().machine
@@ -1517,9 +1535,8 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     out.write(f"  compose settings file:    {env_state}\n")
     if env_state == "differs":
         # without the file nothing says any more that this server came from a bundle and downloads nothing
-        again = ("To have it rewritten, delete it and run this again with --bundle and the same bundle: without "
-                 "--bundle the next run would download" if read_env(cfg.env_path).get(PULL_KEY) == "never"
-                 else "Delete it to have it rewritten")
+        again = (f"To change it, edit its lines, and keep {PULL_KEY}, {BROKER_KEY} and SW_IMAGE as they are"
+                 if read_env(cfg.env_path).get(PULL_KEY) == "never" else "Delete it to have it rewritten")
         out.write(f"  (the file differs from what this run would write; it was kept. {again}.)\n")
     # From here on this counts, and it is not read again: compose gets these values, also from a person who starts it by
     # hand. A second line behind the lock: somebody can have edited the file meanwhile.
