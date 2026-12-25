@@ -680,6 +680,15 @@ def test_a_sensor_that_a_person_switched_off_meanwhile_stays_off(root, monkeypat
                      "options": {"porch-gps": CHOICE}}
 
 
+def test_what_broke_a_switch_off_is_in_the_log(root, monkeypatch, capsys):
+    m = Machine(root, monkeypatch)
+    monkeypatch.setattr(pi, "newest_event", lambda root: 1 / 0)
+    m.ask()
+    m.go()
+    assert m.ended() == ("went_back", "not_started") and m.running == OLD
+    assert f"The switch to {NEW} broke off: ZeroDivisionError" in capsys.readouterr().err
+
+
 def test_a_version_that_dies_with_the_first_confirmation_is_not_kept(root, monkeypatch):
     m = Machine(root, monkeypatch)
     real = pi.confirmed_after
@@ -796,6 +805,158 @@ def test_a_version_on_trial_is_started_by_its_own_installer(root, monkeypatch, t
     assert started()[2:4] == ["-m", "signalweave_edge.main"]
 
 
+def test_what_an_earlier_switch_left_in_memory_is_not_taken_for_this_one(root, monkeypatch):
+    m = Machine(root, monkeypatch)
+    m.ask()
+    pi.trial_file(root).write_text("boot-1 ended not_started")
+    real, notes = pi.note, []
+
+    def cut(root, s, **changes):
+        real(root, s, **changes)
+        notes.append(changes)
+        if len(notes) == 1:
+            raise Killed
+    monkeypatch.setattr(pi, "note", cut)
+    with pytest.raises(Killed):
+        m.go()
+    m.go()
+    assert m.ended() == ("went_back", "interrupted") and not m.starts
+
+
+@pytest.mark.parametrize("text, why", [
+    ("boot-1 ended not_delivered", "not_delivered"), ("boot-0 ended not_delivered", "interrupted"),
+    ("boot-1 began not_delivered", "interrupted"), ("boot-1 ended badly", "interrupted"), ("junk", "interrupted"),
+    (f"boot-1 {NEW}", "interrupted"), (None, "interrupted")])
+def test_why_a_try_ended_is_remembered_until_a_reboot(root, monkeypatch, text, why):
+    Machine(root, monkeypatch)
+    if text:
+        pi.trial_file(root).write_text(text)
+    assert pi.why_ended(root) == why
+
+
+def test_the_reason_is_told_although_the_disk_was_full(root, monkeypatch):
+    m = Machine(root, monkeypatch, **{NEW: "crashes"})
+    boot = m.boot
+    m.ask()
+    with monkeypatch.context() as broken:
+        def full():
+            boot()
+            if m.starts == [NEW]:
+                disk(broken, root, "full")
+        m.boot = full
+        with pytest.raises(OSError):
+            m.go()
+    assert pi.journal(root)["state"] == "trying" and m.running == OLD
+    m.go()
+    assert m.ended() == ("went_back", "not_started")
+    assert m.starts == [NEW, OLD, OLD]  # once more, now that its settings can be put back
+    m.check()
+
+
+def test_a_reboot_on_the_way_back_keeps_the_reason(root, monkeypatch):
+    m = Machine(root, monkeypatch, **{NEW: "crashes"})
+    m.ask()
+    real = pi.forget_crashes
+
+    def cut(root):
+        if m.starts:
+            raise Killed
+        real(root)
+    monkeypatch.setattr(pi, "forget_crashes", cut)
+    with pytest.raises(Killed):
+        m.go()
+    monkeypatch.setattr(pi, "forget_crashes", real)
+    m.reboot()
+    m.go()
+    assert m.ended() == ("went_back", "not_started") and m.running == OLD
+
+
+def test_a_version_that_cannot_be_stopped_is_not_said_to_be_gone(root, monkeypatch):
+    m = Machine(root, monkeypatch, **{NEW: "silent"})
+    m.ask()
+    boot = m.boot
+
+    def then_stuck():
+        boot()
+        m.failing = {"stop"}
+    m.boot = then_stuck
+    for _ in range(3):
+        with pytest.raises(ValueError, match="still runs"):
+            m.go()
+        assert m.running == NEW and pi.journal(root)["state"] == "returning"
+    m.boot, m.failing = boot, set()
+    m.go()
+    assert m.ended() == ("went_back", "not_delivered") and m.running == OLD
+
+
+def test_a_try_that_cannot_be_counted_ends_with_the_old_version(root, monkeypatch):
+    m = Machine(root, monkeypatch)
+    m.ask(state="trying", tries=1)
+    pi.trial_file(root).write_text(f"boot-1 {NEW}")
+    m.running = NEW
+    with monkeypatch.context() as broken:
+        disk(broken, root, "full")
+        for _ in range(3):
+            with pytest.raises(OSError):
+                m.go()
+            assert m.running == OLD and m.starts == [OLD]
+
+
+def test_a_node_that_runs_is_not_stopped_for_what_the_disk_refuses(root, monkeypatch):
+    """After a reboot the old version runs, with a choice that the new one gave up."""
+    m = Machine(root, monkeypatch)
+    was = (root / "remote.json").read_text()
+    state = json.loads(was)
+    state["options"]["porch-gps"]["state"] = "fallback"
+    m.ask(state="returning", tries=1, reason="not_started", settings=was)
+    (root / "remote.json").write_text(json.dumps(state))
+    with monkeypatch.context() as broken:
+        disk(broken, root, "full")
+        with pytest.raises(OSError):
+            m.go()
+    assert not m.starts and m.running == OLD
+    m.go()
+    assert m.starts == [OLD] and json.loads((root / "remote.json").read_text()) == json.loads(was)
+    assert m.ended() == ("went_back", "not_started") and not (root / "remote.json.room").exists()
+
+
+def test_a_confirmed_version_that_is_tried_again_has_all_its_tries(root, monkeypatch):
+    m = Machine(root, monkeypatch)
+    m.ask(state="delivered", tries=2)
+    boot = m.boot
+
+    def cut():
+        boot()
+        raise Killed
+    m.boot = cut
+    with pytest.raises(Killed):
+        m.go()
+    m.boot = boot
+    m.go()
+    assert m.ended() == ("done", None)
+
+
+@pytest.mark.parametrize("runs, ended", [(NEW, ("done", None)), (OLD, ("went_back", "interrupted"))])
+def test_a_command_keeps_a_confirmed_version_if_it_is_what_runs(root, monkeypatch, runs, ended):
+    m = Machine(root, monkeypatch)
+    m.ask(state="delivered", tries=1)
+    m.running = runs
+    pi.settle(root, "x")
+    assert m.ended() == ended and m.running == pi.selected(root, "current") == runs and not m.starts
+
+
+@pytest.mark.parametrize("answers, looks, waited", [
+    ([("active", "1", None)] * 3 + [("active", "1", NEW)], 4, 6), ([("activating", "", None)], 1, 0),
+    ([("", "", None)], 1, 0), ([("active", "1", None)] * 99, 31, 60)])
+def test_it_waits_until_it_is_clear_which_version_runs(monkeypatch, answers, looks, waited):
+    now, left = [0.0], list(answers)
+    monkeypatch.setattr(pi.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(pi.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(pi, "look", lambda service: left.pop(0))
+    pi.known("x")
+    assert (len(answers) - len(left), now[0]) == (looks, waited)
+
+
 def test_which_version_a_process_is():
     with subprocess.Popen(["sleep", "60"], env={**os.environ, "PYTHONPATH": f"/x/releases/{NEW}/apps/edge:/y"}) as p, \
             subprocess.Popen(["sleep", "60"], env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"}) as other:
@@ -842,6 +1003,13 @@ def test_what_a_person_changed_during_the_trial_stays(root, monkeypatch):
      {"last_seq": 7, "options": {"a": {**CHOICE, "state": "kept"}}}),  # it has worked
     ({"options": {"a": {**CHOICE, "state": "kept"}}}, {"options": {"a": {**CHOICE, "state": "fallback"}}},
      {"options": {"a": {**CHOICE, "state": "kept"}}}),
+    ({"options": {"a": CHOICE}}, {"options": {"a": {**CHOICE, "state": "kept", "runs": 2}}},
+     {"options": {"a": {**CHOICE, "state": "kept", "runs": 2}}}),
+    ({"options": {"a": {**CHOICE, "state": "kept"}}}, {"options": {"a": {**CHOICE, "state": "kept", "runs": 2}}},
+     {"options": {"a": {**CHOICE, "state": "kept", "runs": 2}}}),
+    ({"options": {"a": {**CHOICE, "state": "kept"}}}, {"options": {"a": {**CHOICE, "runs": 2}}},
+     {"options": {"a": {**CHOICE, "runs": 2}}}),
+    ({"options": {"a": CHOICE}}, {"options": {"a": {**CHOICE, "runs": 2}}}, {"options": {"a": CHOICE}}),
     ({"adapters": {"a": True}}, {"adapters": {"a": False}}, {"adapters": {"a": False}}),
     ({"adapters": {"a": False}}, {"adapters": {}}, {"adapters": {}}),
     ({"adapters": {}}, {"last_seq": 1, "adapters": {"a": False}},  # the first command ever
@@ -1122,6 +1290,17 @@ def test_a_unit_that_starts_and_never_begins_ends_the_switch(root):
     assert n.software.report()["last_switch"] == "trying"
 
 
+def test_a_unit_that_never_begins_has_five_minutes(root):
+    n = Node(root)
+    assert n.ask() == ("applied", None)
+    n.software.nudge()
+    for _ in range(4):
+        n.tick(60)
+    assert n.software.report()["last_switch"] == "trying"
+    n.tick(60)
+    assert n.software.report()["last_switch"] == "went_back"
+
+
 def test_a_unit_that_does_not_start_ends_the_switch(root):
     n = Node(root, starts=False)
     assert n.ask() == ("applied", None)
@@ -1253,6 +1432,8 @@ def test_a_node_that_starts_without_its_versions_is_not_offered_a_switch(core, a
     assert core.node_software()[0]["switchable"] is True
     status(2, 2)
     assert core.node_software()[0]["switchable"] is True
+    put(core, boot=3, seq=1, staged=None)  # another start, and it says its versions first
+    assert core.node_software()[0]["switchable"] is True and core.node_software()[0]["staged"] is None
     put(core, kind="node.status", remote_settings=True, commands_refused=0)  # a node that gives no run proves nothing
     assert core.node_software()[0]["switchable"] is True
 

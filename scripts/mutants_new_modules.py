@@ -186,7 +186,8 @@ TARGETS: dict[str, Target] = {
                               ("journal", "last_switch", "unfinished", "can_switch", "on_trial", "newest_event",
                                "queue_file", "confirmed_after", "version_of", "look", "known", "settings_before",
                                "undo_settings", "to_undo", "forget_crashes", "try_version", "end_trial", "why_ended",
-                               "keep_version", "go_back", "refuse_switch", "switch_version", "settle")),
+                               "arrived", "keep_version", "go_back", "refuse_switch", "carry_out", "switch_version",
+                               "settle")),
     "software_core": Target("apps/core/signalweave_core/service.py", ("tests/test_node_switch.py",),
                             ("node_software", "_software_said")),
     "software_node": Target("apps/edge/signalweave_edge/node.py", ("tests/test_node_switch.py",), ("_versions",)),
@@ -235,14 +236,16 @@ EQUIVALENT: dict[str, str] = {
     "software_switch:confirmed_after:ret:return False#1": "None is as false for the caller",
     "software_switch:newest_event:const:10#1": "how long to wait for a locked file, not a promise",
     "software_switch:confirmed_after:const:10#1": "how long to wait for a locked file, not a promise",
-    "software_switch:try_version:const:2#1": "how often it looks; a crash shows for five seconds",
-    "software_switch:try_version:cmp:time.monotonic() >= due#1": "the two differ in one instant",
+    "software_switch:to_undo:ret:return False#1": "None is as false for the caller",
+    "software_switch:look:const:0#1": "without a number no process is looked at: neither 0 nor 1 has a version",
+    "software_switch:try_version:const:2#1": "how long it waits for systemd to answer again, not a promise",
+    "software_switch:try_version:const:2#2": "how often it looks; a crash shows for five seconds",
+    **{f"software_switch:try_version:cmp:{what}#1": "the two differ in one instant"
+       for what in ("now >= due", "now >= due + 2 * STEADY_S", "now - since >= STEADY_S")},
     "software_switch:try_version:swap:forget_crashes(root)#1":
         "the order of two steps while the node is stopped; after a cut between them both are done again",
-    "software_switch:refuse_switch:swap:runtime(root, s['from'], node)#1":
+    "software_switch:refuse_switch:swap:runtime(root, s['from'], root.name)#1":
         "the order of two checks that change nothing",
-    "software_switch:switch_version:swap:print(f\"Not switched to {s['to']}: {why}\", file=sys.stderr)#1":
-        "whether the log or the journal says it first",
     "software_node:EdgeNode._versions:guard:if not self.software:     return []#1":
         "without it the fault that follows is caught, and the answer is the same",
     "options_core:CoreService.due_commands:drop:self.storage.begin_write('commands')#1":

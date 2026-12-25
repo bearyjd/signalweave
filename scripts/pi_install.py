@@ -672,21 +672,16 @@ def settings_before(root, before):
 
 
 def undo_settings(root, before):
-    """Whether there was something to put back, and it is back now."""
-    settings = settings_before(root, before)
-    if settings is not None:
+    if (settings := settings_before(root, before)) is not None:
         replace(root / "remote.json", settings)
-    return settings is not None
 
 
 def to_undo(root, before):
     """Whether something has to be put back and can be: a node is not stopped for what a full disk refuses then."""
     with contextlib.suppress(Exception):
         if (settings := settings_before(root, before)) is not None:
-            with tempfile.NamedTemporaryFile(dir=root, prefix=".room-") as f:
-                f.write(settings)
-                f.flush()
-                os.fsync(f.fileno())
+            replace(root / "remote.json.room", settings)
+            (root / "remote.json.room").unlink()
             return True
     return False
 
@@ -730,9 +725,11 @@ def try_version(root, service, s):
         time.sleep(2)
 
 
-def end_trial(root):
-    """From here on `run` starts what `current` leads to."""
+def end_trial(root, why=None):
+    """From here on `run` starts what `current` leads to. `why` is for `why_ended`."""
     trial_file(root).unlink(missing_ok=True)
+    if why:
+        trial_file(root).write_text(f"{this_boot()} ended {why}")
 
 
 def why_ended(root):
@@ -744,6 +741,11 @@ def why_ended(root):
     return "interrupted"
 
 
+def arrived(root, service, s):
+    """Whether the new version is what runs, once it was confirmed."""
+    return selected(root, "current") == s["to"] or known(service)[2] == s["to"]
+
+
 def keep_version(root, s):
     """The new version runs already. Until `current` is moved, a reboot starts the one before."""
     for release in (s["from"], s["to"]):
@@ -753,7 +755,6 @@ def keep_version(root, s):
     if selected(root, "staged") == s["to"]:
         (root / "staged").unlink()
     note(root, s, state="done", reason=None)
-    end_trial(root)
 
 
 def go_back(root, service, s, why, tried=False):
@@ -761,18 +762,10 @@ def go_back(root, service, s, why, tried=False):
     the files may be anything. What could not be written down is tried again when the unit starts again, and then the
     node is left alone if it runs. `tried`: this process has just started the other version."""
     s["reason"] = why
-    ended = None
-    try:
-        end_trial(root)
-    except OSError as exc:  # then the journal has to say it
-        ended = exc
     with contextlib.suppress(OSError):
-        trial_file(root).write_text(f"{this_boot()} ended {why}")
-    try:
+        end_trial(root, why)
+    with contextlib.suppress(OSError):  # this also ends the trial, and lasts over a reboot
         note(root, s, state="returning")
-    except OSError:
-        if ended:
-            raise
     if selected(root, "current") != s["from"]:
         point(root, "current", s["from"])
     # after a power cut it runs already, perhaps with what the new one made of the settings
@@ -788,7 +781,6 @@ def go_back(root, service, s, why, tried=False):
         if known(service)[2] not in (None, s["from"]):
             raise ValueError("the other version still runs")
     note(root, s, state="went_back")
-    end_trial(root)
 
 
 def refuse_switch(root, s):
@@ -810,49 +802,26 @@ def refuse_switch(root, s):
     return None
 
 
-def switch_version(root, service):
-    """Carry the switch out, or go on with it. Called with the lock."""
-    s = unfinished(root)
-    if s and selected(root, "current") not in (s["from"], s["to"]):  # an older installer went over it
-        (root / SWITCH).unlink()
-        s = None
-    if not s:
-        return None
-    if s["state"] == "delivered":
-        if selected(root, "current") == s["to"] or known(service)[2] == s["to"]:
-            keep_version(root, s)
-            return s
-        try:  # a reboot came before it was kept: it is tried again, not just started
-            note(root, s, state="trying", tries=0)
-        except OSError:
-            go_back(root, service, s, "interrupted")
-            return s
-        again = False
-    else:
-        again = s["state"] == "trying" and s["tries"] > 0
+def carry_out(root, service, s):
     if s["state"] == "returning":
-        go_back(root, service, s, s["reason"])
-        return s
+        return go_back(root, service, s, s["reason"])
+    if s["state"] == "delivered":
+        if arrived(root, service, s):
+            return keep_version(root, s)
+        s.update(state="trying", tries=0)  # a reboot came before it was kept: it is tried again, not just started
+    again = s["tries"] > 0
     # a try that is over without a word: a reboot, or a way back that could not be written down
     if again and (on_trial(root) is None or s["tries"] >= TRIES):
-        go_back(root, service, s, "interrupted" if on_trial(root) else why_ended(root))
-        return s
+        return go_back(root, service, s, why_ended(root))
     if why := refuse_switch(root, s):  # each time: what lies there may be another version by now
         print(f"Not switched to {s['to']}: {why}", file=sys.stderr)
-        if again:
-            go_back(root, service, s, "refused")
-        else:
-            note(root, s, state="went_back", reason="refused")
-        return s
-    if not again:
-        end_trial(root)  # perhaps one is left from an earlier switch
+        return go_back(root, service, s, "refused") if again else note(root, s, state="went_back", reason="refused")
     try:
+        if not again:
+            end_trial(root)  # what an earlier switch left there would be taken for this one
         note(root, s, state="trying", tries=s["tries"] + 1)  # without this it would be tried for ever
     except OSError:
-        if not again:
-            raise  # nothing has been touched: the node goes on, and the unit tries it again
-        go_back(root, service, s, "interrupted")
-        return s
+        return go_back(root, service, s, "interrupted")
     try:
         why = "not_started"
         if not (why := try_version(root, service, s)):
@@ -861,10 +830,17 @@ def switch_version(root, service):
             why = None
     except Exception as exc:  # noqa: BLE001 - whatever went wrong, the version that worked has to run
         print(f"The switch to {s['to']} broke off: {type(exc).__name__}", file=sys.stderr)
-    if why:
-        go_back(root, service, s, why, tried=True)
-    else:
-        keep_version(root, s)
+    return go_back(root, service, s, why, tried=True) if why else keep_version(root, s)
+
+
+def switch_version(root, service):
+    """Carry the switch out, or go on with it; the journal, or None if there is nothing to do. Called with the lock."""
+    s = unfinished(root)
+    if s and selected(root, "current") not in (s["from"], s["to"]):  # an older installer went over it
+        (root / SWITCH).unlink()
+        s = None
+    if s:
+        carry_out(root, service, s)
     return s
 
 
@@ -875,7 +851,7 @@ def settle(root, service):
         return
     if s["state"] == "asked":
         note(root, s, state="went_back", reason="interrupted")
-    elif s["state"] == "delivered" and (selected(root, "current") == s["to"] or known(service)[2] == s["to"]):
+    elif s["state"] == "delivered" and arrived(root, service, s):
         keep_version(root, s)
     else:
         with contextlib.suppress(subprocess.SubprocessError):  # perhaps this command brings one that starts
