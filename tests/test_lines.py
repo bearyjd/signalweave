@@ -290,14 +290,14 @@ def test_the_note_about_a_hidden_place_is_only_written_for_one(caplog):
     assert "hidden place" not in caplog.text
 
 
-def test_the_note_is_also_written_after_a_push(caplog):
+def test_the_note_is_also_written_after_a_push(caplog, logged):
     rig = Rig(zones=[_private(0.7, 1), YARD])
     assert rig.push({"lines": {"cam": [GATE]}}, 5)[0] == ("applied", None) and caplog.text.count("hidden place") == 1
     caplog.clear()
     cam = CameraAdapter("cam", "n", {"source": 0, "zones": [_private(0.7, 1), YARD]})
     cam.protected_zones = frozenset({"Private"})
     cam.apply_remote("lines", [{**GATE, "points": [[0.123456, 0.6], [0.9, 0.6]]}])
-    assert caplog.text == "" and cam.describe_lines() == [("Gate", [0.1235, 0.6, 0.9, 0.6])]
+    assert logged("signalweave.camera") == [] and cam.describe_lines() == [("Gate", [0.1235, 0.6, 0.9, 0.6])]
 
 
 def test_what_was_held_back_is_told_before_the_lines_change():

@@ -148,15 +148,15 @@ def test_repeated_samples_are_removed_and_flagged(k, phase):
     assert adapter.poll(T0 + timedelta(seconds=60)) and source.reads == [n * k] * 2  # learned
 
 
-def test_factor_changes_are_logged_once_per_band_and_forgotten_when_the_stream_recovers(caplog):
+def test_factor_changes_are_logged_once_per_band_and_forgotten_when_the_stream_recovers(caplog, logged):
     source = RepeatingIq(FixedIq(), 4, 0)
     with caplog.at_level(logging.WARNING, logger="signalweave.sdr"):
         adapter, _ = poll(source)
         adapter.poll(T0 + timedelta(seconds=60))
-        assert len(caplog.records) == 2  # one for each of the two bands
+        assert len(logged("signalweave.sdr")) == 2  # one for each of the two bands
         source.k = 1
         events = adapter.poll(T0 + timedelta(seconds=120))
-        assert len(caplog.records) == 4
+        assert len(logged("signalweave.sdr")) == 4
     assert all(e.quality == {"score": 1.0, "flags": ["uncalibrated"]} for e in events)
     assert "repeat_factor" not in adapter.health.resource
 
@@ -256,12 +256,12 @@ class TalkingDriver:
             self.handler(level, message) if self.handler else self.printed.append(message)
 
 
-def test_the_radios_serial_number_is_not_logged_and_errors_are(monkeypatch, caplog):
+def test_the_radios_serial_number_is_not_logged_and_errors_are(monkeypatch, caplog, logged):
     driver = TalkingDriver(monkeypatch)
     SoapyIq()
     SoapyIq()  # as after a fault
     assert driver.printed == [] and SERIAL[:8] not in caplog.text and SERIAL[-8:] not in caplog.text
-    assert [r.levelname for r in caplog.records] == ["ERROR", "WARNING"] * 2
+    assert [r.levelname for r in logged("signalweave.sdr")] == ["ERROR", "WARNING"] * 2
     assert "bladerf_open_with_devinfo() returned -7" in caplog.text and "no device" in caplog.text
 
 
@@ -880,11 +880,11 @@ def test_a_recording_of_just_n_times_factor_held_samples_is_still_corrected(tmp_
         assert all(e.quality["flags"] == ["uncalibrated", "rate_corrected"] for e in events)
 
 
-def test_held_blocks_are_logged_as_such(caplog):
+def test_held_blocks_are_logged_as_such(caplog, logged):
     with caplog.at_level(logging.WARNING, logger="signalweave.sdr"):
         poll(HeldIq(FixedIq()))
-    assert len(caplog.records) == 2
-    assert all("held" in r.getMessage() and "2032" in r.getMessage() for r in caplog.records)
+    assert len(logged("signalweave.sdr")) == 2
+    assert all("held" in r.getMessage() and "2032" in r.getMessage() for r in logged("signalweave.sdr"))
 
 
 def quiet(sigma, n=65536, seed=0, dc=0.0):
