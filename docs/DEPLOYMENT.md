@@ -64,7 +64,7 @@ name to the certificates (repeatable; the LAN address is always included); `--bi
   (see `init_secrets.py`); the directory is what keeps other host users out. Keep `ca.key` offline once certificates are issued.
 - **Add a node later:** `python3 scripts/signalweave_init.py --node porch` (nothing else changes), then
   install the Pi with `python3 scripts/pi_deploy.py` ([Install SignalWeave](INSTALL.md)). A Pi without internet gets its packages from a
-  bundle ([how](INSTALL.md#a-pi-without-internet), experimental, ADR-0039). The server's own images are not in it yet: a server still needs internet for its first install and for updates.
+  bundle ([how](INSTALL.md#a-pi-without-internet), experimental, ADR-0039). A server's first install can come from a bundle too ([how](INSTALL.md#a-server-without-internet), experimental, ADR-0040); updates and restores still need internet.
 - **The address.** Ports 8443 (dashboard) and 8883 (broker; change with `--api-port`, `--mqtt-port`) bind one address: the one towards the
   default route, or the one given with `--bind`, an IPv4 address that this machine has now (`0.0.0.0` is refused: it would listen on every
   network). One that is not private needs `--allow-public-bind` too. Without a default route and `--bind` it is the first `--host` that is an
@@ -160,6 +160,8 @@ Where the host cannot be probed it says **NOT CHECKED** with the reason; that is
 | `runtime` | a container engine and a compose tool | pass, fail |
 | `rootless` | the engine runs without root | pass, warn, not_checked |
 | `openssl` | openssl present for certificates | pass, fail |
+| `git` | git present, to know the version of the folder; an install from a bundle needs it | pass, warn, fail |
+| `bundle` | with `--bundle DIR`: everything that would stop an install from it: damage, version, images, podman, processor, room, a server with data | pass, fail, not_checked |
 | `ports` | dashboard and broker ports free (or held by this install's stack) | pass, warn, fail |
 | `disk` | free space where the install lives (2 GiB, 500 MiB) | pass, warn, fail |
 | `storage_path` | install and secrets directories writable | pass, fail |

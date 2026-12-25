@@ -371,7 +371,7 @@ grep -q '^use_username_as_clientid true' infrastructure/docker/mosquitto.secure.
   && ok "the broker config under test sets use_username_as_clientid true" || die "mosquitto.secure.conf does not set use_username_as_clientid"
 grep -v 'use_username_as_clientid' infrastructure/docker/mosquitto.secure.conf > "$tmp/nc-mosquitto.conf"
 grep -q use_username_as_clientid "$tmp/nc-mosquitto.conf" && die "scratch config still has the option"
-BROKER_IMAGE=$(awk '/image: docker.io\/library\/eclipse-mosquitto/ {print $2}' compose.secure.yml | head -1)
+BROKER_IMAGE=$(sed -n 's/^ *image: ${SW_BROKER_IMAGE:-\(.*\)}$/\1/p' compose.secure.yml)
 [ -n "$BROKER_IMAGE" ] && $ENGINE image exists "$BROKER_IMAGE" || die "broker image [$BROKER_IMAGE] is not available locally"
 $ENGINE network create "$PFX-nc" >/dev/null 2>&1 || die "scratch network"
 $ENGINE run -d --name "$PFX-nc-mqtt" --network "$PFX-nc" --network-alias mqtt --user 1883:1883 --read-only --tmpfs /tmp \

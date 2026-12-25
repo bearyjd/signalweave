@@ -443,8 +443,8 @@ def test_json_has_a_closed_schema(tmp_path):
     doc = json.loads(out.getvalue())
     assert set(doc) == {"schema", "ok", "counts", "checks"} and doc["schema"] == 1 and doc["ok"] is False
     assert [c["id"] for c in doc["checks"]] == [
-        "runtime", "rootless", "openssl", "ports", "disk", "storage_path", "clock", "ntp", "lan_address",
-        "existing_install", "server_image", "camera_device", "camera_fps", "node_conflict"]
+        "runtime", "rootless", "openssl", "git", "bundle", "ports", "disk", "storage_path", "clock", "ntp",
+        "lan_address", "existing_install", "server_image", "camera_device", "camera_fps", "node_conflict"]
     assert set(c["id"] for c in doc["checks"]) <= set(si.CHECK_IDS)
     for c in doc["checks"]:
         assert set(c) == {"id", "status", "text", "fix", "data"}

@@ -109,7 +109,8 @@ done
 `scripts/offline_bundle.py make` does the same for the packages of a node, with the hashes of `requirements-vision.txt` (for Python 3.13 and
 3.11), and fails if one is missing.
 
-### Bundles for Pis without internet (experimental)
+### Bundles for installs without internet (experimental)
+Without `--nodes-only` a bundle also has the source, the server image and the broker (amd64, needs podman; [guide](INSTALL.md#a-server-without-internet), ADR-0040).
 `python3 scripts/offline_bundle.py make --nodes-only` from the committed version ([guide](INSTALL.md#a-pi-without-internet)). None is published. A bundle is
 **not signed** (ADR-0039): give its fingerprint to the people who use it by another way than the bundle itself, and never in the same place.
 
@@ -120,6 +121,10 @@ build on a PC and fail on the Pi. Check before committing a new one:
 ```bash
 podman manifest inspect docker.io/library/python@sha256:<digest>   # must list amd64 and arm64
 ```
+The broker is pinned in `compose.secure.yml` and in `docker-compose.yml`, and `infrastructure/docker/broker-images.txt` has the id of its amd64 image, by which a
+loaded broker is recognised. All three move together; `scripts/check_hashes.py` fails if one was forgotten, and the file says how to find the id. A Dependabot
+PR for the broker will therefore fail until somebody adds the rest.
+
 Python versions are pinned in `infrastructure/docker/constraints.txt`, regenerated with:
 
 ```bash

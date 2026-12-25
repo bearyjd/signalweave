@@ -210,7 +210,8 @@ TARGETS: dict[str, Target] = {
                          ("tests/test_lines.py", "tests/test_lines_api.py", "tests/test_arrivals.py",
                           "tests/test_coverage_shown.py"),
                           ("lines_json", "coverage_json")),
-    "offline_bundle": Target("scripts/offline_bundle.py", ("tests/test_offline_bundle.py",)),
+    "offline_bundle": Target("scripts/offline_bundle.py",
+                             ("tests/test_offline_bundle.py", "tests/test_offline_server.py")),
     "offline_pi": Target("scripts/pi_install.py", ("tests/test_offline_pi.py",),
                          ("names", "packages", "processor", "glibc", "fits", "honest", "select", "from_folder",
                           "shut_off", "fill", "child", "environment", "unusable", "ours", "discard", "alone",
@@ -218,6 +219,11 @@ TARGETS: dict[str, Target] = {
                           "record", "make_way", "stage")),
     "offline_deploy": Target("scripts/pi_deploy.py", ("tests/test_offline_pi.py",),
                              ("remote", "ask_the_pi", "from_bundle", "detector_model", "bundle")),
+    "offline_init": Target("scripts/signalweave_init.py", ("tests/test_offline_server.py",),
+                           ("bundle_check", "pins", "broker_pin", "not_loaded", "fetch_image", "load_images",
+                            "set_env_values", "image_id")),
+    "offline_upkeep": Target("scripts/server_upkeep.py", ("tests/test_offline_server.py",),
+                             ("nothing_to_download", "go_online")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
@@ -816,7 +822,7 @@ EQUIVALENT: dict[str, str] = {
     "offline_bundle:make:swap:os.sync()#1": "written out and checked in either order, both come before the name",
     "offline_bundle:make:swap:fetch_model.fetch(fetch_model.URL, fetch_model.SHA256, dest / MODEL)#1":
         "two downloads into two files, in either order",
-    "offline_bundle:make:swap:(dest / START).write_text(start_text(name, camera))#1":
+    "offline_bundle:make:swap:(dest / START).write_text(start_text(name, camera, bool(server)))#1":
         "two files that do not depend on each other",
     "offline_bundle:make:swap:print('Downloading from PyPI' + ' and GitHub: about 85 MB' * camera + #1":
         "the message is on its way before the first download either way",
@@ -835,6 +841,15 @@ EQUIVALENT: dict[str, str] = {
     "offline_pi:unusable:const:180#1": "a slightly longer wait for the import",
     "offline_pi:unusable:const:300#1": "one more character of what Python said",
     "offline_pi:room:const:512#1": "an estimate in MiB, off by a five-hundredth",
+    "offline_init:bundle_check:const:0#4": "neither 0 bytes nor 1 is enough room",
+    "offline_init:not_loaded:ret:return []#1": "None counts as nothing missing for every caller",
+    "offline_init:fetch_image:const:1800#1": "a slightly longer wait for podman",
+    "offline_init:load_images:const:1800#1": "a slightly longer wait for podman",
+    "offline_init:load_images:ret:return False#1": "None counts as no for the only caller",
+    "offline_init:load_images:ret:return False#2": "None counts as no for the only caller",
+    "offline_bundle:save:const:0#1": "any fixed date gives the same file each time",
+    "offline_bundle:server_parts:const:600#1": "a slightly longer wait for git",
+    "offline_bundle:server_parts:swap:save(server, dest / SERVER)#1": "two files that do not depend on each other",
 }
 
 # Survivors that are probably behaviour but that no test could be built for (said so, not hidden): they are reported
@@ -1033,7 +1048,7 @@ def copy_tree(dest: Path) -> None:
                                                     "AGENTS.md"}:
             (dest / p).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / p, dest / p)
-    for extra in ("pyproject.toml", "compose.secure.yml"):
+    for extra in ("pyproject.toml", "compose.secure.yml", "docker-compose.yml"):
         shutil.copy2(ROOT / extra, dest / extra)
 
 

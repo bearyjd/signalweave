@@ -142,6 +142,9 @@ POSTGRES = ("This server keeps its events in PostgreSQL (experimental). This com
             "nothing was changed. Use PostgreSQL's own backup tools for the events.")
 
 
+BUNDLED = "This server was installed from a bundle, so nothing is downloaded for it without being asked."
+
+
 class Stop(Exception):
     """An expected end; the message is for the person."""
 
@@ -273,8 +276,8 @@ def compose_path(text: str, tree: Path) -> str:
 
 
 def paths_in(env: dict[str, str]) -> dict[str, str]:
-    return {k: v for k, v in env.items() if k not in ("SW_SECRETS", "SW_IMAGE", "SW_TIMEZONE") and "/" in v
-            and "://" not in v and v.strip("'\"") != os.devnull}
+    return {k: v for k, v in env.items() if "/" in v and k not in (
+        "SW_SECRETS", "SW_IMAGE", "SW_BROKER_IMAGE", "SW_TIMEZONE") and "://" not in v and v.strip("'\"") != os.devnull}
 
 
 def paths_in_secrets(env: dict[str, str], tree: Path) -> dict[str, str]:
@@ -318,6 +321,7 @@ class Upkeep:
         self.touched = False                  # whether anything was stopped or switched
         self.unwell: str | None = None        # said at the end, with exit status 3, whatever else went wrong
         self.kept_image = False               # whether an image was built or named
+        self.bundled = ""                     # what to do instead, if this server may not download
         self.logs_kept = False                # those of core and of the dashboard, before going back
 
     # -- talking ---------------------------------------------------------------------------------------
@@ -937,6 +941,19 @@ class Upkeep:
         return 0
 
     # -- upgrade and the way back ----------------------------------------------------------------------
+    def nothing_to_download(self, env: dict[str, str], instead: str) -> None:
+        """Compose stops what runs before it finds out that an image is missing. So a server from a bundle, which
+        downloads nothing, is refused here if one is."""
+        if env.get(si.PULL_KEY) == "never":
+            self.bundled = instead
+            if self.image_id(broker := env.get(si.BROKER_KEY) or si.broker_pin(self.root)[0]) is None:
+                raise Stop(f"The broker's image {broker} is not on this machine. {BUNDLED} {instead}")
+
+    def go_online(self) -> str:
+        words = ["python3", "scripts/signalweave_init.py", "--online", "--env-file", self.env_file, "--secrets",
+                 self.secrets, "--project", self.project, *["--stack", "full"] * (self.profile() == "full")]
+        return f"Nothing was changed. With internet: {quoted(*words)}, then repeat this."
+
     def build(self) -> str:
         version = si.source_version(self.host, self.root)
         image = f"signalweave:{version}"
@@ -946,6 +963,8 @@ class Upkeep:
             return image
         if there:  # the cache can be the reason
             self.say(f"  There is an image {image}, but it says that it is another version. It is built anew.")
+        if self.bundled:
+            raise Stop(f"There is no image of this source tree. {BUNDLED} {self.bundled}")
 
         def do():
             got = self.run(["podman", "build", "-t", image, *(["--no-cache"] if there else []), "--build-arg",
@@ -996,6 +1015,7 @@ class Upkeep:
             if len({c["image_id"] for c in self.containers(*USING, "edge") if c["running"]}) > 1:
                 raise Stop("The containers of this server run different images, so there is no one version to go back "
                            "to. Nothing was changed. " + self.how_to_go_on(parent, env))
+            self.nothing_to_download(env, self.go_online())
             self.say(f"Upgrade of the project {self.project}:")
             new = self.given_image(image) if image else self.build()
             old, old_id = self.current_image(env)
@@ -1360,6 +1380,7 @@ class Upkeep:
             if manifest["project"] != self.project:
                 raise Stop("This backup is of another project (--project). Nothing was changed.")
             self.recorded = manifest.get("profile")
+            self.nothing_to_download(env, self.go_online())
             if set(self.well) == set(USING) and not self.other_image(manifest["image_id"]) and self.image_id(
                     si.image_of(env)) == manifest["image_id"]:
                 # all of it, healthy, and the settings: a rollback that failed can leave less, and this one goes on
@@ -1408,7 +1429,8 @@ class Upkeep:
                            "another backup.")
         return manifest
 
-    def restore(self, source: Path, secrets: Path, image: str | None, moved: dict[str, str], start: bool) -> int:
+    def restore(self, source: Path, secrets: Path, image: str | None, moved: dict[str, str], start: bool,
+                online: bool = False) -> int:
         self.need_podman()
         source, secrets = source.absolute(), secrets.absolute()
         manifest = self.read_backup(source)
@@ -1428,8 +1450,10 @@ class Upkeep:
         if not si.fits(secrets):
             raise Stop(si.NO_PLACE)
         ours = moved | {"SW_SECRETS": str(secrets)}
-        env, odd, notes = self.taken_over(text, {*ours, "SW_IMAGE"}, secrets, manifest)
-        env |= ours
+        dropped = {si.BROKER_KEY, si.PULL_KEY} if online else set()
+        env, odd, notes = self.taken_over(text, {*ours, "SW_IMAGE", *dropped}, secrets, manifest)
+        env = {k: v for k, v in env.items() if k not in dropped} | ours
+        self.nothing_to_download(env, "Nothing was changed. With internet: repeat this with --online.")
         for bind, port, default in (("SW_MQTT_BIND", "SW_MQTT_PORT", 8883), ("SW_API_BIND", "SW_API_PORT", 8443)):
             if start and not self.host.port_free(env.get(bind, "127.0.0.1"), int(env.get(port, default))):
                 raise Stop(f"{env.get(bind, '127.0.0.1')}:{env.get(port, default)} cannot be used: the port is taken "
@@ -1714,6 +1738,8 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     res.add_argument("backup", type=Path)
     res.add_argument("--secrets", type=Path, default=ROOT / "secrets", help="new secrets directory (default ./secrets)")
     res.add_argument("--image", help="use this image, which is already on this machine, and build nothing")
+    res.add_argument("--online", action="store_true",
+                     help="the backup is of a server that was installed from a bundle: this one may download")
     res.add_argument("--bind", metavar="ADDRESS", help="this machine's address for the broker and the dashboard")
     res.add_argument("--api-port", type=int, help="default: as in the backup")
     res.add_argument("--mqtt-port", type=int, help="default: as in the backup")
@@ -1764,7 +1790,7 @@ def act(work: Upkeep, a: argparse.Namespace) -> int:
         raise Stop("--secrets and --env-file are the same path. Give two. Nothing was changed.")
     with work.alone(a.secrets):
         return work.restore(a.backup, a.secrets, a.image, {k: str(v) for k, v in moved.items() if v is not None},
-                            not a.no_start)
+                            not a.no_start, a.online)
 
 
 if __name__ == "__main__":

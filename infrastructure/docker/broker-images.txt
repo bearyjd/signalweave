@@ -1,0 +1,5 @@
+# The image id of the broker that compose.secure.yml pins by the digest of its index. podman keeps the id when an image
+# travels in a bundle, but not the digest (ADR-0040), so this is what says that a loaded broker is the pinned one.
+# After a change of the pin: podman pull <the new reference>, then podman image inspect --format '{{.Id}}' <it>.
+# digest of the pin, processor, image id
+sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4 amd64 7b68caf9948ed56868ab9f2f1327538f3781fd6056347a014cef9709d09fad1d

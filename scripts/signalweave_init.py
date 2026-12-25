@@ -8,6 +8,9 @@
     python3 scripts/signalweave_init.py --host server.lan --node porch     # extra certificate name, a node account
     python3 scripts/signalweave_init.py --bind 192.168.1.50                      # this machine's address, on a network
                                                           # without a router (docs/INSTALL.md)
+    python3 scripts/signalweave_init.py --node porch --bundle DIR                # no internet: the images come from a
+                                                          # folder that offline_bundle.py made (experimental)
+    python3 scripts/signalweave_init.py --online          # a server from a bundle may download again from now on
     python3 scripts/signalweave_init.py --check --camera /dev/video0 --node porch   # edge side: camera and node id
     python3 scripts/signalweave_init.py --save-profile setup.toml --api-port 9443 --host sw.lan   # keep the choices
     python3 scripts/signalweave_init.py --profile setup.toml                     # repeat them on another server
@@ -78,6 +81,7 @@ EXPECTED = ("ca.crt", "ca.key", "broker.crt", "broker.key", "api.crt", "api.key"
             "core.password", "metrics-token")
 MIN_YEAR, MAX_YEAR = 2025, 2100
 GIB = 1024 ** 3
+IMAGE_KEY, BROKER_KEY, PULL_KEY = "SW_IMAGE", "SW_BROKER_IMAGE", "SW_PULL"
 
 # The closed set of check ids, each with its fixed wording per status: (text, fix step or None). Nothing from the
 # environment goes into these strings. `detail` (terminal only, never in --json) carries local facts.
@@ -97,6 +101,19 @@ MESSAGES: dict[str, dict[str, tuple[str, str | None]]] = {
     "openssl": {
         "pass": ("openssl was found, so certificates can be made.", None),
         "fail": ("openssl was not found, so certificates cannot be made.", "Install openssl, then run this again."),
+    },
+    "git": {
+        "pass": ("git was found, so the version of this folder is known.", None),
+        "warn": ("git was not found, so it is not known which version this folder is.",
+                 "Install git: updates and bundles need it."),
+        "fail": ("git was not found, and an install from a bundle needs it.", "Install git, then run this again."),
+    },
+    "bundle": {
+        "pass": ("Every file of the bundle is as it was when it was made, and it is for this folder. This does not say "
+                 "who made it.", None),
+        "fail": ("The bundle cannot be used: it is damaged, not complete, or made for another version.",
+                 "Copy the bundle again, or use this folder in the bundle's version (docs/INSTALL.md)."),
+        "not_checked": ("Not checked: no bundle was given.", None),
     },
     "ports": {
         "pass": ("The dashboard and broker ports are free.", None),
@@ -173,6 +190,24 @@ CHECK_IDS = tuple(MESSAGES)
 
 # Other fixed wordings for a status, where the one above would not say what is wrong: by check id and case.
 CASES: dict[tuple[str, str], tuple[str, str]] = {
+    ("bundle", "engine"): (
+        "An install from a bundle needs podman with podman-compose.", "Install both, then run this again."),
+    ("bundle", "processor"): (
+        "The server image in a bundle is for amd64 (x86_64), and this machine is another kind.",
+        "Use an amd64 computer as the server, or install with internet, without --bundle."),
+    ("bundle", "no_room"): (
+        "There is not enough free disk space to load the images of the bundle.",
+        "Free space where podman keeps its images (podman info) and in /var/tmp."),
+    ("bundle", "name_taken"): (
+        "This machine has another image under a name that an image of the bundle would get.",
+        "See with podman ps -a that nothing uses it, then take the name away: podman untag NAME NAME."),
+    ("bundle", "in_use"): (
+        "A bundle is for a first install so far, and there is a server with data, or the settings file names another "
+        "image. A server cannot be updated from a bundle yet.",
+        "A server in use: update it with internet (docs/INSTALL.md). If it is only what an earlier try left, take the "
+        "line SW_IMAGE out of the settings file and run this again."),
+    ("server_image", "from_bundle"): (
+        "The server image comes from the bundle.", "See what is said of the bundle."),
     ("lan_address", "no_address"): (
         "This machine has no default route (a network without a router), so it is not known on which address the "
         "server should listen, and none of its own was given.",
@@ -247,11 +282,19 @@ class Config:
     retention: dict[str, int] = field(default_factory=dict)   # days per category, from a setup profile
     timezone: str | None = None   # None: keep what the settings file says, or UTC
     bind: str | None = None       # the address to listen on, as typed; None: see listen_on()
+    bundle: Path | None = None    # the folder of an install without internet
+    load: list[tuple[Path, str, str]] = field(default_factory=list)  # from it, once it was checked: archive, id, name
     reissue: bool = False         # the settings file is written anew, so it does not decide alone
 
     @property
     def env_path(self) -> Path:
         return self.env_file or self.root / "signalweave.env"
+
+    @property
+    def pins(self) -> dict[str, str]:
+        """The settings of a server from this bundle: its images, and that nothing is downloaded."""
+        return dict(zip((IMAGE_KEY, BROKER_KEY), (name for *_, name in self.load), strict=True),
+                    **{PULL_KEY: "never"}) if self.load else {}
 
 
 def command_env(env: dict[str, str] | None) -> dict[str, str] | None:
@@ -278,6 +321,9 @@ class Host:
         except (OSError, subprocess.SubprocessError):
             return None
         return done.returncode, (done.stdout or "") + (done.stderr or "")
+
+    def machine(self) -> str:
+        return os.uname().machine
 
     def free_bytes(self, path: Path) -> int | None:
         try:
@@ -546,6 +592,10 @@ def preflight(host: Host, cfg: Config, want: set[str] | None = None) -> list[Res
         out.append(rootless_check(host, eng))
     if on("openssl"):
         out.append(Result("openssl", "pass" if host.which("openssl") else "fail"))
+    if on("git"):
+        out.append(Result("git", "pass" if host.which("git") else "fail" if cfg.bundle else "warn"))
+    if on("bundle"):
+        out.append(bundle_check(host, cfg, eng))
     if on("ports"):
         out.append(ports_check(host, cfg, eng, listen))
     if on("disk") or on("storage_path"):
@@ -563,7 +613,7 @@ def preflight(host: Host, cfg: Config, want: set[str] | None = None) -> list[Res
         out.append(Result("existing_install", "warn" if state == "partial" else "pass", kept,
                           {"state": state, "env_file": cfg.env_path.exists()}))
     if on("server_image"):
-        out.append(image_check(host, cfg, eng))
+        out.append(Result("server_image", "pass", case="from_bundle") if cfg.bundle else image_check(host, cfg, eng))
     if on("camera_device") or on("camera_fps"):
         out.extend(camera_checks(host, cfg, on))
     if on("node_conflict"):
@@ -583,6 +633,48 @@ def rootless_check(host: Host, eng: tuple[str, list[str]] | None) -> Result:
     if not got or got[0] != 0:
         return Result("rootless", "not_checked")
     return Result("rootless", "pass" if "rootless" in got[1] else "warn")
+
+
+def bundle_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None) -> Result:
+    """Everything that would stop an install from this bundle. Loads nothing; what init may load is in `cfg.load`."""
+    cfg.load = []
+    if not cfg.bundle:
+        return Result("bundle", "not_checked")
+    if not eng or eng[0] != "podman":
+        return Result("bundle", "fail", case="engine")
+    if host.machine() != "x86_64":
+        return Result("bundle", "fail", host.machine(), case="processor")
+    import offline_bundle  # which imports this file
+    try:
+        found = offline_bundle.usable(cfg.bundle, cfg.root)
+        if not found.images:
+            raise ValueError("It has only what the Pis need: it was made with --nodes-only")
+        load = found.loads()
+        size = sum(path.stat().st_size for path, *_ in load)
+    except (ValueError, OSError) as exc:
+        return Result("bundle", "fail", str(exc))
+    wanted = Config(cfg.secrets_dir, load=load).pins
+    try:
+        kept = read_env(cfg.env_path)
+    except (OSError, ValueError):
+        kept = {}
+    # the same bundle again completes what was cut off, also on a server that runs
+    if any(kept.get(k) != v for k, v in wanted.items()) and (
+            kept.get(IMAGE_KEY) or in_use(host, "podman", cfg.project)):
+        return Result("bundle", "fail", case="in_use")
+    here = {name: image_id(host, "podman", name) for *_, name in load}
+    if taken := [name for _, ident, name in load if here[name] not in (None, ident)]:
+        return Result("bundle", "fail", ", ".join(taken), case="name_taken")
+    if any(image_id(host, "podman", ident) is None for _, ident, _ in load):
+        store = host.run(["podman", "info", "--format", "{{.Store.GraphRoot}}"])
+        need = 6 * size  # unpacked they are up to 3 times as large, and podman makes a copy while it loads them
+        for place in (store[1].strip() if store and store[0] == 0 else "/", os.environ.get("TMPDIR") or "/var/tmp"):
+            if (host.free_bytes(nearest_existing(Path(place))) or 0) < need:
+                return Result("bundle", "fail", f"{need // 2**20} MiB are needed in {place}",
+                              {"need_mb": need // 2**20}, "no_room")
+    cfg.load = load
+    return Result("bundle", "pass", f"version {found.version}. Compare the fingerprint {found.fingerprint} with what "
+                  "its maker told you by another way than the bundle")
 
 
 def ports_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None, listen: Listen) -> Result:
@@ -825,12 +917,18 @@ def set_env_timezone(path: Path, name: str) -> bool:
 
 
 def set_env_value(path: Path, key: str, value: str | None) -> bool:
-    """Change only this setting in an existing settings file (None takes it out). True if the file changed."""
+    return set_env_values(path, {key: value})
+
+
+def set_env_values(path: Path, values: dict[str, str | None]) -> bool:
+    """Change only these settings in an existing settings file, all at once (None takes one out). True if the file
+    changed."""
     text = path.read_text(errors="surrogateescape")  # however the other lines are written: a failed upgrade needs this
-    if pairs(text).get(key) == value:
+    there = pairs(text)
+    if not (values := {k: v for k, v in values.items() if there.get(k) != v}):
         return False
-    lines = [ln for ln in text.removesuffix("\n").split("\n") if not ln.startswith(f"{key}=")]
-    new = "\n".join(lines + ([f"{key}={value}"] if value is not None else [])) + "\n"
+    lines = [ln for ln in text.removesuffix("\n").split("\n") if not ln.startswith(tuple(f"{k}=" for k in values))]
+    new = "\n".join(lines + [f"{k}={v}" for k, v in values.items() if v is not None]) + "\n"
     init_secrets.replace(path, new.encode(errors="surrogateescape"), 0o600)
     return True
 
@@ -850,6 +948,7 @@ def write_env(cfg: Config, lan: str | None, replace: bool = False) -> str:
     optional = {k: v for k, v in kept.items() if k not in lines}
     if cfg.timezone:
         optional["SW_TIMEZONE"] = cfg.timezone
+    optional |= cfg.pins
     if cfg.bind == bind and (replace or not kept):
         optional[CHOSEN] = bind
     elif optional.get(CHOSEN) != bind:  # the server moves away from it
@@ -1091,8 +1190,57 @@ def set_retention(host: Host, eng: str, cid: str, days: dict[str, int]) -> str:
     return last if last in ("unchanged", "changed") else "failed"
 
 
-def image_trouble(host: Host, engine: str, cfg: Config, image: str, outcome: str) -> str | None:
-    """Why this image cannot be started, if it is known. Only the one that init builds may be missing."""
+def broker_pin(root: Path) -> tuple[str, str]:
+    """The broker that this source uses: its reference, and the id of that image for amd64."""
+    pin = re.search(r"SW_BROKER_IMAGE:-(\S+@(sha256:[0-9a-f]{64}))\}", (root / "compose.secure.yml").read_text())
+    ids = (root / "infrastructure/docker/broker-images.txt").read_text()
+    if not pin or not (known := re.search(rf"^{pin[2]} amd64 ([0-9a-f]{{64}})$", ids, re.M)):
+        raise ValueError("this folder does not say which broker image it uses (compose.secure.yml, broker-images.txt)")
+    return pin[1], known[1]
+
+
+def not_loaded(host: Host, engine: str, env: dict[str, str], root: Path) -> list[str]:
+    """The images that a server which may not download would miss."""
+    if env.get(PULL_KEY) != "never":
+        return []
+    return [image for image in (image_of(env), env.get(BROKER_KEY) or broker_pin(root)[0])
+            if not image_exists(host, engine, image)]
+
+
+def fetch_image(host: Host, engine: str, reference: str) -> bool:
+    got = host.run([engine, "pull", reference], timeout=1800)
+    return bool(got and got[0] == 0)
+
+
+def load_images(host: Host, cfg: Config, out) -> bool:
+    """The images of the checked bundle into podman, each under the name that the settings file gets. They have no name
+    in the bundle, so loading takes none away; podman checks that the content is that of the id."""
+    for path, ident, name in cfg.load:
+        if image_id(host, "podman", ident) != ident:
+            out.write(f"  loading {path.name}...\n")
+            got = host.run(["podman", "load", "-q", "-i", str(path.absolute())], timeout=1800)
+            if image_id(host, "podman", ident) != ident:
+                said = got[1].strip().splitlines()[-1:] if got else []
+                out.write(f"  {path.name} could not be loaded, or holds another image than it did when it was checked"
+                          f"{''.join(f' ({s})' for s in said)}. No secrets, settings or containers were made. Run this "
+                          "again.\n")
+                return False
+        if image_id(host, "podman", name) is None:  # taken by another one since the check: it keeps its name
+            host.run(["podman", "tag", ident, name])
+        if image_id(host, "podman", name) != ident:
+            out.write(f"  the image could not be named {name}. No secrets, settings or containers were made.\n")
+            return False
+    return True
+
+
+def image_trouble(host: Host, engine: str, cfg: Config, env: dict[str, str], outcome: str) -> str | None:
+    """Why the images of these settings cannot be started, if it is known. Only the one that init builds may be
+    missing, and nothing may be if the server does not download."""
+    image = image_of(env)
+    if missing := not_loaded(host, engine, env, cfg.root):
+        return (f"  not on this machine: {', '.join(missing)}. This server was installed from a bundle, so nothing is "
+                f"downloaded; {outcome}. Run this again with --bundle and the same bundle, or, with internet, with "
+                "--online.\n")
     if not image_exists(host, engine, image):
         return None if image == IMAGE else (
             f"  the image {image}, which {cfg.env_path} names, is gone; {outcome}. To build {IMAGE} from this source "
@@ -1132,13 +1280,14 @@ def how_to_allow(host: Host, cfg: Config, listen: Listen) -> str:
 
 
 def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissue: bool,
-         rebuild: bool = False, reset_step: bool = False) -> int:
+         rebuild: bool = False, reset_step: bool = False, online: bool = False) -> int:
     if os.path.lexists(cfg.env_path) and not cfg.env_path.is_file():
         out.write(f"{cfg.env_path} is there, but it is not a file, or it is a link to one that is gone. Remove it, or "
                   "give another path with --env-file. Nothing was changed.\n")
         return 1
     cfg = dataclass_replace(cfg, reissue=reissue)
     results = preflight(host, cfg, want=set(CHECK_IDS) - {"camera_device", "camera_fps", "node_conflict"}
+                        - (set() if cfg.bundle else {"bundle"})
                         | ({"camera_device", "camera_fps"} if cfg.camera else set()))
     blocking = [r for r in results if r.status == "fail" and not (r.id in ("runtime",) and not start)]
     if not start:
@@ -1162,15 +1311,34 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
 
     out.write("\nCreating what is missing (nothing that exists is replaced):\n")
     before = secrets_state(cfg.secrets_dir)
-    image = image_of(read_env(cfg.env_path) if cfg.env_path.exists() else {})
+    kept = read_env(cfg.env_path) if cfg.env_path.exists() else {}
+    image, local = image_of(kept), {k: None for k in (BROKER_KEY, PULL_KEY) if k in kept}
+    if rebuild and kept.get(PULL_KEY) == "never":
+        out.write("  --rebuild downloads, and this server was installed from a bundle. With internet, run this with "
+                  "--online first. Nothing was changed.\n")
+        return 1
+    if online:
+        kept = {k: v for k, v in kept.items() if k not in local}
     if rebuild and eng and (image != IMAGE or in_use(host, eng[0], cfg.project)):
         out.write("  --rebuild is for a first install. This server has data: python3 scripts/server_upkeep.py upgrade "
                   "builds the new version, and makes a backup first. Nothing was changed.\n")
         return 1
+    if cfg.load:
+        if not load_images(host, cfg, out):
+            return 1
+        kept |= cfg.pins
     if start and eng and not rebuild and (
-            trouble := image_trouble(host, eng[0], cfg, image, "nothing was changed")):
+            trouble := image_trouble(host, eng[0], cfg, kept, "nothing was changed" if not cfg.load else
+                                    "the images were loaded, nothing else was changed")):
         out.write(trouble)
         return 1
+    if online and local:
+        out.write("  downloading the broker's image...\n")
+        if not eng or not fetch_image(host, eng[0], broker_pin(cfg.root)[0]):  # else compose would stop what runs first
+            out.write("  it could not be downloaded, so this server stays as it was: nothing was changed.\n")
+            return 1
+        set_env_values(cfg.env_path, local)
+        out.write("  this server may download again: an update builds its image with internet.\n")
     if reissue:
         for n in ("broker.crt", "broker.key", "api.crt", "api.key"):
             (cfg.secrets_dir / n).unlink(missing_ok=True)
@@ -1189,9 +1357,13 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     if fresh:
         out.write(f"  new node accounts:        {', '.join(fresh)}\n")
     zone_changed = bool(cfg.timezone and cfg.env_path.exists() and set_env_timezone(cfg.env_path, cfg.timezone))
+    if cfg.pins and cfg.env_path.exists():
+        set_env_values(cfg.env_path, cfg.pins)
     env_state = write_env(cfg, lan, replace=reissue)
     if cfg.timezone and set_env_timezone(cfg.env_path, cfg.timezone):  # of a file that was made meanwhile
         zone_changed = True
+    if cfg.pins:
+        set_env_values(cfg.env_path, cfg.pins)
     out.write(f"  compose settings file:    {env_state}\n")
     if env_state == "differs":
         out.write("  (the file differs from what this run would write; it was kept. Delete it to have it rewritten.)\n")
@@ -1217,7 +1389,7 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
         return 0
 
     image = image_of(env)
-    if not rebuild and (trouble := image_trouble(host, eng[0], cfg, image, "the stack was not started")):
+    if not rebuild and (trouble := image_trouble(host, eng[0], cfg, env, "the stack was not started")):
         out.write(trouble)
         return 1
     if rebuild and in_use(host, eng[0], cfg.project):  # another init was quicker
@@ -1232,7 +1404,7 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
             out.write(f"The image build failed. Run it by hand to see why: SW_BUILD_VERSION={version} "
                       f"{' '.join(eng[1])} -f compose.secure.yml --profile {cfg.profile} build\n")
             return 1
-        if trouble := image_trouble(host, eng[0], cfg, image, "the stack was not started"):
+        if trouble := image_trouble(host, eng[0], cfg, env, "the stack was not started"):
             out.write(trouble)
             return 1
     else:
@@ -1240,7 +1412,7 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
                   "scripts/server_upkeep.py upgrade\n")
         if (look := image_check(host, cfg, eng)).status == "warn":
             out.write(f"  ATTENTION, the server may run other code than this folder: {look.detail}.\n  {look.fix}\n")
-    done = compose(host, eng, cfg, "up", "-d", env=env)
+    done = compose(host, eng, cfg, "up", "-d", *["--no-build"] * (env.get(PULL_KEY) == "never"), env=env)
     if not done or done[0] != 0:
         out.write("The stack did not start. Run the compose command by hand to see why (docs/DEPLOYMENT.md).\n")
         return 1
@@ -1328,7 +1500,9 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
         return 1
     out.write("\nNext: open the dashboard, sign in and trust the CA certificate. "
               + ("Nodes cannot connect yet, see above" if broker == LOOPBACK else
-                 f"Then install the Pi: python3 scripts/pi_deploy.py --host user@pi --node {nodes[0]}" if nodes else
+                 f"Then install the Pi: python3 scripts/pi_deploy.py --host user@pi --node {nodes[0]}"
+                 + (f" --bundle {shlex.quote(str(cfg.bundle)) if cfg.bundle else 'DIR'}"
+                    if env.get(PULL_KEY) == "never" else "") if nodes else
                  "Then add a Pi: run this again with --node <name>") + " (docs/INSTALL.md).\n")
     return 0 if step_done else 1
 
@@ -1347,6 +1521,11 @@ def image_version(host: Host, engine: str, image: str) -> str | None:
     got = host.run([engine, "image", "inspect", "--format", "{{json .Config.Env}}", image])
     found = re.search(r'"SW_VERSION=([0-9A-Za-z.-]{1,60})"', got[1]) if got and got[0] == 0 else None
     return found[1] if found and found[1] != "unknown" else None
+
+
+def image_id(host: Host, engine: str, image: str) -> str | None:
+    got = host.run([engine, "image", "inspect", "--format", "{{.Id}}", image])
+    return got[1].strip() if got and got[0] == 0 else None
 
 
 def image_exists(host: Host, engine: str, image: str = IMAGE) -> bool:
@@ -1387,6 +1566,10 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--no-start", action="store_true", help="write secrets and settings, do not start the stack")
     ap.add_argument("--rebuild", action="store_true",
                     help="first install only: build the server image from this folder although there is one")
+    ap.add_argument("--bundle", type=Path, metavar="DIR", help="first install without internet: take the images from "
+                    "this folder, which offline_bundle.py made (experimental, podman on amd64 only)")
+    ap.add_argument("--online", action="store_true",
+                    help="a server that was installed from a bundle may download again, from now on")
     ap.add_argument("--reset-admin", action="store_true", help="make a NEW password for the admin account")
     ap.add_argument("--reset-second-step", action="store_true",
                     help="the admin lost the phone and the recovery codes: turn the second step at sign-in off")
@@ -1406,6 +1589,10 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
         ap.error("project name: lowercase letters, digits, - and _")
     if a.rebuild and (a.check or a.no_start):
         ap.error("--rebuild goes with neither --check nor --no-start")
+    if a.bundle and (a.rebuild or a.online):
+        ap.error("--bundle goes with neither --rebuild nor --online")
+    if a.online and (a.check or a.no_start or a.rebuild):
+        ap.error("--online goes with none of --check, --no-start and --rebuild")
     if a.reset_second_step and (a.check or a.no_start):
         ap.error("--reset-second-step goes with neither --check nor --no-start")
     if a.json and not a.check:
@@ -1448,7 +1635,7 @@ def configure(a: argparse.Namespace) -> tuple[sp.Profile, Config]:
                           mqtt_port=chosen.mqtt_port or kept.get("SW_MQTT_PORT", 8883),
                           profile=chosen.stack or "server", project=a.project, camera=a.camera, core_db=a.core_db,
                           check_only=a.check, allow_public_bind=a.allow_public_bind, retention=chosen.retention,
-                          timezone=chosen.timezone, bind=a.bind, reissue=a.reissue_certs)
+                          timezone=chosen.timezone, bind=a.bind, reissue=a.reissue_certs, bundle=a.bundle)
 
 
 def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> int:
@@ -1499,7 +1686,9 @@ def work(a: argparse.Namespace, host: Host, out, refuse) -> int:
         if a.json:
             out.write(to_json(results) + "\n")
         else:
-            render(results, out, next_step_for(results, True))
+            failed = any(r.status == "fail" for r in results)
+            render(results, out, "run this again without --check to set the server up." if a.bundle and not failed else
+                   next_step_for(results, True))
         return 1 if any(r.status == "fail" for r in results) else 0
     if a.save_profile:
         # the node ids and sensors of a profile read here pass through, so one file can serve server and edge
@@ -1514,7 +1703,7 @@ def work(a: argparse.Namespace, host: Host, out, refuse) -> int:
         out.write(f"Setup profile {a.save_profile}: {state}. It holds choices only, no secret.\n")
     try:
         return init(host, cfg, out, start=not a.no_start, reset_admin=a.reset_admin, reissue=a.reissue_certs,
-                    rebuild=a.rebuild, reset_step=a.reset_second_step)
+                    rebuild=a.rebuild, reset_step=a.reset_second_step, online=a.online)
     except Unclear as exc:  # somebody edited it meanwhile
         return refuse(f"{exc} The server was not started; do not start it by hand either before that is done.")
 
