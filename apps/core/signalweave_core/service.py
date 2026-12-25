@@ -223,7 +223,6 @@ REPLACED = "replaced"
 # + a node: a row of `settings` once that node has reported choices, whatever becomes of the events
 CHOICES_KEY = "knows_choices:"
 CORE_REFUSALS = ("no_key", "too_large")  # reasons to close a command that only core gives: not the node's answer
-NODE_TAKES = timedelta(hours=25)  # a node refuses a command that ends later than this by its clock (`_on_command`)
 COMMAND_TTL_S = 3600  # how long a node may take to answer, from when the command is first sent
 # two installs sharing a node id (ADR-0016)
 CONFLICT_REPORTS, CONFLICT_WINDOW, CONFLICT_RETURNS = 12, timedelta(minutes=30), 2
@@ -843,11 +842,9 @@ class CoreService:
         One that ran out and was never sent was not carried out. One that a switch-off took the place of may have been,
         before that: it is settled like any other, or by the answer to what was left of it. What it says of a sensor
         that a later command changed is settled too: the node does nothing older after that. One that core closed
-        by itself after it was sent has no answer either. A node whose clock is far behind refuses what ends more than
-        `NODE_TAKES` after it, so what ran out unanswered is not waited for there until that clock gets so far. Two
-        hours are added: its last report may be that old, and its clock went on."""
+        by itself after it was sent has no answer either. An old `since` shortens nothing: the clock of the node may be
+        behind, but as well newer reports may still be in its store, and what it did with them."""
         ours = ", ".join("?" * len(CORE_REFUSALS))
-        refused = sort_key(format_ts(since + NODE_TAKES + timedelta(hours=2)))
         rows = [(seq, actor, json.loads(raw), "expired" if reason in CORE_REFUSALS else state, expires,
                  sent is not None)
                 for seq, actor, raw, state, reason, expires, sent in self.db.execute(
@@ -863,7 +860,7 @@ class CoreService:
             if state == "applied":
                 done |= _touched(said)
             waits = state == "pending" and expires > sort_key(format_ts(now))
-            maybe = state in ("pending", "expired") and sent and sort_key(format_ts(since)) <= expires <= refused
+            maybe = state in ("pending", "expired") and sent and expires >= sort_key(format_ts(since))
             if waits or maybe and seq not in answered:
                 left = {kind: {s: v for s, v in said.get(kind, {}).items() if (kind, s) not in done}
                         for kind in ("zones", "lines")}

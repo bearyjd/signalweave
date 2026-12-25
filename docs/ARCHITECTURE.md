@@ -1995,8 +1995,7 @@ the line or turn back on it. And near a masked place a wrong lower edge would te
     else's change has no answer. A change that was sent is settled by the node's answer, or by a report that the node made after the change ran out. A report from before that, also
     one that comes late out of the node's store, settles nothing: the node may have carried the change out after it. The time is that of the node's clock, by which it judges
     whether a change ran out, and not later than the report came. The same goes for a change that a switch-off took the place of ("Replaced"): it may have been carried out before.
-    So may one that core itself closed after it was sent, because the node's key file was gone. A node refuses a change that ends more than 25 hours after its own time, so
-    behind a clock that is days late a change that ran out is not waited for (27 hours after the last report: that can be two hours old).
+    So may one that core itself closed after it was sent, because the node's key file was gone.
     A change that ran out and was never sent does not count. A camera that reported that it has none gets its first one. A report that names less than the one before counts only
     once the node sent something after it: the rest could be on its way.
     *One's own change without an answer* is what the editor starts from: it shows it and says so. Two windows of one person are therefore told apart too: the second is refused.

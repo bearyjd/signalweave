@@ -114,7 +114,7 @@ const kindCell = (e) => { const td = el("td", eventName(e.event_type)); td.title
 
 let previewUrl = null, previewAspect = 9 / 16, previewGen = 0;  // own copy of the masked preview frame, drawn behind the zone editor
 let zoneDraft = null;  // {node, sensor, zones: [{zone, polygon}], points: [], lines: [{line, points}], was, others} while an admin edits
-let mapZones = [], mapCamera = null;  // the zones as reported; the camera whose zones and lines are on the map, as chosen
+let mapZones = [], mapCamera = null, mapGone = null;  // the zones as reported; the camera chosen for the map (null: nobody chose); since when it is gone
 let mapLines = [], lineCameras = [], lineHeld = false;  // lines as reported; which cameras can have one; an end is being dragged
 // Experimental (W10): boxes of the latest detections over the preview frame, and suggested zones. Both are numbers and
 // fixed words from the server; nothing of them is kept once the editor closes, the frame goes or the user signs out.
@@ -234,6 +234,7 @@ function drawZones() {
   const held = document.activeElement?.closest?.(".lineend")?.dataset.end;
   $("#zonecard").hidden = !camera;
   $("#zonesnone").hidden = zones.length > 0;
+  $("#zonesnone").textContent = zoneDraft ? "No zones are drawn yet." : "This camera reports no zones now.";
   const backdrop = !!(zoneDraft && previewUrl && $("#zoneoverlay").checked && !$("#zoneoverlayrow").hidden);
   const box = $("#zones-map"), W = 640, H = backdrop ? Math.round(W * previewAspect) : 360;
   const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: zoneDraft ? "group" : "img",
@@ -420,21 +421,25 @@ $("#walkstart").onclick = () => {
   walkCall("/api/walktests", node, sensor);
 };
 
+const CHOICE_KEPT_MS = 3600e3;  // how long a camera that is gone stays chosen, and is spoken of
 // The choice of camera, and the map of the one that is chosen. Offered are those that this user was sent zones or lines of,
 // and to an admin also those that can get their first one. The same choice is for the map, the editor and the walk test.
 function drawMap() {
   if (zoneDraft) return;  // not while an admin is drawing
   const admin = me?.role === "admin", drawn = [...mapZones, ...mapLines].map(cameraOf);
   const cams = [...new Set([...drawn, ...(admin ? [...lineCameras.filter((c) => c.can === "yes").map(cameraOf), ...bareCameras()] : [])])];
-  const pick = $("#zonecam"), said = $("#zonecamsaid");
-  if ([...pick.options].map((o) => o.value).join() !== cams.join()) {
-    pick.replaceChildren(...cams.map((c) => Object.assign(el("option", c), { value: c })));
+  const pick = $("#zonecam"), said = $("#zonecamsaid"), before = pick.value;
+  const unsure = new Set([...mapZones, ...mapLines].filter((x) => x.uncertain).map(cameraOf)), title = (c) => (unsure.has(c) ? `${c} (not certain)` : c);
+  if ([...pick.options].map((o) => o.textContent).join() !== cams.map(title).join()) {
+    pick.replaceChildren(...cams.map((c) => Object.assign(el("option", title(c)), { value: c })));
   }
-  mapCamera ??= cams[0] ?? null;
-  const there = cams.includes(mapCamera), shown = there ? mapCamera : cams[0] ?? "";
+  const there = cams.includes(mapCamera);
+  mapGone = there || !mapCamera ? null : mapGone ?? performance.now();
+  if (mapGone !== null && performance.now() - mapGone >= CHOICE_KEPT_MS) mapCamera = mapGone = null;  // removed, not only restarted
+  const shown = there ? mapCamera : cams.includes(before) ? before : cams[0] ?? "";
   if (pick.value !== shown) pick.value = shown;
   // the choice stays for when it is back; until then it is said, or another picture would be taken for that one
-  const gone = there || !shown ? "" : `${mapCamera} reports no zones or lines now. This is ${shown}.`;
+  const gone = there || !mapCamera || !shown ? "" : `${mapCamera} reports no zones or lines now. This is ${shown}.`;
   if (said.textContent !== gone) said.textContent = gone;
   $("#zonecamrow").hidden = !admin && cams.length < 2 && !gone;
   $("#zonetools").hidden = !admin || !cams.length;
@@ -453,14 +458,17 @@ $("#zoneedit").onclick = () => {
   Promise.all([api(`/api/zones/drawn?${new URLSearchParams({ node, sensor })}`), zonePresets.length ? zonePresets : api("/api/zones/presets"),
     api("/api/lines"), api("/api/lines/cameras")]).then(([now, presets, allLines, able]) => {
     if (n !== zoneOpening) return;  // another camera was chosen, or the editor closed
-    zonePresets = presets; fillPresets(); mapCamera = $("#zonecam").value = camera; $("#zonecamsaid").textContent = "";
+    zonePresets = presets; fillPresets(); mapCamera = camera;
     const here = (l) => l.node_id === node && l.sensor_id === sensor, closed = whyClosed(now.unknown, camera);
-    if (closed) { $("#zonemsg").textContent = closed; return; }  // what is sent replaces every zone, so it must start from what is there
+    if (closed) { $("#zonemsg").textContent = closed; drawMap(); return; }  // what is sent replaces every zone, so it must start from what is there
     zoneDraft = { node, sensor, points: [], zones: now.zones.map((z) => ({ zone: z.name, polygon: z.polygon })),
       lines: now.lines.map((l) => ({ line: l.name, points: l.points })), stamps: now.stamps,
       others: allLines.filter((l) => !here(l)).map((l) => l.line),
       can: now.stamps.lines ? "yes" : able.find((c) => here(c) && c.can !== "yes")?.can ?? "older" };
     zoneDraft.was = draftWas(zoneDraft);
+    const pick = $("#zonecam");  // it may have left the list meanwhile
+    if (![...pick.options].some((o) => o.value === camera)) pick.append(Object.assign(el("option", camera), { value: camera }));
+    pick.value = camera; $("#zonecamsaid").textContent = "";
     resetExtras(); $("#zonemsg").textContent = now.sent.length ? SENT_SHOWN : ""; showDraft();
   }).catch((e) => { if (!(e instanceof SignedOut)) $("#zonemsg").textContent = `Could not open the editor: ${e.message}`; });
 };
@@ -1874,7 +1882,7 @@ function forget(keepAddress) {
   $("#forgetform").reset(); forgetReset();
   $("#privacycard").hidden = true;
   zoneDraft = null; $("#zonecam").disabled = false;
-  mapZones = []; mapCamera = null; mapLines = []; lineCameras = []; lineHeld = false;
+  mapZones = []; mapCamera = mapGone = null; mapLines = []; lineCameras = []; lineHeld = false;
 }
 
 // keepAddress: nobody has signed out as far as this page knows. The address and the number of its sign-in stay, so that

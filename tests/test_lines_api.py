@@ -743,26 +743,33 @@ def test_core_giving_up_is_no_answer_of_the_node(bare, tmp_path, reason, copy):
     assert told(60) == ["second"] * copy  # never sent: not carried out
 
 
-@pytest.mark.parametrize("behind,waits", [(1, True), (24, True), (26, True), (28, False), (72, False)])
-def test_a_node_far_behind_is_not_waited_for_longer_than_it_takes_a_change(bare, tmp_path, behind, waits):
-    """By its clock the change ends more than 25 hours ahead, so it refuses it. Two hours more for the report's age."""
+@pytest.mark.parametrize("behind", [1, 24, 26, 28, 72])
+def test_a_change_is_waited_for_however_old_the_last_report_is(bare, tmp_path, behind):
+    """The node's clock may be behind, or newer reports still in its store: core cannot tell."""
     core = bare.core
     core.queue_command("pi", {"lines": {"a-cam": [SIDE]}}, bare.ago(minutes=70), "second")
     running(bare, tmp_path, 70, 65)
     since = bare.ago(minutes=30) - timedelta(hours=behind)
-    assert bool(core.unanswered_changes("pi", bare.now, since)) == waits
-    # as long as it is good it is waited for all the same: the clock may be put right meanwhile
-    assert core.unanswered_changes("pi", bare.ago(minutes=20), since)
+    assert core.unanswered_changes("pi", bare.now, since)
 
 
-def test_to_the_second_which_changes_a_node_behind_would_take(bare):
-    core = bare.core
-    seq = core.queue_command("pi", {"lines": {"a-cam": [SIDE]}}, bare.ago(minutes=90), "second")
-    core.db.execute("UPDATE node_commands SET published_at=issued WHERE seq=?", (seq,))
-    core.db.commit()
-    last = bare.ago(minutes=30) - timedelta(hours=27)
-    assert core.unanswered_changes("pi", bare.now, last)
-    assert not core.unanswered_changes("pi", bare.now, last - timedelta(seconds=1))
+def test_a_change_made_while_the_node_empties_its_store_is_not_undone(bare, tmp_path):
+    """Every clock is right. The link was down for 60 hours; of what the node kept only the oldest part came before it
+    broke again. In between the node carried out a change: its report and its answer wait behind the rest."""
+    for hours in range(66, 60, -1):
+        both(bare, hours * 60)
+    for hours in range(60, 50, -1):
+        both(bare, hours * 60, arrived=65)
+    seq = bare.core.queue_command("pi", {"lines": {"a-cam": [GATE, SIDE]}}, bare.ago(minutes=64), "second")
+    running(bare, tmp_path, 64, 0)
+    assert bare.core.commands()[0]["state"] == "expired"
+    admin = bare.client("admin")
+    there = drawn(admin)
+    assert there["unknown"] == {"lines": "waiting"} and [x["name"] for x in there["lines"]] == ["Gate"]
+    push(admin, drawn_from({"lines": {"a-cam": [GATE, {**SIDE, "name": "Mine"}]}},
+                           {"lines": stamp_of("lines", [GATE])}), 409)
+    answered(bare, seq, "rejected")  # as a node does whose clock really is far behind
+    assert drawn(admin)["unknown"] == {}
 
 
 def test_what_a_later_change_did_to_a_camera_settles_the_older_ones(bare, tmp_path):

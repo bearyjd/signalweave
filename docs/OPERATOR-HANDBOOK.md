@@ -53,7 +53,7 @@ Experimental, tested with made-up data only. A line counts who passes over it, "
    editor says so.
 2. Type a name and press **Add a line**. Drag the ring at each end to its place. Or go to a ring with Tab and use the arrow keys, with Shift in larger steps.
 3. The arrow points to "in", and the list says it in words. **Swap in and out** turns it round. Where lines are too close together for an arrow, the text below the map says it instead.
-   The map shows one camera at a time. With more than one, choose it above the map; the choice stays until you sign out or load the page anew.
+   The map shows one camera at a time. With more than one, choose it above the map; the choice stays until you sign out or load the page anew, or until the camera has been gone for an hour.
 4. **Send to node**. Then walk over the line once each way: it should count 1 in and 1 out, a few seconds after you passed. Look at **Lines today**.
 
 - Put the line where the feet of people can be seen. Where they walk from side to side in the picture, an upright line counts better than a level one.
