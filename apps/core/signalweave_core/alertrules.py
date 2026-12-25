@@ -437,7 +437,8 @@ class AlertRules:
             zones, missing = self._said(node, sensor, last), gone(node, sensor) or 0
 
             def shapes(events: dict[str | None, dict]) -> dict[str | None, dict]:
-                return {zone: e["metadata"] for zone, e in events.items()}
+                # "no lines" says no more than a node does that is too old to say it
+                return {name: e["metadata"] for name, e in events.items() if name or e["metadata"].get("count")}
             whole = sum(e["event_type"] == "sensor.lines" for name, e in zones.items() if name) >= (
                 zones[None]["metadata"].get("count") or 0 if None in zones else 0)
             right = redact(node)[:64] not in fast and all(parse_ts(r.ts) - parse_ts(r.received) <= LIVE for r in listed)
@@ -457,6 +458,15 @@ class AlertRules:
                          for zone, e in self._said(node, sensor, r).items()}
             out[node, sensor] = [e for name, e in zones.items() if name], certain
         return out
+
+    def lines_offered(self, now: datetime) -> set[tuple[str, str]]:
+        """(node, sensor) of the cameras that can count at lines: they say how many they have, 0 too. A node that is
+        too old says nothing of them, nor does a camera that only sees motion."""
+        said = {}
+        for key, by_time in self._reports(self._zones_from(now), arrived=True).items():
+            last = max(by_time.values(), key=lambda r: r.last)
+            said[key] = None in self._said(*key, last)
+        return {key for key, yes in said.items() if yes}
 
     def _zones(self, now: datetime, viewer: bool) -> tuple[set[tuple[str, str, str]] | None, set[str]]:
         """(what `_matching` may match, None for all; the names of the zones that are reported)"""

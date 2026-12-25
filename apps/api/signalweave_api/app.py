@@ -1493,6 +1493,16 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         from the first point to the second in the picture. `uncertain` as for the zones."""
         return current_lines(c)
 
+    @app.get("/api/lines/cameras")
+    def line_cameras(who=Depends(operator), c: CoreService = Depends(core)):
+        """Which cameras can count at a line: `can` is "yes", "motion" (its detector knows no people or vehicles) or
+        "older" (its node does not say that it can: its software is too old, or its first report is still to come)."""
+        offered, forgotten = AlertRules(c).lines_offered(reference(c)), c.forgotten_nodes()
+        return [{"node_id": node, "sensor_id": sensor, "can": "yes" if (node, sensor) in offered else
+                 "motion" if e["metadata"].get("vehicle_events") is False else "older"}
+                for (node, sensor), e in sorted(c.latest_sensor_adapters().items())
+                if e["metadata"].get("vision_events") is True and node not in forgotten]
+
     @app.get("/api/zones/presets")
     def zone_presets(who=Depends(operator)):
         """The closed list of ready-made zone shapes the editor offers (a starting point, adjusted by hand)."""
@@ -1765,8 +1775,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                tz_override: str | None = Query(None, alias="tz"), who=Depends(viewer_or_token),
                c: CoreService = Depends(core)):
         """A CSV file of the visits in each day or ISO week from the day `since` up to the day `until`, which is not
-        in it: a row for the site and one for each zone, with what was watched (ADR-0029). Weeks are always whole. A
-        count that is not known is an empty cell. Real and simulated events are never in one file."""
+        in it: a row for the site, one for each zone and one for each line, with what was watched (ADR-0029). Weeks are
+        always whole. A count that is not known is an empty cell. Real and simulated events are never in one file."""
         z, at = zone_for(who, tz_override), reference(c)
         try:
             first, end = date.fromisoformat(since or ""), date.fromisoformat(until or "")

@@ -10,7 +10,7 @@ from signalweave_adapter_vision.camera import CameraAdapter
 from signalweave_adapter_vision.detector import Detection
 from signalweave_analytics import arrivals_by_day, crossings_by_day, visits_by_day, zone_counts
 from signalweave_core import CoreService, cameras
-from signalweave_core.alertrules import ACTIVITY_TYPES, AlertRules, check
+from signalweave_core.alertrules import ACTIVITY_TYPES, ACTIVITY_TYPES, AlertRules, check
 from signalweave_core.arrivals import arrivals, coverage_json, lines_json, periods, totals
 from signalweave_core.cameras import line_hash
 from signalweave_core.coverage import COUNTED, EVERYTHING, counts
@@ -168,9 +168,12 @@ def _plain(events):
 def test_a_line_adds_events_and_changes_no_other():
     without, with_line = (rig.tick() + rig.walk() + rig.walk(0.85, 0.4) + rig.over()
                           for rig in (Rig(), Rig(lines=[GATE])))
-    assert not [e for e in without if e["event_type"] in (*CROSSINGS, "sensor.lines")]
+    assert not [e for e in without if e["event_type"] in CROSSINGS]
+    said = lines_said(without)
+    assert said and all(line == (None, {"count": 0}) for line in said)  # that it can count at lines, and has none
     assert [e["event_type"] for e in with_line if ".crossed_" in e["event_type"]] == [
         "vision.person.crossed_in", "vision.person.crossed_out"]
+    without = [e for e in without if e["event_type"] != "sensor.lines"]
     assert _plain(without) == _plain([e for e in with_line if e["event_type"] not in (*CROSSINGS, "sensor.lines")])
 
 
@@ -185,7 +188,7 @@ def test_lines_are_pushed_kept_over_a_restart_and_taken_away(tmp_path):
     assert again.cam.describe_lines() == [("Gate", [0.1, 0.6, 0.9, 0.6])]
     assert seen(again.walk() + again.over()) == [("vision.person.crossed_in", "Gate", {})]
     answer, got = again.push({"lines": {"cam": []}}, 6)
-    assert answer == ("applied", None) and lines_said(got + again.tick()) == []
+    assert answer == ("applied", None) and lines_said(got + again.tick()) == [(None, {"count": 0})]
     # an empty list also takes away what stands in edge.toml
     assert Rig(tmp_path, lines=[GATE]).cam.describe_lines() == []
 
@@ -323,7 +326,7 @@ def test_a_masked_name_never_leaves_the_node_not_even_as_a_number():
     assert lines_said(got) == [(None, {"count": 1}), ("Gate", {"points": [0.1, 0.6, 0.9, 0.6]})]
     assert len(seen(got)) == 1 and "Private" not in json.dumps(got)
     only = Rig(lines=[{**GATE, "name": "Private"}])
-    assert lines_said(only.tick()) == []
+    assert lines_said(only.tick()) == lines_said(Rig().tick()) == [(None, {"count": 0})]
 
 
 def test_a_camera_that_nobody_told_what_is_hidden_counts_nothing():
@@ -490,6 +493,7 @@ def test_every_figure_of_before_is_the_same_with_passages():
             site.look(60)
             a = arrivals(site.core, at(0), at(60), UTC, False)
             rows = totals(site.core, periods(T0.date(), (T0 + 60 * H).date(), "day", at(60), UTC), at(60), UTC, False)
+            rows = [row for row in rows if row["area"] != "line"]
             return a.daily, a.skip, a.events and [e["timestamp"] for e in a.events], zone_counts(a.events), rows, \
                 coverage_json(a, UTC), lines_json(a, UTC)
         finally:
@@ -623,7 +627,7 @@ def test_a_deletion_by_the_name_of_a_line_takes_its_passages(site):
 def _day(site, day, now=48, **kw):
     """(vehicles, seconds that some camera watched) of the zone "Drive" on that day."""
     rows = totals(site.core, periods(T0.date(), (T0 + now * H).date(), "day", at(now), UTC), at(now), UTC, False, **kw)
-    (row,) = [r for r in rows if r["zone"] == "Drive" and r["period"] == day]
+    (row,) = [r for r in rows if (r["area"], r["zone"], r["period"]) == ("zone", "Drive", day)]
     return row["vehicles"], row["some_s"], row["setup_changes"]
 
 
@@ -721,6 +725,14 @@ def test_rules_for_a_line_and_for_a_zone_ask_apart():
     rules = [{"source": "real", "zone": zone, "type": kind} for zone in ("Gate", None) for kind in kinds]
     assert sorted((s.zone or "", s.types) for s in AlertRules.scopes(rules, None)) == [
         ("", kinds[:2]), ("", kinds[2:]), ("Gate", kinds[:2]), ("Gate", kinds[2:])]
+
+
+def test_rules_that_need_the_same_sensors_ask_together():
+    """Kinds that cameras see are one question, and those of a contact another."""
+    seen = ("vision.person.entered", "vision.person.exited", "vision.vehicle.entered")
+    contact = next(t for t in ACTIVITY_TYPES if t.startswith("contact."))
+    rules = [{"source": "real", "zone": "Porch", "type": kind} for kind in (*seen, contact)]
+    assert [s.types for s in AlertRules.scopes(rules, None)] == [seen, (contact,)]
 
 
 def _ten_days(site):
