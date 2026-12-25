@@ -495,7 +495,7 @@ def recorded_filters(c, *, since: str | None = None, until: str | None = None, n
                 q += f" AND ts{op}?"
                 args.append(sort_key(at))
         known = any(c.db.execute(f"SELECT 1 FROM events WHERE {where} LIMIT 1", given).fetchone() for where, given in (
-            ("event_type='sensor.zones' AND zone=?", (zone,)), (q, args)))
+            ("event_type IN ('sensor.zones', 'sensor.lines') AND zone=?", (zone,)), (q, args)))
         out["zone"] = redact(zone)[:64] if known else True
     return out
 

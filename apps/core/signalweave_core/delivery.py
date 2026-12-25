@@ -69,6 +69,12 @@ SAYS = {  # as the dashboard says it (static/names.js; tested)
     "vision.person.exited": "Person left",
     "vision.animal.entered": "Animal arrived",
     "vision.animal.exited": "Animal left",
+    "vision.person.crossed_in": "Person crossed in",
+    "vision.person.crossed_out": "Person crossed out",
+    "vision.vehicle.crossed_in": "Vehicle crossed in",
+    "vision.vehicle.crossed_out": "Vehicle crossed out",
+    "vision.animal.crossed_in": "Animal crossed in",
+    "vision.animal.crossed_out": "Animal crossed out",
     "vision.package.entered": "Package appeared",
     "vision.package.exited": "Package gone",
 }

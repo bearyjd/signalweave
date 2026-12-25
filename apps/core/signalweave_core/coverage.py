@@ -335,7 +335,8 @@ class _Sensor:
                 if viewer:
                     if not any((named(n, s), z) == (self.key, d.zone) for n, s, z in zones):
                         continue  # no figure for a viewer has events of it
-                elif self.history and not self.history.when(lambda setup, z=d.zone: z in setup["zones"])[0].spans:
+                elif self.history and not self.history.when(
+                        lambda setup, z=d.zone: z in cameras.places(setup))[0].spans:
                     spans = [(a, min(b, self.history.began)) for a, b in spans if a < self.history.began]
             out += spans
         return Spans(out)
@@ -356,6 +357,7 @@ class Coverage:
     changes_from: datetime | None  # None: the setup is known for the whole period, or this is for a viewer
     may_change: bool
     to_list: tuple[str, ...]  # the zones that a list by zone names, also if nothing was counted in them
+    lines_to_list: tuple[str, ...]  # the same for the lines: neither list ever names what is only in the other
     _zone_names: tuple[str, ...] | None
     _of_zone: Callable[[str], tuple[list[SiteStretch], Spans, list[Note]]]
     pending: Spans = field(default_factory=Spans)  # of which a silent node may still hold something back
@@ -379,8 +381,14 @@ class Coverage:
         """The same as `site` for each zone that a camera names or named; None for a viewer."""
         return None if self._zone_names is None else {zone: self.of_zone(zone) for zone in self._zone_names}
 
+    @cached_property
+    def lines(self) -> dict[str, list[SiteStretch]] | None:
+        """`zones` for the lines that a camera counts at or counted at."""
+        return None if self._zone_names is None else {line: self.of_zone(line) for line in self.lines_to_list}
+
     def of_zone(self, zone: str) -> list[SiteStretch]:
-        """The same as `site` for one zone. For a viewer it is that of the cameras which show them the zone now."""
+        """The same as `site` for one zone or line. For a viewer it is that of the cameras which show them the zone
+        now."""
         return self._of_zone(zone)[0]
 
     def pending_in(self, zone: str | None) -> Spans:
@@ -527,7 +535,7 @@ def _together(answers: Sequence[Coverage]) -> Coverage:
         first.since, first.until, first.now, combine_totals([c.site for c in answers], first.since, first.until),
         sensors, sorted(rows("changes"), key=lambda c: parse_ts(c["at"]), reverse=True), rows("losses"),
         newest(*(c.known_from for c in answers)), max(c.counted_from for c in answers),
-        newest(*(c.changes_from for c in answers)), any(c.may_change for c in answers), (), None,
+        newest(*(c.changes_from for c in answers)), any(c.may_change for c in answers), (), (), None,
         lambda name: ([], Spans(), []),
         by_hour=any(c.by_hour for c in answers),
         notes=_notes((key, n.what, n.start, n.end) for c in answers for n in c.notes for key in n.sensors))
@@ -781,12 +789,12 @@ class _Reader:
 
     @staticmethod
     def _names_zone(s: _Sensor, zone: str) -> Spans:
-        return s.history.when(lambda setup: zone in setup["zones"])[0]
+        return s.history.when(lambda setup: zone in cameras.places(setup))[0]
 
     def _may_cover(self, key: Key, entry: dict | None, zone: str | None) -> bool:
-        """Whether this camera looks, or once looked, at this zone (None: at any), or never said at which it does. For
-        a viewer: whether they are shown this zone of it, since only what was counted there is in their figures. Nothing
-        else decides, or the answer would tell of a masked zone or of a report they may not read."""
+        """Whether this camera looks, or once looked, at this zone or line (None: at any), or never said at which it
+        does. For a viewer: whether they are shown this zone of it, since only what was counted there is in their
+        figures. Nothing else decides, or the answer would tell of a masked zone or of a report they may not read."""
         if zone is None or entry is None:
             return True
         zone = redact(zone)[:64]
@@ -794,7 +802,7 @@ class _Reader:
             return any(z == zone and named(n, s) == key for n, s, z in self.scope.viewer_zones)
         if not entry["described"]:
             return True
-        return bool(self._history(key, entry).when(lambda setup: zone in setup["zones"])[0].spans)
+        return bool(self._history(key, entry).when(lambda setup: zone in cameras.places(setup))[0].spans)
 
     def _of_zone(self, name: str) -> tuple[list[SiteStretch], Spans, list[Note]]:
         """The total of one zone, what its cameras may hold back, and the notes about their view. Which simulated
@@ -961,9 +969,12 @@ class _Reader:
         zone = redact(self.scope.zone)[:64] if self.scope.zone is not None else None
         site, parts = self._site(zone)
         there = {key: self.found[key] for key in parts}
-        names = None if self.viewer else tuple(sorted({z for s in self.found.values() if s.history for setup in (
-            s.history.present, *(c[2]["was"] for c in s.history.changes)) if setup for z in setup["zones"]}))
-        shown = {z for n, s, z in self.scope.viewer_zones or () if named(n, s) in there}
+        setups = [setup for s in self.found.values() if s.history for setup in (
+            s.history.present, *(c[2]["was"] for c in s.history.changes)) if setup]
+        names = None if self.viewer else tuple(sorted({z for setup in setups for z in setup["zones"]}))
+        shown = {place for place in self.scope.viewer_zones or () if named(*place[:2]) in there}
+        lines = self._once(("lines",), lambda: cameras.line_names(self.core)) if self.viewer else set()
+        lined = {z for *_, z in shown & lines} if self.viewer else {z for x in setups for z in x.get(cameras.LINES, {})}
         cut = [s for s in there.values() if any(
             a < b for a, b in s.expected.clipped(self.since, min(s.known_from, self.until)))]
         known = max([self.known_from, *(s.known_from for s in cut)])
@@ -973,7 +984,7 @@ class _Reader:
             known if known > self.since else None, exact,
             self._changes_from(there),
             any(map(self._unsettled, there.values())),
-            tuple(sorted(shown)) if names is None else names, names,
+            tuple(sorted({z for *_, z in shown - lines})) if names is None else names, tuple(sorted(lined)), names,
             cache(self._of_zone), self._pending(there.values()), self._noted(parts), no_vehicles=self.no_vehicles)
 
     def _unsettled(self, s: _Sensor) -> list[Span]:
@@ -1016,11 +1027,13 @@ class _Reader:
                     add(s, when[0], "software", when[1])
                 if was.get(cameras.CHOICE) != new.get(cameras.CHOICE):
                     add(s, when[0], "choice", when[1])
-                for name in sorted({*was["zones"], *new["zones"]}):
-                    if name not in was["zones"]:
-                        add(s, when[0], "zone_added", when[1], name)
-                    elif name not in new["zones"]:
-                        add(s, when[0], "zone_not_reported", when[1], name)
-                    elif was["zones"][name] != new["zones"][name]:
-                        add(s, when[0], "zone_shape", when[1], name)
+                for what, old, now in (("zone", was["zones"], new["zones"]),
+                                       ("line", was.get(cameras.LINES, {}), new.get(cameras.LINES, {}))):
+                    for name in sorted({*old, *now}):
+                        if name not in old:
+                            add(s, when[0], f"{what}_added", when[1], name)
+                        elif name not in now:
+                            add(s, when[0], f"{what}_not_reported", when[1], name)
+                        elif old[name] != now[name]:
+                            add(s, when[0], f"{what}_shape", when[1], name)
         return sorted(out, key=lambda c: (parse_ts(c["at"]), c["node_id"], c["sensor_id"], c["what"]), reverse=True)

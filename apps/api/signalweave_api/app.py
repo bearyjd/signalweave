@@ -59,7 +59,7 @@ from signalweave_core import (
     storagewatch,
 )
 from signalweave_core.alertrules import ACTIVITY_TYPES, COOLDOWNS, MAX_RULES, AlertRules, TooManyRules
-from signalweave_core.arrivals import COUNTED, arrivals, coverage_json, periods, totals
+from signalweave_core.arrivals import COUNTED, arrivals, coverage_json, lines_json, periods, totals
 from signalweave_core.attention import (
     IGNORE_HOURS,
     MAINTENANCE_MINUTES,
@@ -82,7 +82,7 @@ from signalweave_core.suggest import suggest, valid_grid
 from signalweave_core.walktest import NOTE as WALK_NOTE
 from signalweave_core.walktest import WALK_SECONDS, WalkTests
 from signalweave_events import format_ts, parse_ts
-from signalweave_events.commands import ABSENT, starts_real, validate_settings
+from signalweave_events.commands import ABSENT, SAME_NAME, starts_real, validate_settings
 from signalweave_events.privacy import EVENT_TYPES, NAME
 from signalweave_events.zone_presets import ZONE_PRESETS
 from starlette.datastructures import Headers, MutableHeaders
@@ -840,6 +840,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 "departures_by_week": weekly(departures, counted_again(evs, departures, z, "vision.vehicle.exited")),
                 "weather": weather,
                 "zones": zone_counts(evs),
+                **({"lines": at_lines} if (at_lines := lines_json(seen, z)) else {}),
                 "heatmap": hour_of_week_heatmap(evs, tz=z),
                 "dwell_median_s": median(dwell) if dwell else None,
                 "vehicles_present": c.vehicles_present(a["now"], a["now"] - parse_ts(present_since), syn, zones),
@@ -1033,6 +1034,17 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             if sensor not in reported:
                 return None
             prev.setdefault("zones", {})[sensor] = reported[sensor]
+        if settings.get("lines"):
+            # a camera with no lines says nothing of them, nor does an older node: it counts at none
+            said = {s for (n, s) in reading if n == node}
+            drawn: dict[str, list] = {s: [] for s in said}
+            for x in current_lines(c, reading):
+                if x["node_id"] == node:
+                    drawn[x["sensor_id"]].append({"name": x["line"], "points": x["points"]})
+            drawn.update({s: xs for s, xs in sent["lines"].items() if s in drawn})
+            if not drawn.keys() >= settings["lines"].keys():
+                return None
+            prev["lines"] = {sensor: drawn[sensor] for sensor in settings["lines"]}
         chosen = c.chosen(node)
         for sensor in settings.get("options", {}):
             if sensor not in chosen:
@@ -1079,11 +1091,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def push_settings(request: Request, node: str, settings: dict = Body(...), who=Depends(admin),
                       c: CoreService = Depends(core)):
         """Change a node's settings; they apply on the node as soon as it receives the command (ADR-0010).
-        Closed vocabulary: switch adapters the node already has on or off, replace a camera's zones (409 while it is
-        not certain which it has: what is sent replaces them all), or choose by name what a sensor is, of what its
-        node offers (ADR-0031). A choice that starts a real sensor needs the `password`, and the `code` of an account
-        with a second step; both go no further. 409 too while an earlier change of the same sensor waits that this one
-        may not be mixed with. Switching off never waits: it takes the place of what still waits for the same
+        Closed vocabulary: switch adapters the node already has on or off, replace a camera's zones or its lines (409
+        while it is not certain which it has: what is sent replaces them all), or choose by name what a sensor is, of
+        what its node offers (ADR-0031). A choice that starts a real sensor needs the `password`, and the `code` of an
+        account with a second step; both go no further. 409 too while an earlier change of the same sensor waits that
+        this one may not be mixed with. Switching off never waits: it takes the place of what still waits for the same
         sensors."""
         password, code = settings.pop("password", None), code_in(settings)
         settings.pop("code", None)
@@ -1095,15 +1107,19 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if problem:
             raise HTTPException(422, problem)
         known = {s for n, s in c.latest_sensor_adapters() if n == node}
-        unknown = sorted((set(settings.get("adapters", {})) | set(settings.get("zones", {}))) - known)
+        unknown = sorted({s for kind in ("adapters", "zones", "lines") for s in settings.get(kind, {})} - known)
         if unknown:
             raise HTTPException(422, "unknown sensor on that node")
         if options := settings.get("options"):
             offered = {(s, o["option"]) for (n, s), listed in c.sensor_options().items() if n == node for o in listed}
             if not offered.issuperset(options.items()):
                 raise HTTPException(422, "the node does not offer this choice")
+        drawn = {**settings.get("zones", {}), **settings.get("lines", {})}
         def replaced() -> dict | None:
-            return previous_settings(c, node, settings, certain_zones(c, node, settings.get("zones", {})))
+            reading = certain_zones(c, node, drawn)
+            if drawn and one_name_twice(c, node, settings, reading):
+                raise HTTPException(422, SAME_NAME)
+            return previous_settings(c, node, settings, reading)
         def send(rehearse: bool = False) -> int:
             return c.queue_command(node, settings, now(), who["name"], previous=replaced,
                                    guard=lambda: still_admin(request), rehearse=rehearse)
@@ -1223,8 +1239,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.get("/api/alerts/choices")
     def alerts_choices(who=Depends(operator), c: CoreService = Depends(core)):
         """What a rule can be made of."""
+        zones, lines = AlertRules(c).names_in_use(reference(c))
         return {"types": list(ACTIVITY_TYPES), "cooldowns": list(COOLDOWNS), "max_rules": MAX_RULES,
-                "zones": sorted({zone for _, zone in AlertRules(c).zones_in_use(reference(c))})}
+                "zones": sorted(zones), "lines": sorted(lines)}
 
     def save_rule(c: CoreService, body: dict, who: dict, rule_id: str | None = None) -> dict:
         try:
@@ -1411,7 +1428,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         reading = AlertRules(c).zones_described(reference(c)) if reading is None else reading
         forgotten, out = c.forgotten_nodes(), []
         rows = sorted((node, sensor, e["zone"], certain, e) for (node, sensor), (zones, certain) in reading.items()
-                      if node not in forgotten for e in zones)
+                      if node not in forgotten for e in zones if e["event_type"] == "sensor.zones")
         for node, sensor, name, certain, e in rows:
             flat = e["metadata"]["polygon"]
             if len(flat) < 6:
@@ -1420,6 +1437,32 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                         "polygon": [flat[i:i + 2] for i in range(0, len(flat) - 1, 2)],
                         **({} if certain else {"uncertain": True})})
         return out
+
+    def current_lines(c: CoreService, reading: dict | None = None) -> list[dict]:
+        """As `current_zones`, for the lines."""
+        reading = AlertRules(c).zones_described(reference(c)) if reading is None else reading
+        forgotten, out = c.forgotten_nodes(), []
+        for (node, sensor), (said, certain) in sorted(reading.items()):
+            for e in sorted(said, key=lambda e: e["zone"]):
+                points = e["metadata"].get("points") or ()
+                if e["event_type"] == "sensor.lines" and len(points) == 4 and node not in forgotten:
+                    out.append({"node_id": node, "sensor_id": sensor, "line": e["zone"], "described": e["timestamp"],
+                                "points": [points[:2], points[2:]], **({} if certain else {"uncertain": True})})
+        return out
+
+    def one_name_twice(c: CoreService, node: str, settings: dict, reading: dict) -> bool:
+        """Whether a camera would have a zone and a line of one name after this change. What is sent for only one of the
+        two is held against what the camera reports of the other. The node looks too, and it knows more."""
+        for sensor in {*settings.get("zones", {}), *settings.get("lines", {})}:
+            names = {"zones": {z["zone"] for z in current_zones(c, reading)
+                               if (z["node_id"], z["sensor_id"]) == (node, sensor)},
+                     "lines": {x["line"] for x in current_lines(c, reading)
+                               if (x["node_id"], x["sensor_id"]) == (node, sensor)}}
+            names |= {kind: {x["name"] for x in settings[kind][sensor]} for kind in ("zones", "lines")
+                      if sensor in settings.get(kind, {})}
+            if names["zones"] & names["lines"]:
+                return True
+        return False
 
     def certain_zones(c: CoreService, node: str, sensors: list[str] | dict) -> dict:
         """409 if it is not certain which zones one of these cameras has now. The reading that says so: use what is in
@@ -1438,6 +1481,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """Property zones as last reported by each camera. Privacy masks are never reported. `uncertain`, only there if
         true: the camera may have other zones now, and the server refuses to change them."""
         return current_zones(c)
+
+    @app.get("/api/lines")
+    def lines(who=Depends(operator), c: CoreService = Depends(core)):
+        """The lines that each camera last reported (experimental, ADR-0038): "in" is on the right hand of whoever goes
+        from the first point to the second in the picture. `uncertain` as for the zones."""
+        return current_lines(c)
 
     @app.get("/api/zones/presets")
     def zone_presets(who=Depends(operator)):

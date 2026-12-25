@@ -4,13 +4,13 @@ days. `totals` counts the same way for the reports."""
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, tzinfo
 from typing import Any, NamedTuple
 
 from signalweave_analytics import arrivals_by_day, local_midnight, visits_by_day
-from signalweave_analytics.metrics import KINDS, week_of
+from signalweave_analytics.metrics import CROSSERS, KINDS, crossing_of, crossings_by_day, week_of
 from signalweave_analytics.spans import GAP, Spans, Times, day_periods, hours_of_week, over, reasons_in
 from signalweave_events import format_ts, parse_ts
 
@@ -30,6 +30,7 @@ class Arrivals:
     skip: set[str]  # the days that must not be learned from or judged, with today
     spans: Spans  # the time that was not watched, or of which that is not known
     today: str
+    crossings: list[dict[str, Any]]  # at the lines of the cameras (ADR-0038): in none of the above
 
 
 def arrivals(core: CoreService, since: datetime, now: datetime, tz: tzinfo, synthetic: bool | None,
@@ -41,12 +42,40 @@ def arrivals(core: CoreService, since: datetime, now: datetime, tz: tzinfo, synt
         # some of the older events are gone: what is left is no count
         since = cov.counted_from
         events = core.events(prefix="vision.", since=format_ts(since), synthetic=synthetic, zones=viewer_zones)
+        crossings = [e for e in events if crossing_of(e["event_type"])]
+        events = [e for e in events if not crossing_of(e["event_type"])] if crossings else events
     began = [max(since, stretches[0].start) for stretches in cov.sensors.values()]
     began += [parse_ts(e["timestamp"]) for e in events[:1]]
     today = now.astimezone(tz).date()
     daily = arrivals_by_day(events, tz, first=min(began).astimezone(tz).date(), last=today) if began else {}
     skip = cov.left_out(day_periods(daily, tz), days=True) | {today.isoformat()}
-    return Arrivals(scope, cov, events, daily, skip, cov.spans(), today.isoformat())
+    return Arrivals(scope, cov, events, daily, skip, cov.spans(), today.isoformat(), crossings)
+
+
+WAYS = {f"{column}_{way}": (kind, way) for column, kind in (("people", "person"), ("vehicles", "vehicle"),
+                                                            ("animals", "animal")) for way in ("in", "out")}
+assert {kind for kind, _ in WAYS.values()} == set(CROSSERS)
+
+
+def lines_json(a: Arrivals, tz: tzinfo) -> dict[str, dict[str, Any]]:
+    """The passages at each line: of the whole period, of today, and of each day that had one. As in `totals`, a count
+    is None if nothing was counted and nobody is known to have been watching."""
+    counts, cov = crossings_by_day(a.crossings, tz), a.coverage
+    days = sorted({day for day, *_ in counts})
+    start = local_midnight(date.fromisoformat(a.today), tz)
+
+    def of(line: str, which: Iterable[str]) -> dict[str, int]:
+        which = list(which)
+        return {column: sum(counts[day, line, *what] for day in which) for column, what in WAYS.items()}
+    out = {}
+    for line in sorted({*cov.lines_to_list, *(line for _, line, *_ in counts)}):
+        seen = over(cov.of_zone(line), [("all", cov.since, cov.until), ("today", start, cov.until)])
+
+        def known(n: dict[str, int], times: Times) -> dict[str, int | None]:
+            return {column: v if v or times.seconds()["some_s"] else None for column, v in n.items()}
+        out[line] = {"total": known(of(line, days), seen["all"]), "today": known(of(line, [a.today]), seen["today"]),
+                     "by_day": {day: n for day in days if any((n := of(line, [day])).values())}}
+    return out
 
 
 def coverage_json(a: Arrivals, tz: tzinfo) -> dict[str, Any]:
@@ -70,6 +99,8 @@ def coverage_json(a: Arrivals, tz: tzinfo) -> dict[str, Any]:
         "weeks": by([(key, *_week(monday, tz)) for key, monday in weeks.items()]),
         "zones": None if cov.zones is None else {
             zone: say(over(site, [(zone, cov.since, cov.until)])[zone]) for zone, site in cov.zones.items()},
+        **({"lines": {line: say(over(site, [(line, cov.since, cov.until)])[line]) for line, site in cov.lines.items()}}
+           if cov.lines else {}),
         "hour_of_week": [[{k: v for k, v in cell.seconds().items() if k in ("watched_s", "length_s")} for cell in row]
                          for row in hours_of_week(cov.site, tz)]}
 
