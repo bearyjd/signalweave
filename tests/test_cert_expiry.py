@@ -40,16 +40,16 @@ def test_unset_missing_or_broken_files_say_nothing_and_do_not_raise(tmp_path):
     assert cert_items(env, now()) == [] and cert_items({}, now()) == []
 
 
-def test_an_unreadable_certificate_is_logged_once_until_it_reads_again(tmp_path, caplog):
+def test_an_unreadable_certificate_is_logged_once_until_it_reads_again(tmp_path, caplog, logged):
     path = tmp_path / "flaky.crt"
     path.write_text("not a certificate")
     env = {"SW_WATCH_CERT_API": str(path)}
     with caplog.at_level("WARNING", logger="signalweave.core"):
         for _ in range(3):
             cert_items(env, now())
-        assert len(caplog.records) == 1
+        assert len(logged("signalweave.core")) == 1
         shutil.copy(cert(tmp_path, "good", 400), path)
         cert_items(env, now())
         path.write_text("broken again")
         cert_items(env, now())
-        assert len(caplog.records) == 2
+        assert len(logged("signalweave.core")) == 2

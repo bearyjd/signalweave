@@ -765,7 +765,7 @@ def test_a_result_that_cannot_be_stored_does_not_send_again(site, monkeypatch):
     assert site.after(minutes=5) == []
 
 
-def test_the_thread_goes_on_after_a_failure_and_logs_no_secret(site, monkeypatch, caplog):
+def test_the_thread_goes_on_after_a_failure_and_logs_no_secret(site, monkeypatch, caplog, logged):
     monkeypatch.setattr(delivery, "TICK_S", 0.01)
     calls = []
 
@@ -780,7 +780,7 @@ def test_the_thread_goes_on_after_a_failure_and_logs_no_secret(site, monkeypatch
     stop.set()
     thread.join(5)
     assert not thread.is_alive() and len(calls) > 3
-    assert len(caplog.records) == 1 and "verysecret" not in caplog.text
+    assert len(logged("signalweave.core")) == 1 and "verysecret" not in caplog.text
 
 
 def test_core_stores_while_a_receiver_hangs(site):

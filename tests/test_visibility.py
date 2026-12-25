@@ -119,13 +119,13 @@ def test_an_unreachable_broker_shows_up_as_a_problem_and_in_the_node_status(capl
     assert sum("cannot use the broker" in r.message for r in caplog.records) == 1  # said once, not per retry
 
 
-def test_refused_commands_are_counted_and_logged_at_powers_of_ten(caplog):
+def test_refused_commands_are_counted_and_logged_at_powers_of_ten(caplog, logged):
     node = EdgeNode("n", [], PrivacyFilter(PrivacyPolicy("production", frozenset()), "n"), Spool(), MemoryTransport())
     with caplog.at_level(logging.WARNING, logger="signalweave.edge.node"):
         for _ in range(12):
             node._refused("bad_signature")
         node._refused("replay")
-    said = [r.message for r in caplog.records]
+    said = [r.message for r in logged("signalweave.edge")]
     assert len(said) == 3 and "(1 so far)" in said[0] and "(10 so far)" in said[1] and "replay" in said[2]
     assert node.status()["commands_refused"] == {"bad_signature": 12, "replay": 1}
     assert node.status()["broker_problem"] is None
