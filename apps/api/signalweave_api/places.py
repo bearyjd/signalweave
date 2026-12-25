@@ -55,6 +55,11 @@ class Limits:
             db.execute("DELETE FROM sessions WHERE name=?", (name,))
         return first, new, remove
 
+    def check(self, name: str) -> None:
+        """ValueError: the file is damaged."""
+        with self.auth._db() as db:
+            _whole(db, name)
+
     def lift(self, name: str) -> bool:
         """The account sees all that viewers see again, with the password it has. False if it was not limited.
         ValueError: the file is damaged."""

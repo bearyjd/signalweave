@@ -160,6 +160,7 @@ def fill(s, seed, others, given=GIVEN[0]):
             store(m + 0.05, "contact.state", sensor="zz-lock", zone="zz-Safe", name="lock", open=True)
             store(m + 0.05, "contact.state", sensor="door", node="zz-po", zone=extra.choice(["Porch", "zz-Porch"]),
                   name="door", open=True)
+            store(m + 0.05, "contact.state", node="zz-po", zone="Gate", name="gate", open=True)
             store(m + 0.06, "contact.state", sensor="door", name="door", open=True)
             store(m + 0.07, "presence.enrolled_device", sensor="zz-ble", enrollment_ref="tablet", present=True)
 
@@ -438,7 +439,7 @@ def test_a_deletion_is_told_only_if_it_can_have_taken_something_of_theirs(site, 
         assert len(gaps) == n + 1 and gaps[0]["reason"] == "other", (prefix, gaps)
 
 
-def in_its_zone(s, sensor="a-cam", place="Gate", describes=True):
+def in_its_zone(s, sensor="a-cam", place="Gate", describes=True, node="pi"):
     """A camera that also says whether the gate is open, and saw somebody last."""
     for m in range(300, -1, -5):
         if describes:
@@ -448,16 +449,17 @@ def in_its_zone(s, sensor="a-cam", place="Gate", describes=True):
                 s.store("sensor.zones", m + 0.2, sensor=sensor, zone=zone, polygon=SQUARE)
         s.ok(m, sensor=sensor)
     for m in (290, 150):
-        s.store("contact.state", m, sensor=sensor, zone=place, name="gate", open=True)
+        s.store("contact.state", m, sensor=sensor, zone=place, name="gate", open=True, node=node)
         s.store("vision.vehicle.entered", m - 1, sensor=sensor, zone=place, track_id=f"t{m}")
 
 
 @pytest.mark.parametrize("fills, sensor, gone, told", [
     (in_its_zone, "a-cam", ("contact.", 200, 100), True),
     (lambda s: in_its_zone(s, place="Yard"), "a-cam", ("contact.", 200, 100), False),
+    (lambda s: in_its_zone(s, node="zz-po"), "a-cam", ("contact.", 200, 100), False),
     # nothing is left of what was deleted, but it has a zone, so it is a camera
     (lambda s: in_its_zone(s, "eye", describes=False), "eye", ("vision.", 300, 0), True)],
-    ids=["both", "both elsewhere", "nothing left"])
+    ids=["both", "both elsewhere", "a sensor of the same name", "nothing left"])
 def test_what_else_it_sent_there_is_missed_too(site, fills, sensor, gone, told):
     """Not only what is like the newest thing it sent."""
     fills(site)
@@ -521,6 +523,36 @@ def test_another_camera_of_the_node_does_not_finish_its_description(tmp_path, mo
     assert answer(True) == answer(False)
 
 
+@pytest.mark.parametrize("full", [False, True])
+def test_a_sensor_that_never_described_itself_makes_the_list_uncertain(tmp_path, monkeypatch, full):
+    """Beside a camera that is watched all the time, with room on the list of cameras or without."""
+    now = datetime.now(UTC).replace(microsecond=0)
+    stop_clock(monkeypatch, now + timedelta(seconds=10))
+    monkeypatch.setattr(cameras, "MAX_CAMERAS", 1 if full else 500)
+
+    def answers(hidden):
+        (tmp_path / str(hidden)).mkdir()
+        s = Site(tmp_path / str(hidden), now)
+        try:
+            for m in range(400, -1, -5):
+                s.report(m + 0.2, "Gate")
+                s.ok(m)
+            never_described(s)
+            if hidden:
+                s.store("weather.observation", 0, sensor="eye", temp_c=5.0)
+            cameras.update(s.core, s.now + timedelta(seconds=90))
+            limit(s, GATE, ("pi", "eye", "Gate"))
+            c = s.client("viewer")
+            span = {"since": format_ts(s.ago(minutes=280)), "until": format_ts(s.ago(minutes=9))}
+            return [c.get(f"/api/history?{query(s, **span, **kw)}").json()["coverage"] for kw in (
+                {}, {"zone": "Gate"}, {"sensor": "eye"}, {"sensor": "a-cam"}, {"type": "contact.state"})]
+        finally:
+            s.core.close()
+    got = answers(True)
+    assert got == answers(False)
+    assert [(len(a["sensors"]), a["unknown_s"]) for a in got[:4]] == [(2, 271 * 60)] * 2 + [(1, 271 * 60), (1, 0)]
+
+
 def described_late(s):
     """A camera that said what it is only 200 minutes ago."""
     for m in range(400, -1, -5):
@@ -534,6 +566,12 @@ def never_described(s):
     """An old node, whose sensor could be anything."""
     for m in range(400, -1, -5):
         s.ok(m, sensor="eye")
+        s.store("sensor.zones", m + 0.2, sensor="eye", zone="Gate", polygon=SQUARE)
+
+
+def without_health(s):
+    """It only draws a zone."""
+    for m in range(400, -1, -5):
         s.store("sensor.zones", m + 0.2, sensor="eye", zone="Gate", polygon=SQUARE)
 
 
@@ -554,12 +592,15 @@ def a_door_and_a_simulated_one(s):
 @pytest.mark.parametrize("own, given, hidden", [
     (described_late, GATE, [("vision.vehicle.entered", {"zone": "zz-Yard", "track_id": "t1"})]),
     (never_described, ("pi", "eye", "Gate"), [("vision.vehicle.entered", {"zone": "zz-Yard", "track_id": "t1"})]),
+    (never_described, ("pi", "eye", "Gate"), [("weather.observation", {"temp_c": 5.0})]),
+    (never_described, ("pi", "eye", "Gate"), [("contact.state", {"zone": "zz-Shed", "name": "shed", "open": True})]),
+    (without_health, ("pi", "eye", "Gate"), [("weather.observation", {"temp_c": 5.0})]),
     (a_door, DOOR, [("weather.observation", {"temp_c": 5.0})]),
     (a_door, DOOR, [("weather.observation", {"zone": "zz-Shed", "temp_c": 5.0})]),
     (a_door, DOOR, [("contact.state", {"zone": "zz-Shed", "name": "shed", "open": True})]),
     (a_door_and_a_simulated_one, DOOR, [("contact.state", {"zone": "Cellar", "name": "cellar", "open": True})])],
-    ids=["described late", "never described", "a door that measures", "the same in a zone", "a second door",
-         "in place of a simulated one"])
+    ids=["described late", "never described", "nor what it measures", "nor its other contact", "without health",
+         "a door that measures", "the same in a zone", "a second door", "in place of a simulated one"])
 def test_what_a_sensor_sent_elsewhere_says_nothing_of_it(tmp_path, monkeypatch, own, given, hidden):
     now = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
     stop_clock(monkeypatch, now + timedelta(seconds=10))
@@ -584,7 +625,8 @@ def test_what_a_sensor_sent_elsewhere_says_nothing_of_it(tmp_path, monkeypatch, 
             s.core.close()
     with_, without = answers(True), answers(False)
     assert [kw for (kw, a), (_, b) in zip(with_, without, strict=True) if a != b] == []
-    assert without[0][1]["coverage"]["sensors"] != []
+    assert bool(without[0][1]["coverage"]["sensors"]) == (own is not without_health)
+    assert without[0][1]["coverage"]["state"] != "watched"
 
 
 # -- while an admin changes something ---------------------------------------------------------------------------
@@ -774,6 +816,28 @@ def test_limited_and_back_with_the_same_password(accounts):
     assert accounts.rows("limited") == accounts.rows("places") == []
     page = accounts.login("vic").client
     assert page.get("/api/summary").status_code == 200 and "." not in page.cookies["sw_session"]
+
+
+def test_a_change_is_about_one_account(accounts):
+    """Also if its name begins like another, or differs only in upper and lower case."""
+    names = ("vic", "Vic", "vi")
+    for name in names:
+        accounts.auth.set_user(name, PW, "viewer")
+        limits(accounts).change(name, [GATE, DOOR])
+    pages = {name: accounts.login(name).client for name in (*names, "ada")}
+
+    def state():
+        return {name: (works(page), accounts.auth.places_of(name)) for name, page in pages.items()}
+    expected = {name: (True, {GATE, DOOR}) for name in names} | {"ada": (True, EVERYWHERE)}
+    assert state() == expected
+    for name, (add, remove), left in (("vi", ([], [DOOR]), {GATE}), ("vic", ([LINE], []), {GATE, DOOR, LINE}),
+                                      ("Vic", ([], [GATE]), {DOOR})):
+        limits(accounts).change(name, add, remove)
+        expected[name] = (False, left)
+        assert state() == expected
+    limits(accounts).lift("vic")
+    expected["vic"] = (False, EVERYWHERE)
+    assert state() == expected
 
 
 def test_what_an_older_version_looks_for_is_not_there(accounts):
@@ -1145,6 +1209,7 @@ def test_the_command_on_a_damaged_file(site, run):
     with sqlite3.connect(site.auth) as db:
         db.execute("DELETE FROM limited")
     assert "Nobody can sign in as viewer" in (said := run("places", "viewer")) and "file is damaged" in said
+    assert "`add viewer --role viewer`" in said and "--unlimited" not in said, "that would be refused"
     for more in (["--add", *GATE], ["--limited"], ["--unlimited"]):
         said = run("places", "viewer", *more, fails=True)
         assert "file is damaged" in said and "`add viewer --role viewer`" in said and "disk" not in said
@@ -1216,7 +1281,8 @@ def test_an_account_that_an_older_version_changed(site, run):
     assert "It has these, from before" in said and "  pi  a-cam  Gate" in said
     assert not store.shut("viewer") and "Nobody can sign in" not in run("places", "viewer")
     older("admin")
-    assert "`add viewer --role viewer`" in run("places", "viewer")
+    said = run("places", "viewer")
+    assert "`add viewer --role viewer`" in said and "all that an admin sees" in said and "damaged" not in said
     said = run("places", "viewer", "--unlimited")
     assert "sees all that an admin sees" in said and "viewers" not in said
 

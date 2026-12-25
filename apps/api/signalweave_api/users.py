@@ -63,11 +63,15 @@ def user_of(store: AuthStore, name: str) -> dict | None:
     return next((u for u in SecondStep(store).accounts()[1] if u["name"] == name), None)
 
 
+def a_role(role: str) -> str:
+    return f"{'a' if role == 'viewer' else 'an'} {role}"
+
+
 def remedy(name: str, role: str) -> str:
     again = f"add {name}{'' if role == 'viewer' else ' --role viewer'}"
     return (f"Nobody can sign in as {name}: an older version, which knows no limits, set its password, or deleted the "
-            "account and made it anew, or the accounts file is damaged. If this is still the person that the places "
-            f"were given to, set a new password with `{again}`. If the account may see all that a {role} sees, "
+            "account and made it anew. If this is still the person that the places were given to, set a new password "
+            f"with `{again}`. If the account may see all that {a_role(role)} sees, "
             f"`places {name} --unlimited` lets it in with the password it has now.")
 
 
@@ -83,7 +87,7 @@ def change_places(store: AuthStore, a: argparse.Namespace) -> None:
                 sys.exit(f"{a.name} is not limited")
         except ValueError as exc:
             sys.exit(str(exc))
-        sees = "viewers see again" if user["role"] == "viewer" else f"an {user['role']} sees"
+        sees = "viewers see again" if user["role"] == "viewer" else f"{a_role(user['role'])} sees"
         print(f"{a.name} sees all that {sees}, and is signed out.",
               recorded(a.core_db, ("account.unlimited", {"user": a.name})))
         return
@@ -111,7 +115,11 @@ def change_places(store: AuthStore, a: argparse.Namespace) -> None:
               "It is so already. Nothing was changed.")
     given = store.places_of(a.name)
     if user.get("shut"):
-        print(remedy(a.name, user["role"]))
+        try:
+            limits.check(a.name)
+            print(remedy(a.name, user["role"]))
+        except ValueError as exc:
+            print(f"Nobody can sign in as {a.name}. {exc}.")
     if given == EVERYWHERE:
         print(f"{a.name} is not limited.")
     elif shown is None:

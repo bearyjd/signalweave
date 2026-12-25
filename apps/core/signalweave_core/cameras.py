@@ -123,8 +123,7 @@ def _hour(came: datetime) -> datetime:
 
 def kind(core: Any, node: str, sensor: str, simulated: bool, only: str = "", names: Sequence[str] = ()) -> str:
     """"camera", "unknown", or "other" if it is certainly none, by its own events and not those of a simulator under its
-    name. `only` and `names`: SQL that leaves out the vision
-    events of which a viewer must not know."""
+    name. `only` and `names`: SQL that leaves out the events of which a viewer must not know."""
     mine = f"FROM events WHERE node_id=? AND sensor_id=? AND synthetic={int(simulated)}"
     row = core.db.execute(f"SELECT body {mine} AND event_type='sensor.adapter' ORDER BY rowid DESC LIMIT 1",
                           (node, sensor)).fetchone()
@@ -138,8 +137,8 @@ def kind(core: Any, node: str, sensor: str, simulated: bool, only: str = "", nam
         return "camera"
     marks = ", ".join("?" * len(OPERATING))
     other = core.db.execute(f"SELECT 1 {mine} AND event_type NOT IN ({marks}) AND substr(event_type, 1, 7)!='vision.' "
-                            "AND stage!='audit' LIMIT 1",
-                            (node, sensor, *OPERATING)).fetchone()
+                            f"AND stage!='audit'{only} LIMIT 1",
+                            (node, sensor, *OPERATING, *names)).fetchone()
     return "other" if other else "unknown"
 
 
@@ -169,6 +168,13 @@ def _new(core: Any, node: str, sensor: str, what: str, forgotten: dict[str, date
     entry = dict(zip(("node", "sensor"), named(node, sensor), strict=True), kind=what)
     _source(core, entry, node, sensor, _simulated(core, node, sensor), forgotten)
     return entry
+
+
+def undescribed(core: Any, node: str, sensor: str) -> dict[str, Any] | None:
+    """The entry of a sensor that never said what it is, by its reports alone, as if it had sent nothing else."""
+    if not core.db.execute(f"SELECT 1 {_HEALTH} LIMIT 1", (node, sensor)).fetchone():
+        return None
+    return _new(core, node, sensor, "unknown", {})
 
 
 def _simulated(core: Any, node: str, sensor: str) -> bool:

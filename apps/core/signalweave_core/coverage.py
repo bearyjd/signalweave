@@ -609,14 +609,21 @@ class _Reader:
 
     def _only_those_of(self, places: Places) -> None:
         """Every other sensor is as if it had never been there. The list of cameras counts as full only for one of these
-        that is missing from it."""
+        that is missing from it. Whether a sensor that never described itself is on the list goes by all that it sent,
+        so it is not looked up there."""
         mine = {place[:2] for place in places}
         self.names = {key: pair for key, pair in self.names.items() if pair in mine}
         if self.listed:
             listed = [e for e in self.listed["cameras"] if (e["node"], e["sensor"]) in {named(*pair) for pair in mine}]
-            absent = [pair for key, pair in self.names.items() if key not in {(e["node"], e["sensor"]) for e in listed}]
-            self.listed = {"cameras": listed, "full": self.listed["full"] and any(
-                cameras.kind(self.core, *pair, False) != "other" for pair in absent)}
+            told = {(e["node"], e["sensor"]) for e in listed if e["setup"]}
+            kinds = {key: cameras.kind(self.core, *pair, cameras._simulated(self.core, *pair), *_in_zones(places))
+                     for key, pair in self.names.items() if key not in told}
+            full = self.listed["full"] and any(
+                kinds[key] == "camera" for key in kinds.keys() - {(e["node"], e["sensor"]) for e in listed})
+            # of two entries for one sensor the later one counts
+            listed += filter(None, (cameras.undescribed(self.core, *self.names[key])
+                                    for key, kind in kinds.items() if kind == "unknown"))
+            self.listed = {"cameras": listed, "full": full}
 
     def _some_not_shown(self, zone: str | None) -> bool:
         """Whether a place of a limited account that this is about cannot be shown now. A count without it is not
@@ -863,7 +870,8 @@ class _Reader:
 
     def _history(self, key: Key, entry: dict) -> _History:
         records = self._once(("setups",), lambda: cameras.setups(self.core, FIRST))
-        return self._once(("history", key), lambda: _History(entry, records[key][0], self._pruned_to()))
+        return self._once(("history", key), lambda: _History(
+            entry, records[key][0] if key in records else [], self._pruned_to()))
 
     def _asked(self, zone: str | None) -> bool:
         """Whether this is about some places only: one of that name, or any line."""
