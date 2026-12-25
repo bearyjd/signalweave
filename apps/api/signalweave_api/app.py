@@ -1044,7 +1044,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if c.pending_touches(node, settings):
             return None
         prev: dict = {}
-        heard = {s: at for (n, s), (at, _) in AlertRules(c).heard_lately(reference(c)).items() if n == node}
+        # a report that is not all here yet says neither which lines a camera has nor that it lost any
+        heard = {s: at for (n, s), (at, whole) in AlertRules(c).heard_lately(reference(c)).items()
+                 if n == node and whole}
         sent = c.commanded_settings(node, ("applied",), heard)
         enabled = {a["sensor_id"]: a["enabled"] for a in adapters(None, c) if a["node_id"] == node}
         enabled.update({s: v["enabled"] for s, v in sent["adapters"].items() if s in enabled})
@@ -1065,7 +1067,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             # an older node says nothing of lines: it counts at none. Of a camera that is silent it is not known
             drawn: dict[str, list] = {s: [] for s in heard}
             for x in current_lines(c, reading):
-                if x["node_id"] == node:
+                if x["node_id"] == node and x["sensor_id"] in drawn:
                     drawn[x["sensor_id"]].append({"name": x["line"], "points": x["points"]})
             drawn.update({s: xs for s, xs in sent["lines"].items() if s in drawn})
             if not drawn.keys() >= settings["lines"].keys():

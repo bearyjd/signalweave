@@ -819,3 +819,33 @@ def test_what_was_sent_stands_over_the_report_until_the_report_is_surely_newer(s
     seq = push(admin, {"lines": {"a-cam": [SIDE]}}, 200)["seq"]
     prev, = site.core.db.execute("SELECT previous FROM node_command_meta WHERE seq=?", (seq,)).fetchone()
     assert json.loads(prev) == {"lines": {"a-cam": before}}
+
+
+@pytest.mark.parametrize("arrived", ["the camera", "the camera and its zones"])
+@pytest.mark.parametrize("sent", [True, False])
+def test_a_report_that_is_still_arriving_does_not_say_that_the_lines_are_gone(site, arrived, sent):
+    """Else Revert would take them away. A client that sends no stamps gets a change that cannot be reverted."""
+    admin = site.client("admin")
+    if sent:
+        seq = push(admin, {"lines": {"a-cam": [TURNED]}}, 200)["seq"]
+        site.core.db.execute("UPDATE node_commands SET state='applied', expires=? WHERE seq=?",
+                             (sort_key(format_ts(site.ago(minutes=18))), seq))
+        site.core.db.commit()
+    report(site, 16, "Drive", lines=("Gate",))
+    site.ok(14)
+    report(site, 1, *["Drive"] * ("zones" in arrived))
+    seq = push(admin, {"lines": {"a-cam": [SIDE]}}, 200)["seq"]
+    prev = site.core.db.execute("SELECT previous FROM node_command_meta WHERE seq=?", (seq,)).fetchone()
+    assert prev is None or prev[0] is None
+
+
+def test_the_report_of_another_camera_that_is_still_arriving_is_no_hindrance(site):
+    admin = site.client("admin")
+    for minutes in (200, 140, 80, 20):
+        report(site, minutes, "Road", lines=("Gate", "Path"), sensor="b-cam")
+    site.ok(14)
+    report(site, 1, "Road", lines=("Gate",), count=2, sensor="b-cam")  # Path is on its way
+    assert {x["sensor_id"] for x in admin.get("/api/lines").json()} == {"a-cam", "b-cam"}
+    seq = push(admin, {"lines": {"a-cam": [SIDE]}}, 200)["seq"]
+    prev, = site.core.db.execute("SELECT previous FROM node_command_meta WHERE seq=?", (seq,)).fetchone()
+    assert json.loads(prev) == {"lines": {"a-cam": [{"name": "Gate", "points": POINTS}]}}
