@@ -1191,7 +1191,7 @@ can be made to connect to other things.
    is sent when a new one appears, not again while it stands. Everything due goes in one message, at most one in
    30 seconds. Quiet hours hold as for banners; a problem that still stands is sent when they end, activity in them
    stays in the history only. Turning delivery on sends nothing that happened before.
-   Quiet hours that were changed still count for the time they were in force.
+   Quiet hours that were changed still count for the time they were in force (the latest 50 changes).
 7. *What is stored,* in rows of `settings` of their own: the address, token, format, switch and chosen rule ids; and, per
    rule, when it was last sent and hashes of the problems that were told, with the result of the last attempt. The
    rules themselves do not change, so going back to an older version loses nothing. The time also marks from where on events are

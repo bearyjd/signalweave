@@ -251,6 +251,13 @@ OBSERVED = {
        if kind.startswith("vision.") and kind != "vision.motion.detected"}}
 
 
+def unlike_a_label(site, minutes):
+    """So many minutes ago, or a little more: a time on a full minute could be read as the label of an hour."""
+    while format_ts(site.ago(minutes=minutes))[17:19] == "00":
+        minutes += 0.05
+    return minutes
+
+
 @pytest.fixture
 def busy(site):
     """As `site`, and of each kind of event that says what happened there is one more, at a time nothing else has. They
@@ -260,16 +267,14 @@ def busy(site):
     site.marks = []
     for n, (kind, said) in enumerate(OBSERVED.items()):
         sensor = "a-cam" if kind.startswith(("vision.", "sensor.view")) else f"s-{kind.split('.')[0]}"
-        at = 7.123 + 7.7317 * n
-        while format_ts(site.ago(minutes=at))[17:19] == "00":  # it could be read as the label of an hour
-            at += 0.05
+        at = unlike_a_label(site, 7.123 + 7.7317 * n)
         site.store(kind, at, sensor=sensor, zone="Drive" if kind.startswith("vision.") else None, **said)
         site.marks.append(format_ts(site.ago(minutes=at))[:19])
         site.ok(at + 3, sensor=sensor)
     # the camera is listed and was watched all along, or nothing would be noted of its view; and the light went on again
     for minutes in range(195, 0, -5):
         site.ok(minutes + 0.4)
-    lit = 7.123 + 7.7317 * list(OBSERVED).index("sensor.view") - 4.321
+    lit = unlike_a_label(site, 7.123 + 7.7317 * list(OBSERVED).index("sensor.view") - 4.321)
     site.store("sensor.view", lit, view="ok")
     site.marks.append(format_ts(site.ago(minutes=lit))[:19])
     cameras.update(site.core, site.now)

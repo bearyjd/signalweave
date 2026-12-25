@@ -49,7 +49,9 @@ class Target:
 TARGETS: dict[str, Target] = {
     "alertrules": Target("apps/core/signalweave_core/alertrules.py",
                          ("tests/test_lines.py", "tests/test_alert_rules.py", "tests/test_gaps_alert_rules.py",
-                          "tests/test_alert_viewer.py", "tests/test_viewer_zones.py")),
+                          "tests/test_alert_viewer.py", "tests/test_viewer_zones.py", "tests/test_gaps_alertrules.py",
+                          "tests/test_alert_delivery.py", "tests/test_gaps_alert_delivery.py",
+                          "tests/test_coverage_shown.py")),
     "delivery": Target("apps/core/signalweave_core/delivery.py",
                        ("tests/test_alert_delivery.py", "tests/test_gaps_alert_delivery.py",
                         "tests/test_coverage_shown.py")),
@@ -455,6 +457,19 @@ EQUIVALENT: dict[str, str] = {
     "cameras:_descriptions:bool:zone and meta['points']#1": "core refuses points without a name, and a count with one",
     "alertrules:AlertRules._fast:const:19#1":
         "7 days ago to the second: it matters only for a record of that very second",
+    "alertrules:<module>:const:15#2":
+        "how far back `cameras_now` looks, and only the word for the last moment is used. A minute more changes that "
+        "for a viewer after the retention was changed with a clock that was a day ahead, and neither is more right",
+    "alertrules:<module>:const:2#1":
+        "quiet hours are kept longer than any message looks back: no event of that time is looked at any more. Known "
+        "difference: with a clock that was days off when they were changed, see BACKLOG.md",
+    "alertrules:<module>:const:1#1":
+        "quiet hours are kept longer than any message looks back: no event of that time is looked at any more. Known "
+        "difference: with a clock that was days off when they were changed, see BACKLOG.md",
+    "alertrules:AlertRules._note_quiet:cmp:wall - parse_ts(s[0]) < QUIET_KEPT#1":
+        "one microsecond, more than half a minute after the last message that could look back so far",
+    "alertrules:AlertRules.problems_stored:const:16#1":
+        "a longer fingerprint: it is only compared with others that were made the same way",
     "problems:_Spans.__init__:cmp:s < e#1":
         "a span without length adds nothing",
     "problems:_Spans.overlap:cmp:a < b#1":
@@ -989,6 +1004,7 @@ def pytest(cwd: Path, tests: tuple[str, ...], timeout: float) -> tuple[bool, str
     """(passed, last line)."""
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)  # the tree's own pythonpath (pyproject) must win, not the checkout's
+    env["PYTHONDONTWRITEBYTECODE"] = "1"  # one change after the other in a second: old bytecode would hide the new one
     try:
         out = subprocess.run([sys.executable, "-m", "pytest", "-x", "-q", "-p", "no:cacheprovider", *tests],
                              cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)

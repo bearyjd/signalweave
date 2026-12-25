@@ -60,27 +60,27 @@ def test_a_record_that_is_not_a_time_is_dropped_and_the_rest_counts(tmp_path):
     assert len(g._records) == 2
 
 
-def test_a_missing_or_unset_file_is_silent_and_a_damaged_one_warns_once(tmp_path, caplog):
+def test_a_missing_or_unset_file_is_silent_and_a_damaged_one_warns_once(tmp_path, caplog, logged):
     with caplog.at_level(logging.WARNING, logger="signalweave.edge"):
         RestartGuard(None).begin(T0)
         RestartGuard(str(tmp_path / "none")).begin(T0)
-        assert not caplog.records
+        assert not logged("signalweave.edge")
         bad = tmp_path / "bad"
         bad.write_text("not json")
         g = RestartGuard(str(bad))
         g.begin(T0)
         g.begin(T0)
-        assert [r.getMessage() for r in caplog.records] == [
+        assert [r.getMessage() for r in logged("signalweave.edge")] == [
             "the restart history cannot be read: no back-off for a crash loop"]
 
 
-def test_an_unwritable_place_warns_once_and_a_bare_file_name_works(tmp_path, caplog, monkeypatch):
+def test_an_unwritable_place_warns_once_and_a_bare_file_name_works(tmp_path, caplog, logged, monkeypatch):
     with caplog.at_level(logging.WARNING, logger="signalweave.edge"):
         g = RestartGuard(str(tmp_path / "missing" / "r"))
         g.begin(T0)
         g.mark_started(T0)
         g.clean_stop()
-    assert [r.getMessage() for r in caplog.records] == [
+    assert [r.getMessage() for r in logged("signalweave.edge")] == [
         "the restart history cannot be written: no back-off for a crash loop"]
     monkeypatch.chdir(tmp_path)  # a path with no directory part is written beside the working directory
     h = RestartGuard("r")
