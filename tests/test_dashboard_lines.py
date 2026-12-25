@@ -51,31 +51,59 @@ def test_the_arrow_points_to_the_side_that_the_camera_counts_as_in(shape):
             assert 24 - 1e-6 <= x <= w - 24 + 1e-6 and 24 - 1e-6 <= y <= h - 24 + 1e-6
 
 
-def test_the_words_are_on_their_side_of_the_line_and_in_the_picture_or_left_out():
-    """Random lines, also along the edges, in pictures of several shapes and with the finger's place of a phone."""
+def test_the_words_are_on_their_side_of_the_line_and_cover_nothing_or_are_left_out():
+    """Random lines, alone and up to four, also along the edges, in pictures of several shapes, with letters of several
+    sizes. What a browser makes of it: line_words in dashboard_smoke.py."""
     assert "ok" in node("""
-let seed = 7, left = 0, all = 0;
-const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+let seed = 7, all = 0;
+const left = [0, 0], random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 const near = () => [random(), random() * 0.06, 1 - random() * 0.06, 0, 1][Math.floor(random() * 5)];
-for (const [W, H] of [[640, 360], [640, 480], [640, 640], [640, 1280], [640, 214]]) for (let n = 0; n < 6000; n++) {
-  const any = n % 2 ? random : near, line = [[any(), any()], [any(), any()]];
-  if (!longEnough(line)) continue;
-  const d = lineDrawing(line, W, H, n % 3 ? 24 : 45), [a, b] = d.at, long = Math.hypot(b[0] - a[0], b[1] - a[1]);
-  const side = ([x, y]) => ((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])) / long;  // over 0: "in"
-  const say = `${JSON.stringify(line)} in ${W}x${H}: ${JSON.stringify(d)}`;
-  for (const [p, sign, least, edge] of [[d.words[0], 1, 17, 14], [d.words[1], -1, 17, 14], [d.tip, 1, 9, 2]]) if (p) {
-    assert.ok(side(p) * sign > least, say);
-    assert.ok(p[0] >= edge && p[0] <= W - edge && p[1] >= edge && p[1] <= H - edge, say);
-  }
-  assert.ok(d.words[0] || d.words[1], say);  // the name has a place
-  all++; left += !d.words[0] || !d.words[1];
+const meet = (a, b) => Math.abs(a[0] - b[0]) < (a[2] + b[2]) / 2 && Math.abs(a[1] - b[1]) < (a[3] + b[3]) / 2;
+for (const [W, H] of [[640, 360], [640, 480], [640, 640], [640, 1280], [640, 214]]) for (let n = 0; n < 1000; n++) {
+  const any = n % 2 ? random : near, big = n % 3 ? 1 : 1.7, many = n % 4 ? 1 : 2 + n % 3, lines = [];
+  while (lines.length < many) { const l = [[any(), any()], [any(), any()]]; if (longEnough(l)) lines.push(l); }
+  const ends = lines.map((l) => l.map(([x, y]) => [x * W, y * H]));
+  const drawn = lines.map((l, i) => ({ ...lineDrawing(l, W, H, 24 * big, ends.filter((_, k) => k !== i)),
+    words: [[14 * big, 17 * big], [24 * big, 17 * big]],
+    names: [[90 * big, 17 * big], [30 * big, 17 * big]], reach: n % 5 ? 0 : 24 }));
+  const zone = { size: [50 * big, 17 * big], places: [[random() * W, random() * H], [W / 2, H / 2]] };
+  const laid = layTexts(drawn, [zone], W, H), say = `${JSON.stringify(lines)} in ${W}x${H}`, boxes = [];
+  drawn.forEach((d, i) => {
+    const [a, b] = d.at, side = ([x, y]) => (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);  // over 0: "in"
+    if (d.tip) assert.ok(side(d.tip) > 0 && d.tip[0] >= 2 && d.tip[0] <= W - 2 && d.tip[1] >= 2
+        && d.tip[1] <= H - 2, say);
+    laid.words[i].forEach((c, w) => {
+      if (many === 1) { all += w; left[w] += !c; }
+      if (!c) return;
+      const [x, y] = c, [dx, dy] = d.words[w].map((v) => v / 2);
+      const corners = [[x - dx, y - dy], [x + dx, y - dy], [x - dx, y + dy], [x + dx, y + dy]];
+      for (const p of corners) assert.ok(side(p) * (w ? -1 : 1) > 0, say);
+      boxes.push([...c, ...d.words[w]]);
+    });
+    if (laid.names[i]) boxes.push([...laid.names[i].at, ...d.names[laid.names[i].which]]);
+  });
+  boxes.forEach((b, k) => {
+    assert.ok(b[0] >= b[2] / 2 && b[1] >= b[3] / 2 && b[0] <= W - b[2] / 2 && b[1] <= H - b[3] / 2, say);
+    for (const o of boxes.slice(0, k)) assert.ok(!meet(b, o), say);
+    for (const d of drawn) if (d.tip) for (let t = 0; t <= 1; t += 0.05) {
+      const [x, y] = [0, 1].map((v) => d.middle[v] + (d.tip[v] - d.middle[v]) * t);
+      assert.ok(!meet(b, [x, y, 0, 0]), say);
+    }
+  });
 }
-assert.ok(all > 25000 && left < all / 3, `${left} of ${all}`);
-const low = lineDrawing([[0.8, 0.9], [0.3, 0.9]], 640, 360, 24);
-assert.deepEqual(low.words.map((w) => w && w.map(Math.round)), [[352, 272], [326, 342]]);
+assert.ok(left.every((n) => n < all / 5), `${left} of ${all}`);
 const upper = lineDrawing([[0.8, 0], [0.3, 0]], 640, 360, 24);
-assert.deepEqual([upper.tip, upper.barbs, upper.words[0]], [null, [], null]);
+assert.deepEqual([upper.tip, upper.barbs], [null, []]);
 console.log("ok", left, all);
+""")
+
+
+def test_a_short_name_keeps_what_matters():
+    node("""
+assert.deepEqual(nameForms("Gate", false), ["Gate"]);
+assert.deepEqual(nameForms("Front gate", true), ["Front gate (not certain)", "Front g… (not certain)",
+    "Fron… (not certain)"]);
+assert.equal(nameForms("Front garden gate by the road 12", false)[1], "Front garden gate by the…");
 """)
 
 

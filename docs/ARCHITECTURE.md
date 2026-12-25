@@ -2000,6 +2000,8 @@ the line or turn back on it. And near a masked place a wrong lower edge would te
     *One's own change without an answer* is what the editor starts from: it shows it and says so. Two windows of one person are therefore told apart too: the second is refused.
     The report of a change comes before the node's answer to it, so a change is waiting or reported, never neither. All this holds for zones as well, which had the same holes.
     A client that sends no stamps is served as before.
+    *On the map* "in" and "out" are texts of their own, each with its whole box on its side of its line, off every arrow, line and other text, or left out; the arrow alone then says
+    where "in" is. The name of a line gives way to them: it is moved, shortened or left out, and the list has it whole. The boxes are measured in the browser, anew for each width.
 11. *Figures.* Lines have their own tables on the Overview (today) and in Activity (90 days), with the watched time beside them; a viewer gets the numbers without it, as with zones.
     In the CSV report they are rows of their own (`area` is `line`), after the zones. The four counts of visits are empty there. The passages stand in six columns after the last of
     before, and only in a file with a line: no row or column that somebody reads today changes its place or its value.

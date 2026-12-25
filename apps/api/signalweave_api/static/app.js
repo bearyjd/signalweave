@@ -126,36 +126,74 @@ function resetExtras() {
   $("#zoneboxmsg").textContent = ""; $("#zonesuggestmsg").textContent = ""; $("#zonesuggestnote").textContent = "";
 }
 
+// What stands on the map now: its lines and the names of its zones. `lay()` puts each thing in its place. It runs again when
+// the map gets another width: the letters have another size then, and in a tab that is not shown they have none.
+let mapDrawn = null;
+function layMap() {
+  if (!mapDrawn) return;
+  const { W, H, lines, labels } = mapDrawn, width = $("#zones-map").clientWidth, reach = 24 * W / Math.min(W, width || W);  // 48 CSS pixels wide, also on a phone
+  const at = lines.map(({ line }) => line.points.map(([x, y]) => [x * W, y * H]));
+  if (mapDrawn.width !== width) {  // measured once for each width: not at every step of a drag
+    mapDrawn.width = width;
+    for (const l of lines) { l.sizes = l.words.map((t) => textBox(t)); l.names = l.forms.map((f) => { l.name.textContent = f; return textBox(l.name); }); }
+    for (const l of labels) l.box = textBox(l.node);
+  }
+  const size = (b) => [b.width, b.height];
+  const drawn = lines.map((l, i) => ({ ...lineDrawing(l.line.points, W, H, reach, at.filter((_, k) => k !== i)),
+    words: l.sizes.map(size), names: l.names.map(size), reach: zoneDraft ? reach : 0 }));
+  const middle = (b, [x, y]) => [x + b.x + b.width / 2, y + b.y + b.height / 2];
+  const put = (node, b, c) => {
+    node.setAttribute("visibility", c ? "visible" : "hidden");
+    if (c) { node.setAttribute("x", c[0] - b.x - b.width / 2); node.setAttribute("y", c[1] - b.y - b.height / 2); }
+  };
+  const laid = layTexts(drawn, lines.length ? labels.map((l) => ({ size: size(l.box), places: l.places.map((p) => middle(l.box, p)) })) : [], W, H);
+  lines.forEach((l, i) => {
+    l.place(drawn[i], reach);
+    l.words.forEach((t, w) => put(t, l.sizes[w], laid.words[i][w]));
+    const named = laid.names[i];
+    if (named) l.name.textContent = l.forms[named.which];
+    put(l.name, l.names[named?.which ?? 0], named?.at);
+  });
+  if (lines.length) labels.forEach((l, i) => put(l.node, l.box, laid.zones[i]));
+}
+// The box of a text as it would be at 0, 0, with what the style sheet moves it by. A tab that is not shown has no sizes.
+function textBox(node) {
+  const old = ["x", "y"].map((a) => node.getAttribute(a));
+  node.setAttribute("x", 0); node.setAttribute("y", 0);
+  const b = node.getBBox(), down = new DOMMatrix(getComputedStyle(node).transform).f;
+  ["x", "y"].forEach((a, k) => node.setAttribute(a, old[k] ?? 0));
+  return b.width ? { x: b.x, y: b.y + down, width: b.width, height: b.height } : { x: 0, y: -13, width: 9 * node.textContent.length, height: 17 };
+}
+if (globalThis.ResizeObserver) new ResizeObserver(() => { if (mapDrawn && mapDrawn.width !== $("#zones-map").clientWidth) layMap(); }).observe($("#zones-map"));
+
 // One line with its arrow and words. In the editor also a handle at each end; they move the line where it is, so that a
-// drag and the keyboard's place are not lost to a new drawing.
-function drawLine(s, line, i, W, H) {
-  const g = svg("g", { class: "countline" }), part = (tag, attrs) => { const n = svg(tag, attrs); g.append(n); return n; };
-  const edge = part("line", { class: "halo" }), stroke = part("line", { class: "stroke" }), arrow = part("path", { class: "arrow" });
-  const word = (text) => { const t = part("text", { "text-anchor": "middle" }); t.textContent = text; return t; };
-  const name = line.uncertain ? `${line.line} (not certain)` : line.line, words = [word("in"), word(`out · ${name}`)];
-  const width = Math.min(W, $("#zones-map").clientWidth || W), reach = 24 * W / width;  // 48 CSS pixels wide, also on a phone
+// drag and the keyboard's place are not lost to a new drawing. `top`: what is drawn over everything else.
+function drawLine(s, names, top, line, i, W, H) {
+  const g = svg("g", { class: "countline" }), part = (to, tag, attrs) => { const n = svg(tag, attrs); to.append(n); return n; };
+  const edge = part(g, "line", { class: "halo" }), stroke = part(g, "line", { class: "stroke" });
+  const rim = part(top, "path", { class: "arrowrim" }), arrow = part(top, "path", { class: "arrow" });
+  const word = (to, cls, text) => { const t = part(to, "text", { class: cls }); t.textContent = text; return t; };
+  const name = word(names, "linename", line.line), words = ["in", "out"].map((w) => word(top, "lineword", w));
   const ends = zoneDraft ? LINE_ENDS.map((end, e) => {
     const h = svg("g", { class: "lineend", tabindex: 0, role: "slider", "data-end": `${i}/${e}`, "aria-label": `${end} of ${line.line}`,
       "aria-valuemin": 0, "aria-valuemax": 100 });
-    const grip = svg("circle", { r: reach, class: "grip" }), dot = svg("circle", { r: 5, class: "dot" });
+    const grip = svg("circle", { class: "grip" }), dot = svg("circle", { r: 5, class: "dot" });
     h.append(grip, dot); g.append(h);
     return { h, grip, dot };
   }) : [];
-  const place = () => {
-    const d = lineDrawing(line.points, W, H, reach), xy = (n, [x, y], a = "x", b = "y") => { n.setAttribute(a, x); n.setAttribute(b, y); };
+  const place = (d, reach) => {
+    const xy = (n, [x, y], a, b) => { n.setAttribute(a, x); n.setAttribute(b, y); };
     for (const n of [edge, stroke]) { xy(n, d.at[0], "x1", "y1"); xy(n, d.at[1], "x2", "y2"); }
-    arrow.setAttribute("d", d.tip ? `M${d.middle}L${d.tip}M${d.barbs[0]}L${d.tip}L${d.barbs[1]}` : "");
-    words.forEach((t, w) => { t.setAttribute("display", d.words[w] ? "inline" : "none"); if (d.words[w]) xy(t, d.words[w]); });
-    words[0].textContent = d.words[1] ? "in" : `in · ${name}`;  // the name stands with "out", if that has room
+    for (const n of [rim, arrow]) n.setAttribute("d", d.tip ? `M${d.middle}L${d.tip}M${d.barbs[0]}L${d.tip}L${d.barbs[1]}` : "");
     ends.forEach(({ h, grip, dot }, e) => {
-      xy(grip, d.grips[e], "cx", "cy"); xy(dot, d.at[e], "cx", "cy");
+      grip.setAttribute("r", reach); xy(grip, d.grips[e], "cx", "cy"); xy(dot, d.at[e], "cx", "cy");
       h.setAttribute("aria-valuenow", Math.round(line.points[e][0] * 100)); h.setAttribute("aria-valuetext", sayPlace(line.points[e]));
     });
   };
   const move = (e, to) => {
     const before = sayLine(line, W, H);
     line.points = withEnd(line.points, e, to);
-    place(); listLines();
+    layMap(); listLines();
     if (sayLine(line, W, H) !== before) $("#linesaid").textContent = `${sayLine(line, W, H)}.`;
   };
   ends.forEach(({ h }, e) => {
@@ -177,7 +215,8 @@ function drawLine(s, line, i, W, H) {
       h.onlostpointercapture = () => { h.onpointermove = h.onlostpointercapture = null; lineHeld = false; if (zoneDraft) showDraft(); };
     };
   });
-  place(); s.append(g);
+  s.append(g);
+  return { line, name, words, forms: nameForms(line.line, line.uncertain), place };
 }
 
 function drawZones(zones) {
@@ -192,11 +231,14 @@ function drawZones(zones) {
     "aria-label": ["Property zones and lines", ...lines.map((l) => sayLine(l, W, H))].join(". "), class: "zonemap" });
   s.append(svg("rect", { x: 0, y: 0, width: W, height: H, class: "frame" }));
   if (backdrop) s.append(svg("image", { href: previewUrl, x: 0, y: 0, width: W, height: H, preserveAspectRatio: "none", class: "backdrop" }));
-  const unit = (v) => typeof v === "number" && v >= 0 && v <= 1;
+  const unit = (v) => typeof v === "number" && v >= 0 && v <= 1, labels = [];
   zones.filter((z) => z.polygon.length >= 3).forEach((z, i) => {
     s.append(svg("polygon", { points: z.polygon.map(([x, y]) => `${x * W},${y * H}`).join(" "), class: `zone z${i % 4}` }));
     const label = svg("text", { x: z.polygon[0][0] * W + 6, y: z.polygon[0][1] * H + 16 });
     label.textContent = z.uncertain ? `${z.zone} (not certain)` : z.zone; s.append(label);
+    const places = z.polygon.map(([x, y]) => [x * W + 6, y * H + 16]);
+    const centre = [0, 1].map((k) => places.reduce((sum, p) => sum + p[k], 0) / places.length);
+    labels.push({ node: label, places: [...places, centre, ...places.map(([x, y]) => [x, y - 26])] });
   });
   if (zoneDraft && backdrop && $("#zoneboxes").checked) {  // latest detections: a box and a class name, nothing else
     detBoxes.filter((b) => KINDS.includes(b.kind) && b.box.length === 4 && b.box.every(unit)).forEach((b) => {
@@ -226,8 +268,11 @@ function drawZones(zones) {
       showDraft();
     };
   }
-  lines.forEach((line, i) => drawLine(s, line, i, W, H));
+  const [names, top] = ["linenames", "linetop"].map((c) => svg("g", { class: c }));
+  mapDrawn = { W, H, labels, lines: lines.map((line, i) => drawLine(s, names, top, line, i, W, H)) };
+  s.append(names, top);
   box.replaceChildren(s);
+  layMap();
   if (held) s.querySelector(`[data-end="${held}"]`)?.focus({ preventScroll: true });
 }
 const mapShape = () => ($("#zones-map svg")?.getAttribute("viewBox") ?? "0 0 640 360").split(" ").slice(2).map(Number);
@@ -1792,6 +1837,7 @@ function forget(keepAddress) {
     "#loadedat", "#loaderror", "#histtitle", "#histstatus", "#histnote", "#histrows", "#histmsg", "#histtype", "#histzone", "#histnode", "#histsensor"].forEach((s) => $(s).replaceChildren());
   document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, #maintenancetools, #forgottenbox, #linestodaycard, #linescard, .admin").forEach((n) => (n.hidden = true));
   $("#chain").className = "";
+  mapDrawn = null;
   $("#auditraw").checked = false; $("#audit").classList.remove("raw");
   attentionShown = null;
   attentionAsOf = null;

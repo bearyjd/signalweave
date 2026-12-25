@@ -1727,6 +1727,120 @@ LINE = {"node_id": "n", "sensor_id": "s", "line": "Gate", "described": "2026-01-
         "points": [[0.2, 0.5], [0.8, 0.5]]}
 
 
+LINE_WORDS = """({kind, count, editing}) => {
+  let seed = 11;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647,
+      pick = (l) => l[Math.floor(random() * l.length)];
+  const low = () => pick([0, 1, random() * 0.06, 1 - random() * 0.06]), r = () => Math.round(random() * 1000) / 1000;
+  const made = { random: () => [[r(), r()], [r(), r()]], upright: () => { const x = r(); return [[x, r()], [x, r()]]; },
+    level: () => { const y = r(); return [[r(), y], [r(), y]]; },
+    steep: () => { const x = r(); return [[x, r()], [Math.min(1, x + random() * 0.1), r()]]; },
+    edge: () => (random() < 0.5 ? [[low(), r()], [low(), r()]] : [[r(), low()], [r(), low()]]) };
+  const names = ["G", "Gate", "Front gate", "Front garden gate by the road 12", "W".repeat(10), "W".repeat(32),
+    "\u524d\u5ead\u306e\u9580", "\u0628\u0648\u0627\u0628\u0629", "\u0412\u043e\u0440\u043e\u0442\u0430"];
+  const long = ([a, b]) => Math.hypot(a[0] - b[0], a[1] - b[1]) >= 0.05;
+  const line = () => { for (;;) { const p = made[pick(kind)](); if (long(p)) return p; } };
+  const zone = () => {
+    const [x, y] = [r() * 0.7, r() * 0.7];
+    return [[x, y], [x + 0.3, y], [x + 0.3, y + 0.3], [x, y + 0.3]];
+  };
+  const kept = [mapLines, zoneDraft], bad = {}, seen = { lines: 0, in: 0, out: 0, neither: 0, names: 0, whole: 0 };
+  const fault = (what, say) => { bad[what] = [(bad[what]?.[0] ?? 0) + 1, bad[what]?.[1] ?? say]; };
+  const shown = (n) => n.getAttribute("visibility") !== "hidden" && n.textContent;
+  const box = (n) => { const b = n.getBBox(); return [b.x, b.y, b.x + b.width, b.y + b.height]; };
+  const meet = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+  for (let n = 0; n < count; n++) {
+    const many = n % 5 ? 1 : 2 + n % 3, lines = [...Array(many)].map((_, i) => ({ node_id: "n", sensor_id: "s",
+      line: names[(n + i) % names.length], points: line(), ...(n % 7 ? {} : { uncertain: true }) }));
+    const zones = n % 3 ? [] : [{ zone: pick(names), polygon: zone() }];
+    if (editing) zoneDraft = { node: "n", sensor: "s", points: [], zones, lines, others: [], can: "yes" };
+    else mapLines = lines;
+    drawZones(zones);
+    const s = document.querySelector("#zones-map svg"), say = JSON.stringify([lines, zones]);
+    const words = [...s.querySelectorAll(".lineword")], named = [...s.querySelectorAll(".linename")],
+        arrows = [...s.querySelectorAll(".arrow")];
+    const texts = [...words, ...named].filter(shown);
+    const label = [...s.querySelectorAll("svg > text")].filter(shown).map((t) => {
+      const [a, b, c, d] = box(t), down = new DOMMatrix(getComputedStyle(t).transform).f;
+      return [a, b + down, c, d + down];
+    });
+    lines.forEach(({ points: [a, b] }, i) => {
+      const [ax, ay, bx, by] = [a[0] * 640, a[1] * 360, b[0] * 640, b[1] * 360];
+      const has = [0, 1].map((w) => shown(words[2 * i + w])), whole = named[i].textContent.startsWith(lines[i].line);
+      seen.lines++; seen.in += !!has[0]; seen.out += !!has[1]; seen.neither += !has[0] && !has[1];
+      seen.names += !!shown(named[i]); seen.whole += !!shown(named[i]) && whole;
+      [0, 1].filter((w) => has[w]).forEach((w) => {
+        if (words[2 * i + w].textContent !== ["in", "out"][w]) fault("text", say);
+        const [l, t, r, d] = box(words[2 * i + w]);
+        for (const [x, y] of [[l, t], [r, t], [l, d], [r, d]]) {
+          if (((bx - ax) * (y - ay) - (by - ay) * (x - ax)) * (w ? -1 : 1) <= 0) { fault("wrong side", say); break; }
+        }
+      });
+    });
+    texts.forEach((t, k) => {
+      const b = box(t);
+      if (b[0] < 0 || b[1] < 0 || b[2] > 640 || b[3] > 360) fault("outside", say);
+      texts.slice(0, k).forEach((o) => { if (meet(b, box(o))) fault("two texts", say); });
+      if (label.some((o) => meet(b, o))) fault("on the name of a zone", say);
+      for (const a of arrows.filter((x) => x.getAttribute("d"))) for (let at = 0, long = a.getTotalLength();
+          at <= long; at += 1) {
+        const p = a.getPointAtLength(at);
+        if (p.x > b[0] && p.x < b[2] && p.y > b[1] && p.y < b[3]) { fault("on an arrow", say); break; }
+      }
+    });
+    const top = s.querySelector(".linetop");
+    if (s.lastElementChild !== top || top.querySelector(".linename")) fault("order", say);
+  }
+  [mapLines, zoneDraft] = kept;
+  return { bad, seen };
+}"""
+
+
+def line_words(page, tab) -> None:
+    """The words at the lines of the map, measured in the browser: each with its whole box on its side of its line,
+    inside the picture, and nothing over the arrows or over another word. The lines are made up; nothing is sent."""
+    kinds = ["random", "upright", "level", "steep", "edge"]
+    for width in (1100, 390):
+        page.set_viewport_size({"width": width, "height": 800})
+        tab("Overview")
+        page.evaluate("document.querySelector('#zonecard').hidden = false")
+        for editing, count in ((False, 1500), (True, 300)):
+            got = page.evaluate(LINE_WORDS, {"kind": kinds, "count": count, "editing": editing})
+            seen, where = got["seen"], "in the editor" if editing else "on the map"
+            check(f"line words: at {width} px {where} none is on the wrong side, cut off or covered", not got["bad"],
+                  got["bad"] or seen)
+            check(f"line words: at {width} px {where} few are left out", seen["neither"] < seen["lines"] / 20
+                  and min(seen["in"], seen["out"], seen["names"]) > seen["lines"] * 0.75, seen)
+    # what was drawn while the map was not shown, or had another width, is laid out anew, and not drawn anew
+    page.set_viewport_size({"width": 1100, "height": 900})
+    line = {**LINE, "points": [[0.5, 0.2], [0.5, 0.9]], "line": "Front garden gate by the road 12"}
+    page.route("**/api/lines", lambda r: r.fulfill(content_type="application/json", body=json.dumps([line])))
+    asked = """() => { const [a, b] = [...document.querySelectorAll('#zones-map .lineword')].map((t) => t.getBBox());
+      const now = document.querySelector('#zones-map').clientWidth;
+      return !!a?.width && mapDrawn.width === now && [now, a.height, a.x + a.width < 320 && b.x > 320]; }"""
+    for _ in range(5):  # a refresh of the page can draw it anew in just that moment
+        same = page.evaluate("""async (line) => { const box = document.querySelector('#zones-map');
+          box.style.display = 'none'; mapLines = [line]; drawZones([]);
+          const first = box.firstChild, before = mapDrawn.width;
+          const frames = async () => { for (let n = 0; n < 3; n++) await new Promise(requestAnimationFrame); };
+          await frames(); box.style.display = ''; await frames();
+          return [before, mapDrawn.width > 0, first.isConnected]; }""", line)
+        if same[2]:
+            break
+        page.wait_for_timeout(500)
+    wide = page.wait_for_function(asked).json_value()
+    check("line words: laid out once the map is shown", same == [0, True, True] and wide[2], (same, wide))
+    page.set_viewport_size({"width": 390, "height": 800})
+    page.wait_for_function("(was) => document.querySelector('#zones-map').clientWidth < was", arg=wide[0])
+    small = page.wait_for_function(asked).json_value()
+    check("line words: laid out again when the letters get another size", small[1] > wide[1] and small[2],
+          (wide, small))
+    page.unroute("**/api/lines")
+    page.set_viewport_size({"width": 1100, "height": 900})
+    tab("Radio")
+    tab("Overview")
+
+
 def line_editor(page, tab) -> None:
     """A line is added, moved by mouse and by keyboard, turned round, taken away and sent, also on a phone. The answers
     about lines and the push are made up here, so nothing is written to the server."""
@@ -1812,8 +1926,9 @@ def line_editor(page, tab) -> None:
     focused = "n => n === document.activeElement"
     check("lines: a new one is placed, with the keyboard on its start", start.evaluate(focused))
     check("lines: without a picture it says that the place is a guess", "by guess" in page.inner_text("#lineguess"))
-    check("lines: the words in and out are on the map",
-          page.locator("#zones-map .countline text").all_text_contents() == ["in", "out · Gate"])
+    check("lines: its name and the words in and out are on the map",
+          page.locator("#zones-map .linenames text, #zones-map .linetop text").all_text_contents()
+          == ["Gate", "in", "out"])
     page.fill("#linename", "Gate")
     page.click("#lineadd")
     expect(message).to_have_text("That name is already used.")
@@ -3786,6 +3901,7 @@ def main() -> None:
         preview_editor(page, tab, signed_out)
         overlay_and_suggestions(page, tab, signed_out, bad_responses)
         zone_presets_and_walk_test(page, tab, "admin")
+        line_words(page, tab)
         line_editor(page, tab)
         line_figures(page, tab, "admin")
         today_in_the_zone_shown(page)

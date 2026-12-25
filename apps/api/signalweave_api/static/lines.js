@@ -47,9 +47,9 @@ const newLine = (n) => { const y = inPicture(0.45 + 0.1 * (n % LINE_LIMIT)); ret
 
 // Where things are drawn, in the units of a picture of W by H. `reach`: how far a finger's place reaches from its middle.
 // That place lies beside the end, so that a finger does not cover it: further out along the line, or, where the picture
-// ends there, on the side with more room. The arrow is shorter where the picture ends, and a word stands on its own side
-// of the line or nowhere: `tip` or a word is null if there is no room for it.
-function lineDrawing(points, W, H, reach) {
+// ends there, on the side with more room. The arrow is shorter where the picture or another line is (`others`: their
+// ends, in the same units), and `tip` is null if there is no room at all.
+function lineDrawing(points, W, H, reach, others = []) {
   const at = points.map(([x, y]) => [x * W, y * H]), [nx, ny] = inwards(points, W, H);
   const middle = [(at[0][0] + at[1][0]) / 2, (at[0][1] + at[1][1]) / 2], along = [ny, -nx];  // from the first to the second
   const from = ([x, y], [dx, dy], by) => [x + dx * by, y + dy * by];
@@ -60,13 +60,87 @@ function lineDrawing(points, W, H, reach) {
     const places = [out, [nx, ny], [-nx, -ny], [-out[0], -out[1]]].map((way) => from(p, way, reach));
     return places.find(inside) ?? held(from(p, [W / 2 - p[0], H / 2 - p[1]].map((v) => v / (Math.hypot(W / 2 - p[0], H / 2 - p[1]) || 1)), reach));
   });
-  const fits = ([x, y], edge) => x >= edge && x <= W - edge && y >= edge && y <= H - edge;
-  const long = [34, 28, 22, 16, 10].find((by) => fits(from(middle, [nx, ny], by), 2)) ?? 0, back = from(middle, [nx, ny], long - 9);
-  const far = Math.hypot(at[1][0] - at[0][0], at[1][1] - at[0][1]) / 2, beside = [26, 60, 100, 150, 220, 300].filter((t) => t < Math.max(far, 101));
-  const word = (side, first) => [[0, first], ...beside.flatMap((t) => [30, 24, 18].flatMap((by) => [[t, by], [-t, by]]))]
-    .map(([t, by]) => from(from(middle, along, t), [nx, ny], side * by)).find((p) => fits(p, 14)) ?? null;
-  return { at, middle, tip: long ? from(middle, [nx, ny], long) : null, grips,
-    barbs: long ? [from(back, along, 6), from(back, along, -6)] : [], words: [word(1, 52), word(-1, 24)] };
+  const fits = ([x, y]) => x >= 2 && x <= W - 2 && y >= 2 && y <= H - 2, sizes = [34, 28, 22, 16, 10];
+  const free = (by) => fits(from(middle, [nx, ny], by)) && !others.some(([a, b]) => boxMeets(boxAt(from(middle, [nx, ny], by), [12, 12]), a, b));
+  const long = sizes.find(free) ?? sizes.findLast((by) => fits(from(middle, [nx, ny], by))) ?? 0, back = from(middle, [nx, ny], long - 9);
+  return { at, middle, along, inward: [nx, ny], tip: long ? from(middle, [nx, ny], long) : null, grips,
+    barbs: long ? [from(back, along, 6), from(back, along, -6)] : [] };
+}
+
+// Boxes of text on the map: [left, top, right, bottom], around a middle.
+const boxAt = ([x, y], [w, h], room = 0) => [x - w / 2 - room, y - h / 2 - room, x + w / 2 + room, y + h / 2 + room];
+const boxesMeet = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+// Whether the stretch from a to b touches a box
+function boxMeets([left, top, right, bottom], a, b) {
+  let [first, last] = [0, 1];
+  for (const [at, by, low, high] of [[a[0], b[0] - a[0], left, right], [a[1], b[1] - a[1], top, bottom]]) {
+    if (Math.abs(by) < 1e-9) { if (at < low || at > high) return false; continue; }
+    const [one, two] = [(low - at) / by, (high - at) / by];
+    first = Math.max(first, Math.min(one, two)); last = Math.min(last, Math.max(one, two));
+  }
+  return first <= last;
+}
+function farFrom([x, y], [a, b]) {
+  const [dx, dy] = [b[0] - a[0], b[1] - a[1]], t = Math.min(1, Math.max(0, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(x - a[0] - dx * t, y - a[1] - dy * t);
+}
+// Where the texts of the lines go, as the middles of their boxes, or null where one has no room. "in" and "out" lie with
+// their whole box on their side of their line, off every arrow, line and other word; then come the names of the zones
+// and last the names of the lines, which give way to all of these.
+// `drawn`: of `lineDrawing`, each with `words` (the sizes of "in" and "out"), `names` (those of the name, the whole one first,
+// then shorter ones) and `reach`; `labels`: of the zones, each with its `size` and the `places` it can have, the usual one first.
+function layTexts(drawn, labels, W, H) {
+  const ROOM = 3, strokes = drawn.map((d) => d.at);  // the white rim of the letters, and a little
+  const arrows = drawn.flatMap((d) => (d.tip ? [[d.middle, d.tip], ...d.barbs.map((b) => [b, d.tip])] : []));
+  const usual = labels.map((l) => boxAt(l.places[0], l.size, ROOM)), taken = [];
+  const inside = (b) => b[0] >= 0 && b[1] >= 0 && b[2] <= W && b[3] <= H;
+  const clear = (b) => inside(b) && !arrows.some((a) => boxMeets(b, ...a)) && !taken.some((t) => boxesMeet(b, t));
+  const own = (d, i, c) => { const far = farFrom(c, d.at); return strokes.every((o, k) => k === i || farFrom(c, o) > far - 1); };
+  // places beside a line, on one side of it: [middle, how good (less is better)]
+  const beside = (d, side, size, on) => {
+    const { middle, along, inward } = d, half = Math.hypot(d.at[1][0] - d.at[0][0], d.at[1][1] - d.at[0][1]) / 2;
+    const deep = (size[0] * Math.abs(inward[0]) + size[1] * Math.abs(inward[1])) / 2, out = [];
+    for (let t = 0; t <= Math.max(half, 60) + on; t += 6) for (const by of [0, 8, 18, 30, 42]) for (const way of t ? [t, -t] : [0]) {
+      const far = side * (deep + 5 + by);
+      out.push([[middle[0] + along[0] * way + inward[0] * far, middle[1] + along[1] * way + inward[1] * far], t ? t + by / 2 : by / 8]);  // best at the tip of the arrow
+    }
+    return out;
+  };
+  const best = (d, i, size, places, apart = 0) => {  // `apart`: a name too close to a word reads as one with it
+    let found = null, least = Infinity;
+    for (const [c, cost] of places) {
+      if (cost >= least) continue;
+      const b = boxAt(c, size, ROOM);
+      if (!clear(b) || !own(d, i, c) || strokes.some((o) => boxMeets(b, ...o))) continue;
+      const all = cost + (apart && taken.some((t) => boxesMeet(boxAt(c, size, apart), t)) ? 40 : 0) + 60 * usual.filter((u) => boxesMeet(b, u)).length
+        + 40 * drawn.filter((o) => o.reach && o.grips.some((g) => boxesMeet(b, boxAt(g, [2 * o.reach, 2 * o.reach])))).length;
+      if (all < least) { found = c; least = all; }
+    }
+    return found;
+  };
+  const words = drawn.map((d, i) => [1, -1].map((side, w) => {
+    const c = best(d, i, d.words[w], beside(d, side, d.words[w], 0));
+    if (c) taken.push(boxAt(c, d.words[w], ROOM));
+    return c;
+  }));
+  const zones = labels.map((l) => {
+    const c = l.places.find((p, k) => { const b = boxAt(p, l.size, ROOM); return clear(b) || (!k && !arrows.some((a) => boxMeets(b, ...a)) && !taken.some((t) => boxesMeet(b, t))); });
+    if (c) taken.push(boxAt(c, l.size, ROOM));
+    return c ?? null;
+  });
+  const names = drawn.map((d, i) => {
+    for (const [k, size] of d.names.entries()) {
+      const c = best(d, i, size, [...beside(d, -1, size, 40), ...beside(d, 1, size, 40).map(([p, cost]) => [p, cost + 30])], 14);
+      if (c) { taken.push(boxAt(c, size, ROOM)); return { which: k, at: c }; }
+    }
+    return null;
+  });
+  return { words, zones, names };
+}
+// A name and shorter forms of it, the longest first.
+function nameForms(name, uncertain) {
+  const letters = [...name], end = uncertain ? " (not certain)" : "";
+  return [name, ...[24, 16, 11, 7, 4].filter((n) => n < letters.length - 1).map((n) => `${letters.slice(0, n).join("").trimEnd()}…`)].map((n) => n + end);
 }
 
 // Why this name cannot be given. A camera's zones and lines share their names.
