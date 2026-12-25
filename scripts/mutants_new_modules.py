@@ -121,7 +121,8 @@ TARGETS: dict[str, Target] = {
                                                          "tests/test_gaps_init_profile.py"),
                            ("parse", "choices", "main", "write_env", "read_env", "wanted_names", "used_node_ids",
                             "nearest_existing",
-                            "disk_checks", "set_retention", "next_step_for", "secrets_state")),
+                            "disk_checks", "set_retention", "next_step_for", "secrets_state",
+                            "usable", "kept_bind", "listen_on")),
     "nodecare": Target("apps/core/signalweave_core/nodecare.py",
                        ("tests/test_node_views.py", "tests/test_node_care_api.py", "tests/test_gaps_node_care.py")),
     "forget": Target("apps/core/signalweave_core/attention.py",
@@ -915,7 +916,7 @@ def copy_tree(dest: Path) -> None:
                                                     "docs", "research"} | {"pyproject.toml", "AGENTS.md"}:
             (dest / p).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / p, dest / p)
-    for extra in ("pyproject.toml",):
+    for extra in ("pyproject.toml", "compose.secure.yml"):
         shutil.copy2(ROOT / extra, dest / extra)
 
 
