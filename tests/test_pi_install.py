@@ -624,7 +624,7 @@ def test_remove_lets_a_node_send_what_it_told_while_it_stopped(installer, stops)
 
 
 @pytest.mark.parametrize("discard", [False, True])
-@pytest.mark.parametrize("cut", ["slow", "ctrl-c", "closed", "disable"])
+@pytest.mark.parametrize("cut", ["slow", "ctrl-c", "closed", "disable", "disable-edge", "reload"])
 def test_a_node_that_could_not_be_removed_runs_again(installer, monkeypatch, cut, discard):
     import signal
     pi, args, root, calls = installer
@@ -640,24 +640,29 @@ def test_a_node_that_could_not_be_removed_runs_again(installer, monkeypatch, cut
             limits.append(timeout)
             if cut == "slow":
                 raise subprocess.TimeoutExpired("systemctl", timeout)
-            if cut != "disable":
+            if cut in ("ctrl-c", "closed"):
                 signal.raise_signal(signal.SIGINT if cut == "ctrl-c" else signal.SIGHUP)
-        if a[0] == "disable":
+        # the second unit first, then the node's own, and after each systemd reads the units again
+        if (cut, len([c for c in calls if c[0] == a[0]])) in {("disable", 1), ("disable-edge", 2), ("reload", 2)} and (
+                a[0] == ("daemon-reload" if cut == "reload" else "disable")):
             raise subprocess.CalledProcessError(1, "systemctl")
     monkeypatch.setattr(pi, "systemctl", systemctl)
+    unit = Path.home() / ".config/systemd/user/signalweave-edge-sample.service"
     before = signal.getsignal(signal.SIGINT)
     calls.clear()
     with pytest.raises(pi.Stopped if cut in ("ctrl-c", "closed") else subprocess.SubprocessError):
         pi.install(args)
-    assert calls[-1] == ("--no-block", "start", "signalweave-edge-sample.service") and root.is_dir()
+    assert calls[-2:] == [("enable", unit.name), ("--no-block", "start", unit.name)] and root.is_dir()
+    assert unit.read_text() == pi.unit("sample")
     assert limits == [pi.STOP_S] and pi.STOP_S > 90 and signal.getsignal(signal.SIGINT) is before
 
 
-def test_a_node_that_was_stopped_is_not_started_by_a_removal_that_failed(installer, monkeypatch):
+@pytest.mark.parametrize("discard", [False, True])
+def test_a_node_that_was_stopped_is_not_started_by_a_removal_that_failed(installer, monkeypatch, discard):
     pi, args, root, calls = installer
     active(pi, args)
-    queue(root, 1)
-    args.action = "remove"
+    queue(root, 0 if discard else 1)  # what waits is to be deleted, so it is no reason to start it
+    args.action, args.discard = "remove", discard
     monkeypatch.setattr(pi, "quiet", lambda *a, **k: (3, "inactive"))
     real = pi.systemctl
 

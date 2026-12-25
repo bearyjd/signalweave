@@ -487,11 +487,34 @@ def test_a_number_that_the_server_cannot_have_given_is_not_remembered(root, monk
     (root / "remote.json").write_text(json.dumps(now))
     pi.watch_settings(root, s)
     got = json.loads(s["seen"])
-    assert got == (now if wanted == last_seq else {**before, "adapters": {"porch-gps": False}})
+    assert got == (now if wanted == last_seq != ASKED_AT else {**before, "adapters": {"porch-gps": False}})
     # it only goes up, also from one look to the next
     (root / "remote.json").write_text(json.dumps({**now, "last_seq": ASKED_AT, "adapters": {}}))
     pi.watch_settings(root, s)
-    assert json.loads(s["seen"])["last_seq"] == wanted and json.loads(s["seen"])["adapters"] == {}
+    assert json.loads(s["seen"]) == got  # and without a command nothing comes on
+
+
+@pytest.mark.parametrize("gone", [True, False])
+def test_a_broken_version_that_forgets_what_was_off_does_not_switch_it_on(root, monkeypatch, gone):
+    """The settings also name what was chosen and drawn: without a command, those from before count as well."""
+    m = Machine(root, monkeypatch, **{NEW: "silent"})
+    before = {"last_seq": ASKED_AT, "adapters": {"porch-gps": False}, "zones": {"porch-cam": []}}
+    (root / "remote.json").write_text(json.dumps(before))
+    real, looks = pi.look, []
+
+    def look(service):
+        looks.append(1)
+        if len(looks) == 1:
+            (root / "remote.json").write_text(json.dumps({"last_seq": ASKED_AT, "adapters": {"porch-cam": False}}))
+        elif len(looks) == 3 and gone:
+            (root / "remote.json").unlink()
+        return real(service)
+    monkeypatch.setattr(pi, "look", look)
+    m.ask(seq=ASKED_AT)
+    m.go()
+    assert m.ended() == ("went_back", "not_delivered")
+    after = json.loads((root / "remote.json").read_text())
+    assert after["adapters"] == {"porch-gps": False, "porch-cam": False} and ("zones" in after) is gone
 
 
 def test_what_is_remembered_of_the_settings_during_a_trial(root, monkeypatch):
@@ -511,7 +534,7 @@ def test_what_is_remembered_of_the_settings_during_a_trial(root, monkeypatch):
     # there were none before, and the new version got the first ones
     first = {"last_seq": 9, "adapters": {"porch-gps": False}}
     (root / "remote.json").write_text(json.dumps(first))
-    s["settings"] = None
+    s.update(settings=None, seq=1)
     pi.watch_settings(root, s)
     pi.watch_settings(root, s)
     assert len(notes) == 1 and pi.settings_before(root, None, s["seen"]) is None
@@ -1225,7 +1248,13 @@ def test_what_a_person_changed_during_the_trial_stays(root, monkeypatch):
      {"options": {"a": {**CHOICE, "runs": 2}}}),
     ({"options": {"a": CHOICE}}, {"options": {"a": {**CHOICE, "runs": 2}}}, {"options": {"a": CHOICE}}),
     ({"adapters": {"a": True}}, {"adapters": {"a": False}}, {"adapters": {"a": False}}),
-    ({"adapters": {"a": False}}, {"adapters": {}}, {"adapters": {}}),
+    ({"adapters": {"a": False}}, {"adapters": {}}, {"adapters": {"a": False}}),  # only a command switches it on
+    ({"last_seq": 7, "adapters": {"a": False, "b": True}}, {"last_seq": 7, "adapters": {"a": True, "c": False}},
+     {"last_seq": 7, "adapters": {"a": False, "c": False}}),
+    ({"last_seq": 7, "adapters": {"a": False}}, {"last_seq": 8}, {"last_seq": 8}),
+    ({"last_seq": 7, "adapters": {"a": False}}, {"last_seq": 86400}, {"last_seq": 86400}),
+    ({"last_seq": 7, "adapters": {"a": False}}, {"last_seq": 86401}, {"last_seq": 86401, "adapters": {"a": False}}),
+    ({"last_seq": 7, "adapters": {"a": False}}, {"last_seq": 7, "adapters": [1]}, {"last_seq": 7, "adapters": [1]}),
     ({"adapters": {}}, {"last_seq": 1, "adapters": {"a": False}},  # the first command ever
      {"last_seq": 1, "adapters": {"a": False}}),
     ({"last_seq": 7, "options": {"a": {**CHOICE, "state": "fallback"}}}, {"last_seq": 8, "options": {"a": CHOICE}},

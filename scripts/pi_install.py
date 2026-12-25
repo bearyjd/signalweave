@@ -663,32 +663,46 @@ def number(saved):
     return saved if type(saved) is int else 0
 
 
+def commanded(asked, was, now):
+    """Whether a command came in between: nothing else changes what a node has been told. The number of the last one
+    goes up, and at most to what the server can have given in the day after the switch was `asked` for (a command lives
+    no longer): one that a broken version made up would have the node refuse each new command."""
+    return number(was.get("last_seq")) < number(now.get("last_seq")) <= number(asked) + DAY_S
+
+
+def switched_off(*settings):
+    """What is off in any of them."""
+    return {sensor: False for one in settings for sensor, on in (one.get("adapters") or {}).items() if on is False}
+
+
 def watch_settings(root, s):
-    """Remember the settings while a version is tried. If the file is gone afterwards, what was switched off since stays
-    off, and what was answered since is not accepted again. The number of the last command only goes up, and at most to
-    what the server can have given in the day after this switch was asked for (a command lives no longer): one that a
-    broken version made up would have the node refuse each new command."""
+    """Remember the settings while a version is tried, in case the file is gone afterwards: what was switched off since
+    stays off, and what was answered since is not accepted again."""
     with contextlib.suppress(OSError, ValueError, TypeError, AttributeError, RecursionError):
         now, was = json.loads(remote_state(root)), json.loads(s.get("seen") or s["settings"] or "{}")
-        if not number(was.get("last_seq")) <= number(now.get("last_seq")) <= number(s.get("seq")) + DAY_S:
-            for key in ("last_seq", "last_result", "last_reason", "done", "known_from"):
-                now.pop(key, None)
-                if key in was:
-                    now[key] = was[key]
+        if not commanded(s.get("seq"), was, now):
+            now = {**was, "adapters": {**(was.get("adapters") or {}), **switched_off(now)}}
         if now != was:
             note(root, s, seen=json.dumps(now, sort_keys=True))
 
 
-def settings_before(root, before, seen=None):
+def settings_before(root, before, seen=None, asked=None):
     """The settings without what the version that did not work changed by itself: a choice that it gave up after a crash
-    is on trial again, if it is still the same. Nothing else is touched, whoever changed it and however: a sensor that
-    is switched off now stays off. If the file is gone, they are those that were `seen` last. None if there is nothing
-    to undo, or if the file cannot be read, because the node then leaves its real sensors off."""
+    is on trial again, if it is still the same. And what was off is off again, unless a command came since. Nothing else
+    is touched, whoever changed it and however: a sensor that is switched off now stays off. If the file is gone, they
+    are those that were `seen` last. None if there is nothing to undo, or if the file cannot be read, because the node
+    then leaves its real sensors off."""
     gone = not os.path.lexists(root / "remote.json")  # with it every "off" would be lost
     if gone and (not (seen or before) or os.path.lexists(root / "remote.json.unreadable")):
         return None
-    was, now = json.loads(before or "{}"), json.loads(seen or before if gone else remote_state(root) or "{}")
+    if not (there := seen or before if gone else remote_state(root)):
+        return None
+    was, last, now = json.loads(before or "{}"), json.loads(seen or before or "{}"), json.loads(there)
     kept, changed = was.get("options"), gone
+    with contextlib.suppress(AttributeError, TypeError):
+        adapters = {**(now.get("adapters") or {}), **switched_off(last)}
+        if not commanded(asked, last, now) and adapters != (now.get("adapters") or {}):
+            now["adapters"], changed = adapters, True
     for sensor, choice in now["options"].items() if isinstance(now.get("options"), dict) else ():
         with contextlib.suppress(AttributeError, KeyError, TypeError):
             old = kept[sensor]
@@ -701,14 +715,14 @@ def settings_before(root, before, seen=None):
 
 
 def undo_settings(root, s):
-    if (settings := settings_before(root, s.get("settings"), s.get("seen"))) is not None:
+    if (settings := settings_before(root, s.get("settings"), s.get("seen"), s.get("seq"))) is not None:
         replace(root / "remote.json", settings)
 
 
 def to_undo(root, s):
     """Whether something has to be put back and can be: a node is not stopped for what a full disk refuses then."""
     with contextlib.suppress(Exception):
-        if (settings := settings_before(root, s.get("settings"), s.get("seen"))) is not None:
+        if (settings := settings_before(root, s.get("settings"), s.get("seen"), s.get("seq"))) is not None:
             replace(root / "remote.json.room", settings)
             (root / "remote.json.room").unlink()
             return True
@@ -1196,11 +1210,16 @@ def remove(root, service, path, discard):
         if path.exists():
             with contextlib.suppress(subprocess.CalledProcessError):
                 systemctl("start", service)
+    known = path.exists()
+
     def again():
-        """It is not removed after all. Not waited for: it may still be stopping."""
-        if path.exists() and (ran or left()):
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                systemctl("--no-block", "start", service)
+        """It is not removed after all, so what ran runs again. Not waited for: it may still be stopping."""
+        if known and (ran or not discard and left()):
+            if not path.exists():
+                replace(path, unit(root.name).encode())
+            for order in (("enable", service), ("--no-block", "start", service)):
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    systemctl(*order)
 
     why, second = "", switch_unit_path(root.name)
     with finished(again):
@@ -1230,13 +1249,13 @@ def remove(root, service, path, discard):
                 systemctl("disable", "--now", second.name)
                 second.unlink()
                 systemctl("daemon-reload")
+            if path.exists():
+                systemctl("disable", "--now", service)
+                path.unlink()
+                systemctl("daemon-reload")
         except (OSError, subprocess.SubprocessError):
             again()
             raise
-    if path.exists():
-        systemctl("disable", "--now", service)
-        path.unlink()
-        systemctl("daemon-reload")
     shutil.rmtree(root)
 
 
