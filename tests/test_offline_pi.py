@@ -1344,3 +1344,44 @@ def test_remove_waits_for_an_installation_that_is_received(installer, monkeypatc
         assert pi.main() == 1 and "Another command is working on this node" in capsys.readouterr().err
         assert (root / ".unpacked.abc123/large").exists() and (root / "current").exists() and not calls
     assert pi.main() == 0 and not root.exists()
+
+
+@pytest.mark.parametrize("other", ["source", "server"])
+def test_a_version_of_something_else_is_not_damaged(installer, monkeypatch, tmp_path, other):
+    """Somebody gave it a name like ours, and gives the same one to another version."""
+    pi, args, root, calls = installer
+    args.release = "src-0123456789ab"
+    pi.stage(root, args)
+    dest = root / "releases" / args.release
+    (dest / "apps/notes").write_text("mine")
+    if other == "server":
+        args.port += 1
+        (dest / "scripts/pi_install.py").write_text("")
+    else:
+        newer = tmp_path / "newer"
+        for file in pi.source_files():
+            (newer / file.relative_to(pi.SOURCE)).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(file, newer / file.relative_to(pi.SOURCE))
+        (newer / "scripts/pi_install.py").write_text("# newer")
+        files = [newer / file.relative_to(pi.SOURCE) for file in pi.source_files()]
+        monkeypatch.setattr(pi, "SOURCE", newer)
+        monkeypatch.setattr(pi, "source_files", lambda *a: files)
+    before = sorted(root.rglob("*"))
+    with pytest.raises(ValueError, match="different content or settings.*--release NAME"):
+        pi.stage(root, args)
+    assert sorted(root.rglob("*")) == before and (dest / "apps/notes").read_text() == "mine"
+
+
+def test_nothing_but_empty_directories_is_in_nobodys_way(installer, tmp_path):
+    """Main made scripts/ before it copied itself there."""
+    pi, args, root, calls = installer
+    dest = root / "releases/v1"
+    (dest / "scripts").mkdir(parents=True)
+    root.chmod(0o700)
+    assert pi.stage(root, args)
+    shutil.rmtree(dest)
+    dest.mkdir()
+    (dest / "scripts").symlink_to(tmp_path)
+    with pytest.raises(ValueError, match="nothing shows"):
+        pi.stage(root, args)
+    assert (dest / "scripts").is_symlink()

@@ -541,7 +541,8 @@ def make_way(release):
     inside = {path.name for path in release.iterdir()}
     made = {"scripts", "venv", "requirements.txt", "wheels.txt", "runtime.json", *(p.split("/")[0] for p in PARTS)}
     copy = release / "scripts/pi_install.py"
-    if inside and not ours(release) and (
+    begun = any(path.is_symlink() or not path.is_dir() for path in release.rglob("*"))  # else nothing is lost
+    if begun and not ours(release) and (
             copy.parent.is_symlink() or copy.is_symlink() or not copy.is_file()
             or any(name not in made and not TEMPORARY.fullmatch(name) for name in inside)):
         raise ValueError(f"{release} is there, and nothing shows that this program made it. Move it away, or give "
@@ -568,8 +569,11 @@ def stage(root, args):
         make_way(dest)  # a preparation that was cut off: that file is written last
     whole = known is not None and all(there.is_file() and there.read_bytes() == path.read_bytes() for path in files
                                       for there in [dest / path.relative_to(SOURCE)])
-    if dest.exists() and not whole and not ran and (ours(dest) or MADE.fullmatch(args.release)):
-        make_way(dest)  # as a power cut soon after can leave it. With a name that a person chose it is told instead
+    # as a power cut soon after can leave it. A version of other content or settings is not damaged, and is told of
+    # below, as is one with a name that a person chose
+    if dest.exists() and not whole and not ran and (
+            ours(dest) or MADE.fullmatch(args.release) and known in (None, cfg)):
+        make_way(dest)
     if dest.exists():
         if known != cfg:
             raise ValueError(f"release already exists with different content or settings. {WAY_OUT}")
