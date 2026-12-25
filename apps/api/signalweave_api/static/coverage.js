@@ -4,7 +4,7 @@
 // is known; whatever is not clear is "not known".
 
 const VIEWERS_READ = "The figures cover what this account may see. Changes to zones are shown to operators only.";
-const PLACES_READ = "The figures are for all your places together.";  // an account that sees only some (ADR-0041)
+const PLACES_READ = "The figures are for all your places together. Changes to zones are shown to operators only.";  // an account that sees only some (ADR-0041)
 const HIDDEN_PLACE = "Not known: a place that you were given cannot be shown now.";
 const NOBODY = "Not known: no camera was watching.";
 const HIGHER = "The real number may be higher.";

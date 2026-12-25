@@ -916,7 +916,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             nd = needs_detector(c, syn, zones)
             out = (not_measured_digest(z, now=a["now"], hours=hours) if nd else
                    build_digest(seen.events, z, now=a["now"], site=seen.coverage.site, sensors=seen.coverage.sensors,
-                                losses=seen.coverage.losses, hours=hours,
+                                losses=seen.coverage.losses, hours=hours, limited=isinstance(zones, Places),
+                                unseen=seen.coverage.unseen, no_zone=seen.coverage.no_zone,
                                 first_day=date.fromisoformat(min(seen.daily)) if seen.daily else None))
             out["lines"] = [said_to(who["role"], line) for line in out["lines"]]
             period = [parse_ts(out["window"][edge]) for edge in ("start", "end")]
@@ -939,7 +940,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return learning_progress(daily=a["seen"].daily, skip=a["seen"].skip, baseline=baseline(a, z),
                                  weather=a["weather"], today=a["now"].astimezone(z).date(), tz=z,
                                  needs_detector=needs_detector(c, syn, zones), real_only=syn is False,
-                                 not_shown=isinstance(zones, Places) and bool(zones.missing))
+                                 not_shown=a["seen"].coverage.unseen, no_zone=a["seen"].coverage.no_zone)
 
     def progress_for(c: CoreService) -> dict:
         """What the metrics read: real data only, the card's default window."""

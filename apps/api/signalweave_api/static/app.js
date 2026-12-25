@@ -886,7 +886,7 @@ function drawProgress(p) {
   $("#progresscard").hidden = false;
   $("#progress").replaceChildren(...p.features.filter((f) => Object.hasOwn(measure, f.id)).map((f) => {
     const [value, max] = measure[f.id](f), bar = el("progress");
-    bar.max = max; bar.value = ["needs_detector", "not_shown"].includes(f.status) ? 0 : value; bar.setAttribute("aria-label", f.text);
+    bar.max = max; bar.value = ["needs_detector", "not_shown", "no_zone"].includes(f.status) ? 0 : value; bar.setAttribute("aria-label", f.text);
     const li = el("li"); li.append(el("span", f.text), bar); return li;
   }));
 }
@@ -1003,7 +1003,8 @@ function drawToday(summary, only, more) {
   const none = nobody(cover);  // then a 0 is no count
   const cards = [...more,
     none && !arrived ? stat(`Arrivals, last 24 h${only}`, "–", whyNothing(cover)) : stat(`Arrivals, last 24 h${only}`, arrived),
-    none && !present ? stat(`Vehicles present${only}`, "–", whyNothing(cover)) : stat(`Vehicles present${only}`, present, sayPresent(cover)),
+    none && !present ? stat(`Vehicles present${only}`, "–", whyNothing(cover))
+      : present === null ? stat(`Vehicles present${only}`, "–", "Not known: no camera is known to be watching now.") : stat(`Vehicles present${only}`, present, sayPresent(cover)),
     stat(`Typical visit${only}`, summary.dwell_median_s === null ? "–" : `${Math.round(summary.dwell_median_s / 60)} min`)];
   if (summary.provenance.simulated > 0 && summary.source !== "real") cards.forEach((c) => c.append(simBadge()));
   $("#stats").replaceChildren(...cards);

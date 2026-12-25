@@ -384,14 +384,16 @@ def test_a_place_that_cannot_be_shown_leaves_nothing_complete(arrivals):
     now = datetime(2026, 6, 15, 12, 20, tzinfo=UTC)
     since = now - timedelta(days=60)
     missing = ((None, "unknown", "place_not_shown"), (("n1", "cam"), "not_watched", "failed"))
+    asked = {"now": now, "sensors": {}, "first_day": None, "limited": True}
     cars = [ev("vision.vehicle.entered", now - 3 * H, track="t1")][:arrivals]
-    d = build_digest(cars, UTC, now=now, site=[SiteStretch(since, now, "unknown", False, missing)], sensors={},
-                     first_day=None)
+    d = build_digest(cars, UTC, site=[SiteStretch(since, now, "unknown", False, missing)], unseen=True, **asked)
     period = "the 24 hours from 2026-06-14T12:00:00Z to 2026-06-15T12:00:00Z"
     assert d["lines"][:4] == [
         f"Arrivals: 1 in {period}." if arrivals else f"Arrivals: not known for {period}: a place cannot be shown.",
         "A place that this account was given cannot be shown now, so nothing here is complete.",
         "Typical stay: no completed visit to time.", "Unusual hours: not known."]
     other = [SiteStretch(since, now, "unknown", False, missing[1:])]
-    d = build_digest(cars, UTC, now=now, site=other, sensors={}, first_day=None)
-    assert "Unusual hours: none." in d["lines"] and "place" not in str(d["lines"])
+    d = build_digest(cars, UTC, site=other, **asked)
+    assert "Unusual hours: not known." in d["lines"] and "place" not in str(d["lines"])
+    d = build_digest(cars, UTC, site=other, **{**asked, "limited": False})
+    assert "Unusual hours: none." in d["lines"]

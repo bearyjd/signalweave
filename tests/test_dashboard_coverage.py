@@ -105,6 +105,7 @@ const c = day(0, 86400, 0, [gone]);
 assert.equal(whyNothing(c), "Not known: a place that you were given cannot be shown now.");
 assert.deepEqual(sayWatched(c, at, true), ["Not known: a place that you were given cannot be shown now.",
   "A place that you were given cannot be shown now, so nothing here is complete."]);
+assert.ok(PLACES_READ.endsWith("Changes to zones are shown to operators only."));
 const none = {...c, gaps: [{...gone, reason: "no_camera"}]};
 assert.equal(reasonsOf(none, {...at, mine: true})[0], "No camera was known for a zone of yours in all this time.");
 assert.equal(reasonsOf(none, at)[0], "No camera was set up in all this time.");

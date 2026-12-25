@@ -128,6 +128,7 @@ def known_only(seen: Arrivals, tz: tzinfo, figures: dict[str, Any], coverage: di
     def by(counts: dict[str, int], times: dict[str, Any]) -> dict[str, int | None]:
         return {key: told(n, times.get(key, {}).get("some_s")) for key, n in counts.items()}
     days, weeks, some = coverage["days"], coverage["weeks"], coverage["some_s"]
+    site = seen.coverage.site
     return {
         **figures,
         **{name: by(figures[name], times) for name, times in (
@@ -139,7 +140,9 @@ def known_only(seen: Arrivals, tz: tzinfo, figures: dict[str, Any], coverage: di
         "busiest_hours": [(hour, told(n, some)) for hour, n in figures["busiest_hours"]],
         "anomalies": [{**a, "value": told(a["value"], days.get(a["day"], {}).get("some_s"))}
                       for a in figures["anomalies"]],
-        **{name: told(figures[name], some) for name in ("vehicles_present", "visits")}}
+        "visits": told(figures["visits"], some),
+        # who is there is about now, whatever was watched before
+        "vehicles_present": told(figures["vehicles_present"], bool(site) and site[-1].some)}
 
 
 def _week(monday: date, tz: tzinfo) -> tuple[datetime, datetime]:

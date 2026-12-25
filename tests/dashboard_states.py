@@ -1363,6 +1363,9 @@ def limited_accounts(browser, url: str) -> None:
         banner = page.locator("#simbanner")
         check(f"{name}: a banner says something about its places, or is not there", not banner.is_visible()
               or "your places" in banner.inner_text() and name != "guest-none", banner.inner_text())
+        check(f"{name}: is told that changes to zones are for operators", all(
+            t.endswith("Changes to zones are shown to operators only.")
+            for t in page.locator(".viewersread").all_text_contents()))
         heads = [h.split("\n")[0] for h in page.locator("section[data-tab=Overview] h2:visible").all_inner_texts()]
         check(f"{name}: no card about the site on the Overview",
               [h for h in heads if h != "Lines today"] == ["Was it watching? Last 24 hours", "Recent events"], heads)
@@ -1398,6 +1401,19 @@ def limited_accounts(browser, url: str) -> None:
         check(f"{name}: the Activity fits a phone", over <= 0, over)
         if os.environ.get("SW_SHOTS"):
             page.screenshot(path=f"{os.environ['SW_SHOTS']}/state-{name}-activity.png", full_page=True)
+        if name == "guest":
+            def nobody_now(route):
+                got = route.fetch()
+                route.fulfill(response=got, json={**got.json(), "vehicles_present": None})
+            page.route("**/api/summary?*", nobody_now)
+            tab(page, "Overview", "#stats .card")
+            page.wait_for_function("() => /Vehicles present/.test(document.querySelector('#stats').innerText)"
+                                   " && /to be watching now/.test(document.querySelector('#stats').innerText)")
+            stats = page.inner_text("#stats")
+            check("guest: who is there is not known while nobody watches", re.search(
+                r"Vehicles present\s+–|–\s+Vehicles present", stats) and "null" not in stats, stats)
+            page.unroute("**/api/summary?*")
+            tab(page, "Activity", "#digest li")
         with page.expect_download() as file:
             page.click("#reportform button")
         report = Path(file.value.path()).read_text()
