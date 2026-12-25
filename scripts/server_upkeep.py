@@ -62,7 +62,8 @@ WORK = "/data/.sw-upkeep"      # where a restored database is made ready, on the
 NO_ANSWER = "no answer in time"
 UNFINISHED = ".unfinished-restore"  # in the secrets directory of a restore until its data and settings are there
 RESTORED = "signalweave.restore"    # label of a volume that a restore made
-BROKER_NAME = re.compile(r"localhost/signalweave-broker:([0-9a-f]{12})")  # what a bundle's broker is called here
+LOCAL_BROKER = "localhost/signalweave-broker:"  # and the begin of its id: what a broker from a bundle is called here
+BROKER_NAME = re.compile(re.escape(LOCAL_BROKER) + "([0-9a-f]{12})")
 FROM_COMMIT = re.compile(r"([0-9A-Za-z.]{1,20}-([0-9a-f]{12,40}))(?:-\w+)?")  # a version; the end: of a changed tree
 NOT_RUN = 125                  # podman's exit status when the container did not start
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
@@ -322,7 +323,8 @@ class Upkeep:
         self.image_line = ""                  # SW_IMAGE as this command found or wrote it
         self.along: dict[str, dict[str, str | None]] = {}  # server image: the settings that change together with it
         self.changed: dict[str, str | None] = {}           # those that the settings file has now
-        self.back: dict[str, str | None] = {}              # `along` of the image that ran, once it has its name
+        self.brokers: dict[str, str] = {}     # server image: the broker's image that it is started with
+        self.broker_before = ""               # the id of the broker's image that ran, if it is known
         self.wrote: dict[Path, tuple] = {}    # settings and secret files: (what was there, what this command made)
         self.named = ""                       # the image in the settings file before
         self.secrets = Path()                 # the directory that the settings file names
@@ -543,8 +545,10 @@ class Upkeep:
     def start_with(self, image: str) -> None:
         """With the settings that were read at the start: somebody can have written anything into the file since, and a
         server that is stopped has to start again all the same."""
-        self.up({k: v for k, v in (self.env | {"SW_IMAGE": image} | self.along.get(image, {})).items()
-                 if v is not None})
+        env = self.env | {"SW_IMAGE": image} | self.along.get(image, {})
+        if broker := self.brokers.get(image):  # also if the settings do not name it, and never a download
+            env |= {si.BROKER_KEY: broker, si.PULL_KEY: "never"}
+        self.up({k: v for k, v in env.items() if v is not None})
         self.say_if_edited()
 
     def say_if_edited(self) -> None:
@@ -628,10 +632,10 @@ class Upkeep:
             self.kept_image = not self.dry
         return kept
 
-    def keep_broker(self, name: str, other: str = "") -> bool:
-        """See that the broker's image that a way back needs is here under its name, which has the begin of its id.
-        False if it is not, and there is an `other` one that the server can keep."""
-        begin = BROKER_NAME.fullmatch(name)[1]
+    def keep_broker(self, name: str, ident: str = "", other: str = "") -> bool:
+        """See that the broker's image that a way back needs is here under its name, which has the begin of its id;
+        `ident`: all of it, if it is known. False if it is not, and there is an `other` one that the server can keep."""
+        begin = ident or BROKER_NAME.fullmatch(name)[1]
         found = self.known_id(name)
         ident = found or self.known_id(begin)
         if not ident or not ident.startswith(begin):
@@ -644,9 +648,13 @@ class Upkeep:
                        "came from brings it back: put this folder on the version of that bundle (git checkout), run "
                        "signalweave_init.py with it, then begin again.")
         if not found:
-            self.change(f"name the broker's image {name} again", lambda: self.must("tag", ident, name))
+            self.change(f"name the broker's image that a way back needs {name}", lambda: self.must("tag", ident, name))
             self.kept_image = not self.dry
         return True
+
+    def running_broker(self) -> str:
+        """The id of the image that the broker's container has, "" if there is none."""
+        return next((c["image_id"] for c in self.containers("mqtt")), "")
 
     def other_broker(self, name: str | None) -> bool:
         """Whether the broker's container is there and has another image than this one."""
@@ -774,7 +782,20 @@ class Upkeep:
     def start_line(self, profile: str) -> str:
         """Compose alone would build an image that is missing, which downloads."""
         never = self.bundled or self.env.get(si.PULL_KEY) == "never"
-        return f"{self.compose_line(profile)} up -d" + " --no-build" * bool(never)
+        return f"{self.broker_word()}{self.compose_line(profile)} up -d" + " --no-build" * bool(never)
+
+    def broker_word(self) -> str:
+        """For that line, on a server whose settings name no broker: this folder can name another one than the server
+        had, and compose would download it with the server stopped. Only an upgrade from a bundle gives the older one
+        the name that is used here."""
+        if not self.env or (self.env | self.changed).get(si.BROKER_KEY):
+            return ""
+        with contextlib.suppress(Stop, ValueError, OSError), self.signals.held():
+            ident = self.broker_before or self.running_broker()
+            name = LOCAL_BROKER + ident[:12]
+            if ident and self.image_id(name) == ident and self.image_id(si.broker_pin(self.root)[0]) != ident:
+                return f"{si.BROKER_KEY}={name} "
+        return ""
 
     def local(self, name: str) -> str:
         """For a server that may not download, a name that no registry answers to: podman would ask one if the image
@@ -927,10 +948,11 @@ class Upkeep:
             raise Stop("There is no database in the volume yet, so there is nothing to back up. Nothing was changed.")
         files = self.read_secrets(secrets)
         active, profile, version = self.active(), self.profile(), self.image_version(ident) or ""
+        broker = self.running_broker()
         target = self.new_backup_dir(parent, self.room_for(info))
         manifest = {"format": FORMAT, "created": self.stamp, "project": self.project, "image": image,
                     "image_id": ident, "schema": info["schema"], "profile": profile,
-                    "version": version, "paths": paths_in_secrets(env, self.root)}
+                    "version": version, "broker": broker, "paths": paths_in_secrets(env, self.root)}
         complete = stopped = False
         try:
             def keep_files():
@@ -1068,6 +1090,12 @@ class Upkeep:
         if not got or got[0] not in (0, 1, 128):
             raise Stop("git did not say whether the bundle is newer. Nothing was changed.")
         if got[0]:
+            shallow = self.run(["git", "-C", str(self.root), "rev-parse", "--is-shallow-repository"])
+            if shallow and shallow[1].strip() == "true":
+                raise Stop("This folder is a shallow clone: git has only a part of the history, so it is not known "
+                           f"whether the bundle is newer than version {version}. With internet: git fetch "
+                           "--unshallow. Without: git clone the source.bundle of the bundle into a new folder, and "
+                           "repeat this there, with --env-file for this server's settings file. Nothing was changed.")
             raise Stop(f"{what} is version {version}, and that is not in the history of the bundle: the bundle is "
                        "older, or from another line of the source. An older version must not get this data. Use a "
                        "bundle made from that version or a newer one. Nothing was changed.")
@@ -1102,11 +1130,13 @@ class Upkeep:
             raise Stop(f"The bundle's version knows only an older form of the database than {what} has. Use a newer "
                        "bundle. The images were loaded, nothing else was changed.")
 
+    def init_line(self, *flags) -> str:
+        return quoted("python3", "scripts/signalweave_init.py", *flags, "--env-file", self.env_file, "--secrets",
+                      self.secrets, "--project", self.project, *["--stack", "full"] * (self.profile() == "full"))
+
     def go_online(self) -> str:
-        words = ["python3", "scripts/signalweave_init.py", "--online", "--env-file", self.env_file, "--secrets",
-                 self.secrets, "--project", self.project, *["--stack", "full"] * (self.profile() == "full")]
-        return (f"Nothing was changed. With internet: {quoted(*words)}, then repeat this. If that asks for a lost "
-                "server image first, do what it says.")
+        return (f"Nothing was changed. With internet: {self.init_line('--online')}, then repeat this. If that asks "
+                "for a lost server image first, do what it says.")
 
     def build(self) -> str:
         version = si.source_version(self.host, self.root)
@@ -1145,7 +1175,7 @@ class Upkeep:
 
     def why_unhealthy(self, image: str) -> str | None:
         """None if the server runs `image`, is healthy and says so itself."""
-        broker = self.along.get(image, {}).get(si.BROKER_KEY)
+        broker = self.brokers.get(image)
         if not self.wait_healthy(USING + ("mqtt",) * bool(broker), self.wait_s):
             return (f"core{', the broker' * bool(broker)} or the dashboard did not get healthy in {self.wait_s:.0f} "
                     "seconds")
@@ -1160,9 +1190,41 @@ class Upkeep:
             return "the dashboard service reports another version"
         return None
 
-    def from_the_bundle(self, bundle: Path, parent: Path, env: dict[str, str], secrets: Path) -> str:
-        """The server image to upgrade to; it is loaded. Sets what else changes with it, and with the way back."""
+    def same_broker(self, bundle: Path, env: dict[str, str]) -> None:
+        """Whether the broker is in order too on a server that runs the version of the bundle already."""
+        named, ident = env.get(si.BROKER_KEY), si.broker_pin(self.root)[1]
+        wanted, runs = LOCAL_BROKER + ident[:12], self.running_broker()
+        if not named and env.get(si.PULL_KEY) != "never":
+            self.say("  This server was installed with internet, and starts may still download: the settings do not "
+                     "have SW_PULL=never. The bundle of the version that runs already does not change that, the "
+                     "upgrade from a newer one does.")
+        if not runs:
+            fault = "has no container"
+        elif runs != ident or named not in (None, "", wanted):
+            fault = "has another image than this version"
+        elif self.other_broker(named):
+            fault = f"has an image that does not have the name {named} any more"
+        elif not self.wait_healthy(("mqtt",), 10):
+            fault = "is not healthy"
+        else:
+            return
+        way = "in the source tree: " + self.start_line(self.profile()) + " --force-recreate"
+        if not named and runs not in ("", ident):
+            way = "with internet: " + self.init_line("--online")
+        elif named and self.known_id(wanted) != ident:
+            way = self.init_line("--bundle", bundle.absolute())
+        if named not in (None, "", wanted):
+            way = f"write SW_BROKER_IMAGE={wanted} into {self.env_file}, then {way}"
+        raise Stop(f"The server already runs this version, but its broker {fault}. Nothing was changed. To mend it: "
+                   f"{way}")
+
+    def from_the_bundle(self, bundle: Path, parent: Path, env: dict[str, str], secrets: Path) -> \
+            tuple[str, str, dict[str, str | None]]:
+        """The server image to upgrade to, which is loaded, and for the way back the broker's image and the settings
+        that belong to it. A broker without a name of its own here, because the settings name none, gets one: this
+        folder can name a newer one already, and what goes back may not depend on a download."""
         named, before = env.get(si.BROKER_KEY), {k: env.get(k) for k in (si.BROKER_KEY, si.PULL_KEY)}
+        strict = self.from_bundle or before[si.PULL_KEY] == "never"
         if named and not BROKER_NAME.fullmatch(named):
             raise Stop(f"{self.env_file} names a broker that no bundle brought, SW_BROKER_IMAGE={named}. An upgrade "
                        "from a bundle would replace it. If that is meant, take the line out. Nothing was changed.")
@@ -1171,17 +1233,24 @@ class Upkeep:
         same = version == si.source_version(self.host, self.root)
         cfg = self.look_into(bundle, secrets, same)
         if same:
-            return old
+            self.same_broker(bundle, env)
+            return old, "", {}
         self.older_than_bundle(version, "The server that runs")
         self.need_space(parent, self.room_for(self.probe(old)), "Give another place with --to.")
-        if named:
-            self.keep_broker(named)
-        new = self.load(cfg)
+        ran = "" if named else self.running_broker()
+        if not named and not ran:
+            raise Stop("The broker has no container, so it is not known which one to go back to. Nothing was changed. "
+                       f"To start it, in the source tree: {self.start_line(self.profile())}")
+        broker = named or LOCAL_BROKER + ran[:12]
+        self.keep_broker(broker, ran)
+        self.broker_before = ran
+        new = self.chosen(self.load(cfg))
         self.knows_schema(new, self.probe(old)["schema"], "the server that runs", True)
         self.along[new] = {k: v for k, v in cfg.pins.items() if k != si.IMAGE_KEY}
-        # a server from the internet has no name for its broker: it keeps the new one, and downloads nothing either
-        self.back = before if named else self.along[new]
-        return new
+        self.brokers[new] = self.along[new][si.BROKER_KEY]
+        if not strict:  # what it goes back to is a server that may download, with the names that such a one has
+            self.from_bundle, self.bundled = False, ""
+        return new, broker, before
 
     def upgrade(self, parent: Path, image: str | None, bundle: Path | None = None) -> int:
         env, secrets = self.an_install()
@@ -1198,8 +1267,10 @@ class Upkeep:
                 self.nothing_to_download(env, self.go_online() + " Without internet: repeat this with --bundle and "
                                          "the folder of the bundle of this version.")
             self.say(f"Upgrade of the project {self.project}:")
-            new = self.chosen(self.from_the_bundle(bundle, parent, env, secrets) if bundle else
-                              self.given_image(image) if image else self.build())
+            if bundle:
+                new, broker, before = self.from_the_bundle(bundle, parent, env, secrets)
+            else:
+                new = self.chosen(self.given_image(image) if image else self.build())
             old, old_id = self.current_image(env)
             if self.image_id(new) == old_id:
                 self.say(f"The server already runs {new}. Nothing was changed.")
@@ -1215,7 +1286,7 @@ class Upkeep:
                 self.probe(new)
             old = self.chosen(self.keep_image(si.image_of(env) if old == old_id else old, old_id))
             if bundle:
-                self.along[old] = self.back
+                self.along[old], self.brokers[old] = before, broker
             active = {service: c["id"] for service, c in found.items()}
             newest = self.newest_backup(parent)
             self.recorded = newest[1].get("profile") if newest else None
@@ -1327,12 +1398,20 @@ class Upkeep:
         return 1
 
     def say_folder(self, old: str) -> None:
-        """After going back to an older broker: this folder names a newer one, and init will refuse to start it."""
-        if si.BROKER_KEY in self.along.get(old, {}):
-            with contextlib.suppress(si.NoAnswer):
-                env = self.env | {"SW_IMAGE": old} | self.along[old]
-                for fault in si.unusable(self.host, "podman", env, self.root):
-                    self.say(f"  Before the next start by signalweave_init.py: {fault}.")
+        """After going back to an older broker: this folder can name a newer one, and the next start goes by that."""
+        if not (broker := self.brokers.get(old)):
+            return
+        with contextlib.suppress(ValueError), self.signals.held():  # the way back is done, and that was said
+            env = self.env | {"SW_IMAGE": old} | self.along[old]
+            for fault in si.unusable(self.host, "podman", env, self.root):
+                self.say(f"  Before the next start by signalweave_init.py: {fault}.")
+            if not env.get(si.BROKER_KEY) and env.get(si.PULL_KEY) != "never" and si.image_id(
+                    self.host, "podman", si.broker_pin(self.root)[0]) != si.image_id(self.host, "podman", broker):
+                commit = FROM_COMMIT.fullmatch(self.image_version(old) or "")
+                self.say("  Before the next start by signalweave_init.py: the broker that runs again is not the one "
+                         "that this folder names, and the settings name none, as before. A start would take the one of "
+                         "this folder, and download it. Put the folder back on the version that runs"
+                         + (f" (git checkout {commit[2]})" if commit else "") + ", or repeat the upgrade.")
 
     def rollback_line(self, target: Path) -> str:
         return f"python3 scripts/server_upkeep.py rollback {quoted(target)}{self.same_flags()}"
@@ -1350,9 +1429,11 @@ class Upkeep:
     def how_to_go_on(self, parent: Path, env: dict[str, str]) -> str:
         """The next command for a server that does not run as it should, from what is there: a run before this one can
         have ended halfway."""
+        newest = self.newest_backup(parent)
+        if newest and not self.running_broker():
+            self.broker_before = str(newest[1].get("broker") or "")
         start = f"o start it, in the source tree: {self.start_line(self.profile())}"
         images = {c["image_id"] for c in self.containers(*USING)} | {self.image_id(si.image_of(env))}
-        newest = self.newest_backup(parent)
         if not newest:
             return "T" + start + (" --force-recreate" if len(images) > 1 else "")
         if images == {newest[1].get("image_id")}:
@@ -1460,7 +1541,7 @@ class Upkeep:
                 old, target, lambda: active and not self.moved_on(active) and (
                     data is None or self.data_files(old) == data)))
             self.change("start that version", lambda: self.start_with(old))
-            broker = self.along.get(old, {}).get(si.BROKER_KEY)
+            broker = self.brokers.get(old)
             if not self.change("wait until it is healthy", lambda: self.wait_healthy(
                     USING + ("mqtt",) * bool(broker), self.wait_s), True):
                 raise Stop(f"{old}{' or its broker' * bool(broker)} did not get healthy in {self.wait_s:.0f} seconds.")
@@ -1575,6 +1656,25 @@ class Upkeep:
                 "Deletions, consent and retention changes since it (repeat them now):",
                 *("  " + line for line in changed.splitlines())]
 
+    def broker_of(self, source: Path, manifest: dict, now: str) -> tuple[str, dict[str, str | None]]:
+        """An upgrade from a bundle changed the broker too. The broker's image that ran before it, whatever this folder
+        names, and what the settings said of it. "" if the broker stays as it is: no bundle changed it, or the older
+        one is not here any more. `now`: the one that the settings name."""
+        said = si.by_compose((source / SETTINGS).read_text(errors="replace"))
+        before = {k: said.get(k) or None for k in (si.BROKER_KEY, si.PULL_KEY)}
+        ran = "" if before[si.BROKER_KEY] else manifest.get("broker", "")
+        name = before[si.BROKER_KEY] or LOCAL_BROKER + ran[:12]
+        if not BROKER_NAME.fullmatch(name):
+            if BROKER_NAME.fullmatch(now):
+                self.say(f"  ATTENTION: this backup does not say which broker ran. It stays the newer one, {now}.")
+            return "", {}
+        if not now:  # also after a way back that was cut off; only an upgrade from a bundle gives that name
+            here = not before[si.BROKER_KEY] and self.known_id(name) == ran
+        else:
+            here = BROKER_NAME.fullmatch(now) and self.keep_broker(name, ran, now)
+        self.broker_before = ran if here else ""
+        return (name, before) if here else ("", {})
+
     def rollback(self, source: Path) -> int:
         env, secrets = self.an_install(source=source)
         with self.alone(secrets):
@@ -1584,18 +1684,15 @@ class Upkeep:
                 raise Stop("This backup is of another project (--project). Nothing was changed.")
             self.recorded = manifest.get("profile")
             self.say(f"Rollback of the project {self.project}:")
-            # An upgrade from a bundle changed the broker too. This puts it back, whatever this folder names.
-            broker = si.by_compose((source / SETTINGS).read_text(errors="replace")).get(si.BROKER_KEY) or ""
-            now = env.get(si.BROKER_KEY)
-            if now and BROKER_NAME.fullmatch(broker) and self.keep_broker(broker, now):
-                self.bundled = self.go_online() if env.get(si.PULL_KEY) == "never" else ""
+            broker, before = self.broker_of(source, manifest, env.get(si.BROKER_KEY) or "")
+            if broker:
+                self.bundled = self.go_online() if before[si.PULL_KEY] == "never" else ""
                 self.from_bundle |= bool(self.bundled)
             else:
-                broker = ""
                 self.nothing_to_download(env, self.go_online())
             if set(self.well) == set(USING) and not self.other_image(manifest["image_id"]) and self.image_id(
                     si.image_of(env)) == manifest["image_id"] and (
-                    not broker or now == broker and not self.other_broker(broker)):
+                    not broker or all(env.get(k) == v for k, v in before.items()) and not self.other_broker(broker)):
                 # all of it, healthy, and the settings: a rollback that failed can leave less, and this one goes on
                 raise Stop("The server already runs the version of this backup. To put its data back, use `restore` "
                            "with a new project. Nothing was changed." + self.not_running())
@@ -1605,7 +1702,7 @@ class Upkeep:
                            "Nothing was changed.")
             old = self.chosen(self.keep_image(manifest["image"], manifest["image_id"]))
             if broker:
-                self.along[old] = {si.BROKER_KEY: broker}
+                self.along[old], self.brokers[old] = before, broker
             self.need_space(source, self.room_for(self.probe(manifest["image_id"])), advice)
             with self.signals.held():
                 self.go_back(source, manifest, old, self.active())
@@ -1630,7 +1727,8 @@ class Upkeep:
             files = manifest["files"]
             fine = manifest["format"] == FORMAT and {CORE, ACCOUNTS, SETTINGS} <= set(files) and all(
                 isinstance(manifest[k], str) for k in ("image", "image_id", "project", "created")) and manifest.get(
-                "profile", "server") in ("server", "full") and isinstance(manifest.get("version", ""), str) \
+                "profile", "server") in ("server", "full") and all(isinstance(
+                manifest.get(k, ""), str) for k in ("version", "broker")) \
                 and isinstance(manifest.get("schema", 0), int) and all(
                 isinstance(p, str) for p in manifest.get("paths", {}).values()) and all(
                 isinstance(f["mode"], int) and ".." not in Path(n).parts and not Path(n).is_absolute()
@@ -1682,6 +1780,12 @@ class Upkeep:
             cfg = self.look_into(bundle, secrets)
             if made_by := self.version_of(manifest):
                 self.older_than_bundle(made_by, "The server that made this backup")
+            else:
+                self.say("  ATTENTION: this backup does not say from which commit its server was. Only the form of the "
+                         "database is compared, so see for yourself that the bundle is not older than the backup.")
+            if (own := si.by_compose(text).get(si.BROKER_KEY, "")) != "" and not BROKER_NAME.fullmatch(own or "-"):
+                self.say("  ATTENTION: the settings in this backup name a broker of your own" + (
+                    f", SW_BROKER_IMAGE={own}" if own else "") + ". The restored server gets that of the bundle.")
             said = {k: cfg.pins[k] for k in said}
         ours = moved | {"SW_SECRETS": str(secrets)}
         env, odd, notes = self.taken_over(text, {*ours, "SW_IMAGE", *said}, secrets, manifest)

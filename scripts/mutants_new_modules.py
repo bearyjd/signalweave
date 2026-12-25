@@ -229,7 +229,8 @@ TARGETS: dict[str, Target] = {
                               "startable", "given_image", "keep_image", "broker_here")),
     "offline_upgrade": Target("scripts/server_upkeep.py", ("tests/test_offline_upgrade.py",),
                               ("keep_broker", "other_broker", "look_into", "not_backwards", "older_than_bundle", "load",
-                               "knows_schema", "from_the_bundle", "say_folder", "version_of", "which_bundle")),
+                               "knows_schema", "from_the_bundle", "say_folder", "version_of", "which_bundle",
+                               "running_broker", "broker_word", "same_broker", "broker_of")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is

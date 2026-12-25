@@ -13,22 +13,23 @@ from types import SimpleNamespace
 
 import pytest
 from test_offline_bundle import folder, git, listed_again, ob, sha  # noqa: F401 - a fixture
-from test_offline_server import BROKER, DIGEST, archive, config, make, maker  # noqa: F401 - a fixture
+from test_offline_server import BROKER, DIGEST, PINNED, archive, config, make, maker  # noqa: F401 - a fixture
 from test_server_upkeep import OLD, Podman, Quick, backups, cli, installed, ready, running, su  # noqa: F401
 
 si = su.si
 pytestmark = pytest.mark.sqlite_only(reason="commands on files, images and SQLite backups; PostgreSQL is refused")
 KEYS = ("SW_IMAGE", "SW_BROKER_IMAGE", "SW_PULL")
+LOCAL = f"localhost/signalweave-broker:{sha(BROKER)[:12]}"
 
 
 class Local(Podman):
     """A server that was installed from an earlier bundle. An image is found by its name, its id or the begin of it."""
 
     def setup(self, case):
-        self.case, self.schemas, self.broker, self.fed = case, {}, case.old["SW_BROKER_IMAGE"], []
+        self.case, self.schemas, self.broker = case, {}, case.old["SW_BROKER_IMAGE"] or PINNED
         self.images = {"broker": self.images["broker"]}
-        self.images[case.old["SW_IMAGE"]] = ("1" * 64, case.version, True, None)
-        self.images[case.old["SW_BROKER_IMAGE"]] = (sha(BROKER), None, True, None)
+        self.images[case.old["SW_IMAGE"] or OLD] = ("1" * 64, case.version, True, None)
+        self.images[self.broker] = (sha(BROKER), None, True, None)
         return self
 
     def machine(self):
@@ -53,9 +54,10 @@ class Local(Podman):
                 return got
             return si.Host.run(self, cmd, timeout, env=env, cwd=cwd)
         if cmd[0] == "podman-compose":
-            self.broker = self.ident(env.get("SW_BROKER_IMAGE") or "broker")
+            self.broker = self.ident(env.get("SW_BROKER_IMAGE") or si.broker_pin(self.case.root)[0])
             assert self.broker and self.ident(env["SW_IMAGE"]), "compose would download, with the server stopped"
             assert {k: env.get(k) for k in KEYS} in (self.case.old, self.case.new, *self.case.more), "a mixed pair"
+            self.upped = env
         if cmd[:2] == ["podman", "load"]:
             self.argv.append(list(cmd))
             for word, do in self.fail.items():
@@ -107,12 +109,20 @@ def case(maker, tmp_path, monkeypatch):  # noqa: F811
     return SimpleNamespace(bundle=bundle, root=maker, version=first, old=old, new=new, more=[])
 
 
+def with_internet(case):
+    """The server was installed with internet: its settings name no image, and its broker has the pinned name, which is
+    not that of this folder any more. Going back starts exactly that image, by the name that the upgrade gave it."""
+    case.old = dict.fromkeys(KEYS)
+    case.more += [{"SW_IMAGE": OLD, "SW_BROKER_IMAGE": LOCAL, "SW_PULL": pull} for pull in ("never", None)]
+    return case
+
+
 def placed(h, case, tmp, secrets):
     h.setup(case)
     h.volumes.add("signalweave_core-data")
     (tmp / "signalweave.env").write_text(f"SW_SECRETS={secrets}\nSW_API_PORT=8443\n" + "".join(
-        f"{k}={v}\n" for k, v in case.old.items()))
-    h.begin(case.old["SW_IMAGE"])
+        f"{k}={v}\n" for k, v in case.old.items() if v))
+    h.begin(case.old["SW_IMAGE"] or OLD)
     h.started = 0
     return h
 
@@ -137,7 +147,7 @@ def runs(h):
 def is_at(h, state):
     assert settings(h) == state and running(h)
     ids = [h.images[n][0] for n in runs(h)]
-    assert ids == [h.images[h.ident(state[k])][0] for k in ("SW_IMAGE", "SW_BROKER_IMAGE")]
+    assert ids == [h.images[h.ident(state[k] or was)][0] for k, was in (("SW_IMAGE", OLD), ("SW_BROKER_IMAGE", PINNED))]
     return True
 
 
@@ -211,13 +221,13 @@ def unhealthy(h):
 
 def broker_unhealthy(h):
     h.fail[".State.Health"] = lambda h: (0, "running starting") if h.argv[-1][-1].startswith(
-        "mqtt") and h.services["mqtt"]["image"] != h.case.old["SW_BROKER_IMAGE"] else None
+        "mqtt") and h.images[h.services["mqtt"]["image"]][0] != sha(BROKER) else None
 
 
 def broker_stays(h):
     def keep(h):
-        if h.services["mqtt"]["image"] == h.case.old["SW_BROKER_IMAGE"]:
-            h.broker = h.case.old["SW_BROKER_IMAGE"]
+        if h.images[h.services["mqtt"]["image"]][0] == sha(BROKER):
+            h.broker = h.services["mqtt"]["image"]
             h.begin(h.ident(h.case.new["SW_IMAGE"]))
             h.fail.pop("podman-compose")
             return 0, ""
@@ -236,6 +246,97 @@ def test_an_upgrade_that_fails_puts_both_images_back(h, case, wrong):
     assert code == 1 and is_at(h, case.old) and (h.tmp / "signalweave.env").read_bytes() == before, text
     assert f"the server runs {case.old['SW_IMAGE']} again" in text and "ATTENTION" not in text
     assert ("Before the next start by signalweave_init.py" in text) == (wrong != not_started)
+
+
+@pytest.fixture
+def online(case, tmp_path, installed):  # noqa: F811
+    place = tmp_path / "online"
+    shutil.copytree(installed, place)
+    return placed(Local(place), with_internet(case), place, place / "secrets")
+
+
+@pytest.mark.parametrize("wrong", [unhealthy, broker_unhealthy, broker_stays, not_started, None])
+def test_a_server_that_was_installed_with_internet_gets_back_what_it_had(online, case, wrong):
+    """The broker by its id and without a download, and the settings to the letter."""
+    h, commit = online, case.version.split("-")[1]
+    before = (h.tmp / "signalweave.env").read_bytes()
+    if wrong:
+        wrong(h)
+    code, text = cli(h, "upgrade", "--bundle", case.bundle.path)
+    [made] = backups(h)
+    assert json.loads((made / "backup.json").read_text())["broker"] == sha(BROKER)
+    if not wrong:
+        assert code == 0 and is_at(h, case.new), text
+        h.fail.clear()
+        code, text = cli(h, "rollback", made)
+        assert code == 0, text
+        assert "already runs the version of this backup" in cli(h, "rollback", made)[1]
+    else:
+        assert code == 1, text
+    assert is_at(h, case.old) and (h.tmp / "signalweave.env").read_bytes() == before, text
+    if wrong != not_started:
+        assert h.upped["SW_PULL"] == "never" and h.upped["SW_BROKER_IMAGE"] == LOCAL
+        assert "the settings name none, as before" in text and f"(git checkout {commit})" in text
+        # that is so: with the folder there, the broker that the settings mean is the one that ran, and it is here
+        git(case.root, "checkout", "-q", commit)
+        assert h.images[si.broker_pin(case.root)[0]][0] == sha(BROKER)
+    assert "pull" not in did(h) and "ATTENTION" not in text
+
+
+def test_the_folder_is_not_spoken_of_if_it_names_the_broker_that_runs(online, case):
+    h = online
+    h.images[si.broker_pin(case.root)[0]] = h.images[PINNED]
+    unhealthy(h)
+    code, text = cli(h, "upgrade", "--bundle", case.bundle.path)
+    assert code == 1 and "again" in text and "Before the next start" not in text
+
+
+def test_the_command_to_start_such_a_server_takes_the_broker_that_it_had(online, case):
+    """After a power cut: the settings are those of before, and this folder names a broker that is not here."""
+    h = online
+    assert cli(h, "upgrade", "--bundle", case.bundle.path)[0] == 0
+    assert cli(h, "rollback", *backups(h))[0] == 0
+    for gone in (False, True):
+        for c in h.services.values():
+            c["running"] = False
+        if gone:
+            h.services = {}
+        code, text = cli(h, "upgrade", "--bundle", case.bundle.path)
+        assert code == 1 and f"in the source tree: SW_BROKER_IMAGE={LOCAL} podman-compose" in text, text
+    h.images[si.broker_pin(case.root)[0]] = h.images[PINNED]
+    assert "SW_BROKER_IMAGE" not in cli(h, "upgrade", "--bundle", case.bundle.path)[1]
+
+
+def test_after_going_back_the_server_can_be_upgraded_with_internet_as_before(online, case):
+    h = online
+    unhealthy(h)
+    assert cli(h, "upgrade", "--bundle", case.bundle.path)[0] == 1
+    h.fail.clear()
+    h.images[si.broker_pin(case.root)[0]] = h.images[case.new["SW_BROKER_IMAGE"]]  # what a download brings
+    built = "signalweave:built"
+    h.images[built] = ("7" * 64, case.bundle.version, True, None)
+    case.more.append({"SW_IMAGE": built, "SW_BROKER_IMAGE": None, "SW_PULL": None})
+    h.clock += 5
+    code, text = cli(h, "upgrade", "--image", built)
+    assert code == 0 and settings(h) == case.more[-1], text
+    assert h.images[h.services["mqtt"]["image"]][0] == case.bundle.images[1]
+
+
+def test_an_upgrade_needs_to_know_which_broker_to_go_back_to(online, case):
+    del online.services["mqtt"]
+    before = look(online)
+    code, text = cli(online, "upgrade", "--bundle", case.bundle.path)
+    assert code == 1 and "The broker has no container" in text and look(online) == before and "load" not in did(online)
+
+
+def test_a_backup_without_the_broker_says_that_the_newer_one_stays(online, case):
+    h = online
+    assert cli(h, "upgrade", "--bundle", case.bundle.path)[0] == 0
+    [made] = backups(h)
+    edit(made, broker=None)
+    case.more.append({**case.new, "SW_IMAGE": "localhost/" + OLD})
+    code, text = cli(h, "rollback", made)
+    assert code == 0 and "does not say which broker ran" in text and is_at(h, case.more[-1]), text
 
 
 def test_a_way_back_that_leaves_the_newer_broker_is_no_success(h, case):
@@ -405,14 +506,68 @@ def test_a_dry_run_loads_nothing_and_names_every_step(h, case):
     assert "load" not in did(h)
 
 
-def test_the_version_of_the_bundle_that_was_built_here_is_enough(h, case):
+@pytest.fixture
+def same(h, case):
+    """The version of the bundle runs already, from an image that was built here."""
     name = "signalweave:" + case.bundle.version
     h.images[name] = ("6" * 64, case.bundle.version, True, None)
-    si.set_env_value(h.tmp / "signalweave.env", "SW_IMAGE", name)
+    h.images[case.new["SW_BROKER_IMAGE"]] = (case.bundle.images[1], None, True, None)
+    si.set_env_values(h.tmp / "signalweave.env", {**case.new, "SW_IMAGE": name})
+    h.broker = case.new["SW_BROKER_IMAGE"]
     h.begin(name)
-    code, text = cli(h, "upgrade", "--bundle", case.bundle.path)
+    return h
+
+
+@pytest.mark.parametrize("internet", [False, True])
+def test_the_version_of_the_bundle_that_was_built_here_is_enough(same, case, internet):
+    if internet:
+        si.set_env_values(same.tmp / "signalweave.env", {"SW_BROKER_IMAGE": None, "SW_PULL": None})
+    code, text = cli(same, "upgrade", "--bundle", case.bundle.path)
     assert code == 0 and "already runs" in text and "another image under a name" not in text, text
-    assert not {"load", "tag", "stop"} & did(h)
+    assert ("starts may still download" in text) == internet and not {"load", "tag", "stop"} & did(same)
+
+
+@pytest.mark.parametrize(("wrong", "said"), [
+    ("gone", "has no container"), ("older", "has another image"), ("settings", "has another image"),
+    ("unhealthy", "is not healthy"), ("image", "has an image that does not have the name")])
+def test_the_same_version_with_a_broker_that_is_not_in_order_is_not_enough(same, case, wrong, said):
+    h, new = same, case.new["SW_BROKER_IMAGE"]
+    if wrong == "gone":
+        del h.services["mqtt"]
+    elif wrong == "older":
+        h.services["mqtt"]["image"] = LOCAL
+    elif wrong == "settings":
+        si.set_env_value(h.tmp / "signalweave.env", "SW_BROKER_IMAGE", LOCAL)
+        h.services["mqtt"]["image"] = LOCAL
+    elif wrong == "image":
+        h.images["moved"], h.services["mqtt"]["image"] = h.images.pop(new), "moved"
+    else:
+        h.fail[".State.Health"] = lambda h: (0, "running starting") if h.argv[-1][-1].startswith("mqtt") else None
+    before = look(h)
+    code, text = cli(h, "upgrade", "--bundle", case.bundle.path)
+    assert code == 1 and f"its broker {said}" in text and "Nothing was changed" in text and look(h) == before, text
+    assert (f"signalweave_init.py --bundle {case.bundle.path}" in text) == (wrong == "image")
+    assert ("up -d --no-build --force-recreate" in text) == (wrong != "image")
+    assert (f"write SW_BROKER_IMAGE={new} into" in text) == (wrong == "settings")
+
+
+def test_the_same_version_with_an_older_broker_that_no_setting_names(same, case):
+    h = same
+    si.set_env_values(h.tmp / "signalweave.env", {"SW_BROKER_IMAGE": None, "SW_PULL": None})
+    h.services["mqtt"]["image"] = LOCAL
+    code, text = cli(h, "upgrade", "--bundle", case.bundle.path)
+    assert code == 1 and "its broker has another image" in text, text
+    assert "To mend it: with internet: python3 scripts/signalweave_init.py --online" in text
+
+
+def test_a_shallow_clone_is_named_as_that(h, case, tmp_path, monkeypatch):
+    part = tmp_path / "part"
+    git(tmp_path, "clone", "-q", "--depth", "1", f"file://{case.root}", str(part))
+    monkeypatch.setitem(su.Upkeep.keywords, "root", part)
+    before = look(h)
+    code, text = cli(h, "upgrade", "--bundle", case.bundle.path)
+    assert code == 1 and "This folder is a shallow clone" in text and "--unshallow" in text, text
+    assert "from another line" not in text and look(h) == before
 
 
 @pytest.mark.parametrize("wrong", ["name", "gone", "other", None])
@@ -435,24 +590,6 @@ def test_the_older_broker_has_to_be_here_for_the_way_back(h, case, wrong):
         assert code == 1 and "and going back needs it" in text and "Nothing was changed" in text, text
         assert ("another one than its name says" if wrong == "other" else "not on this machine") in text
         assert look(h) == before and "load" not in did(h)
-
-
-@pytest.mark.parametrize("fails", [False, True])
-def test_a_server_that_was_installed_with_internet_can_go_on_without(h, case, fails):
-    """Its broker has no name of its own here: it keeps the new one also after going back."""
-    path = h.tmp / "signalweave.env"
-    si.set_env_values(path, {"SW_IMAGE": None, "SW_BROKER_IMAGE": None, "SW_PULL": None})
-    h.images[OLD], h.broker = ("1" * 64, case.version, True, None), "broker"
-    h.begin(OLD)
-    back = {**case.new, "SW_IMAGE": "localhost/" + OLD}
-    case.more.append(back)
-    if fails:
-        unhealthy(h)
-    code, text = cli(h, "upgrade", "--bundle", case.bundle.path)
-    assert code == fails and is_at(h, back if fails else case.new), text
-    assert "Before the next start" not in text
-    if not fails:
-        assert cli(h, "rollback", *backups(h))[0] == 0 and is_at(h, back)
 
 
 def test_an_upgrade_without_the_bundle_says_that_it_goes_with_one(h, case):
@@ -554,6 +691,11 @@ class Cut(Quick, Local):
         super().tick()
 
 
+@pytest.fixture(params=["bundle", "internet"])
+def kind(case, request):
+    return with_internet(case) if request.param == "internet" else case
+
+
 def cut_host(case, ready, tmp):  # noqa: F811
     tmp.mkdir()
     shutil.copytree(ready / "secrets", tmp / "secrets")
@@ -585,7 +727,7 @@ def steps(case, ready, tmp_path, prepare=lambda h: None):  # noqa: F811
 
 
 @pytest.mark.parametrize("fails", [False, True])
-def test_a_signal_at_any_step_of_an_upgrade_from_a_bundle(case, ready, tmp_path, fails):  # noqa: F811
+def test_a_signal_at_any_step_of_an_upgrade_from_a_bundle(kind, case, ready, tmp_path, fails):  # noqa: F811
     ends = set()
     for h in steps(case, ready, tmp_path, unhealthy if fails else lambda h: None):
         code, text = upgrade(h)
@@ -598,7 +740,7 @@ def test_a_signal_at_any_step_of_an_upgrade_from_a_bundle(case, ready, tmp_path,
     assert ends == {1} if fails else ends == {0, 1}
 
 
-def test_a_signal_at_any_step_of_a_rollback_to_the_older_broker(case, ready, tmp_path):  # noqa: F811
+def test_a_signal_at_any_step_of_a_rollback_to_the_older_broker(kind, case, ready, tmp_path):  # noqa: F811
     def prepare(h):
         assert upgrade(h)[0] == 0
         h.clock += 5
@@ -629,7 +771,7 @@ def after_power_cut(h, do):
 
 
 @pytest.mark.parametrize("fails", [False, True])
-def test_a_power_cut_at_any_step_is_mended_by_what_the_repeated_command_says(case, ready, tmp_path, fails):  # noqa: F811
+def test_a_power_cut_at_any_step_is_mended_by_what_the_repeated_command_says(kind, case, ready, tmp_path, fails):  # noqa: F811
     seen = set()
     for h in steps(case, ready, tmp_path, unhealthy if fails else lambda h: None):
         if not after_power_cut(h, upgrade):
@@ -648,10 +790,13 @@ def test_a_power_cut_at_any_step_is_mended_by_what_the_repeated_command_says(cas
             seen.add("back")
             continue
         else:
-            assert "To start it, in the source tree: podman-compose" in text and "--no-build" in text, text
-            env = settings(h)
-            h.run(["podman-compose", "up"], env=env)
-            assert is_at(h, env)
+            assert "To start it, in the source tree: " in text, text
+            assert ("--no-build" in text) == bool(settings(h)["SW_PULL"])
+            env, state = {k: v for k, v in settings(h).items() if v}, settings(h)
+            if word := re.search(r"in the source tree: SW_BROKER_IMAGE=(\S+) podman-compose", text):
+                env["SW_BROKER_IMAGE"] = word[1]
+            h.run(["podman-compose", "up"], env={"SW_IMAGE": OLD} | env)
+            assert is_at(h, state)
             assert upgrade(h)[0] == 0 and is_at(h, case.new)
             seen.add("start")
             continue
@@ -659,7 +804,7 @@ def test_a_power_cut_at_any_step_is_mended_by_what_the_repeated_command_says(cas
     assert seen == {"again", "back", "start"}
 
 
-def test_a_power_cut_at_any_step_of_a_rollback_is_mended_by_repeating_it(case, ready, tmp_path):  # noqa: F811
+def test_a_power_cut_at_any_step_of_a_rollback_is_mended_by_repeating_it(kind, case, ready, tmp_path):  # noqa: F811
     def prepare(h):
         assert upgrade(h)[0] == 0
         h.clock += 5
@@ -763,6 +908,22 @@ def test_a_backup_from_before_it_had_these_two_can_be_restored(h, case, lost):
     edit(lost, version=None, schema=None, image="signalweave:local")
     code, text = restore(h, lost, "--bundle", case.bundle.path)
     assert code == 0 and settings(h, "new.env") == case.new, text
+    assert "ATTENTION: this backup does not say from which commit" in text
+
+
+@pytest.mark.parametrize("own", ["registry.lan/mosquitto:2", "${MINE}", None])
+def test_a_broker_of_ones_own_is_not_replaced_without_a_word(h, case, lost, own):
+    text = (lost / "settings.env").read_text()
+    if own:
+        text = text.replace(case.old["SW_BROKER_IMAGE"], own)
+    (lost / "settings.env").write_text(text)
+    files = json.loads((lost / "backup.json").read_text())["files"]
+    files["settings.env"]["sha256"] = sha(text.encode())
+    edit(lost, files=files)
+    code, text = restore(h, lost, "--bundle", case.bundle.path)
+    assert code == 0 and settings(h, "new.env") == case.new, text
+    assert ("name a broker of your own" in text) == bool(own) and "does not say from which commit" not in text
+    assert (f"SW_BROKER_IMAGE={own}. The restored" in text) == (own == "registry.lan/mosquitto:2")
 
 
 def test_a_restore_from_a_damaged_bundle_makes_nothing(h, case, lost):

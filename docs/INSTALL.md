@@ -591,6 +591,10 @@ again with the setup command, first go back with the `git checkout` that the mes
 An older bundle is refused, and so is one whose source does not have the version that runs in its history. The images of before stay until you remove them.
 
 A server that was installed with internet can be updated in this way too, if its version is in the history of the bundle. From then on it downloads nothing without being asked.
+If that upgrade fails, or you go back later, the server has the broker and the settings of before again, and with them the right to download. The folder can name a newer broker than the one that then runs:
+the message says so, with the `git checkout` to do before you use the setup command. The bundle of the version that already runs changes nothing on such a server; the command says so.
+
+If git says that the folder is a *shallow clone* (made with `--depth`), the upgrade cannot compare the versions. It says so, and what helps.
 
 #### Restore a server without internet
 
@@ -601,7 +605,9 @@ A server that was installed with internet can be updated in this way too, if its
 python3 scripts/server_upkeep.py restore <backup> --bundle ~/signalweave-<version>
 ```
 
-Add `--bind` with this computer's address if it is another one than before. A bundle that is older than the backup is refused before anything is made. The rest is as in
+Add `--bind` with this computer's address if it is another one than before. A bundle that is older than the backup is refused before anything is made. Backups from before this function do not say from which commit the
+server was: then only the form of the database is compared, and a line with ATTENTION asks you to see for yourself that the bundle is not older. If the server had a broker of your own
+(`SW_BROKER_IMAGE`), the restored one gets that of the bundle, and a line says so. The rest is as in
 [Restore](DEPLOYMENT.md#restore).
 
 #### When the server gets internet

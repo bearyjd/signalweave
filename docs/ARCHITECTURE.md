@@ -2247,9 +2247,12 @@ Tried with podman 5.7.0 in empty stores; a layer swapped under an unchanged conf
 8. *An upgrade from a bundle changes both images, and going back puts both back.* `server_upkeep.py upgrade --bundle` checks as an install does, loads, and then takes the way of every upgrade. The three lines are
    written at once, so no cut leaves the settings with one image of each version. The new broker has to be healthy too. A failed upgrade, and a `rollback` to a backup whose settings name a bundle's broker, start the
    server with the broker of before. The image of that one is looked for before anything is stopped, and its name has the begin of its id. If it is gone, an upgrade stops there, and a `rollback` keeps the newer broker and says so. It is not asked whether this folder pins it, because
-   the folder is the newer one already. A server that was installed with internet has no such name for its broker: it keeps the new one, as an upgrade with internet does.
+   the folder is the newer one already. A server that was installed with internet has no such name for its broker, and the reference in the
+   newer folder can mean another image. So the upgrade gives the image that runs the name `localhost/signalweave-broker:<begin of its id>` before the switch, and `backup.json` has the whole id (`broker`, which
+   older programs ignore). Going back starts the server with that name and without a download, but writes the settings as they were, without the lines that were not there. What a later start by the setup
+   command would take instead is said, with the `git checkout` that makes the folder fit again; a line that this program prints to start such a server names the broker.
 9. *Never an older server on newer data.* The commit of the version that runs, or that made the backup, has to be in the history of the folder, which is that of the bundle, and the schema of the bundle's
-   image must not be lower. The schema alone does not say enough: not every change of the data has one. A version without a commit is refused for an upgrade; a backup that names none is compared by schema only.
+   image must not be lower. The schema alone does not say enough: not every change of the data has one. A version without a commit is refused for an upgrade; a backup that names none is compared by schema only, and that is said.
    On a server from a bundle `upgrade` refuses an older version also with `--image` or from a folder that was put back; only `rollback` goes back.
    For a restore this comes before secrets or a volume are made; `backup.json` has `version` for it, a key that older programs ignore, so the format stays 1.
 10. *The person moves the folder, not the command:* `git fetch` from `source.bundle` and `git merge --ff-only`. A command that replaced its own source would go on with the old program in memory and the new files on the disk, and an old
@@ -2263,7 +2266,7 @@ is documented and not built. Open as before: who holds a signing key.
 the pin names. *Going online by itself when an image is missing:* that is the silent fallback that this is against.
 
 **Limits.** amd64 and podman only; no arm64 broker id is recorded. Updates and restores were tried only with a simulated podman, not with real images. The older broker gets the queue that the newer one wrote: whether every version of
-mosquitto reads that was not checked. If it does not start, the way back ends with status 3; the nodes keep what core has not confirmed. For a first install the source that checks the bundle comes out of the bundle, so everything
+mosquitto reads that was not checked. Going back does not move the folder, so the older broker also runs with the newer folder's `mosquitto.secure.conf` and health check. If it does not start, the way back ends with status 3; the nodes keep what core has not confirmed. For a first install the source that checks the bundle comes out of the bundle, so everything
 hangs on the fingerprint. `source.bundle` is
 the history of the source, with the names and addresses of those who committed: what ADR-0039 says, that a bundle tells nothing about who made it, holds for the rest of it. `podman-compose up` by hand without `--no-build` would still build a missing server image, and a checkout from before this decision does not know the two
 settings. podman keeps the archive and a copy of its layers in `/var/tmp` while it loads, and can leave them there if it is killed. Ctrl-C ends it in the same way. Two in a row while an image is built can leave the folder with the exported source in the temporary folder.
