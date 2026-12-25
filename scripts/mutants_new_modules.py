@@ -64,8 +64,9 @@ TARGETS: dict[str, Target] = {
     "exporting": Target("apps/api/signalweave_api/exporting.py",
                         ("tests/test_event_history.py", "tests/test_event_export_large.py", "tests/test_reports.py")),
     "reports": Target("apps/core/signalweave_core/arrivals.py",
-                      ("tests/test_reports.py", "tests/test_lines_api.py", "tests/test_lines.py"),
-                      ("periods", "totals", "_in_parts")),
+                      ("tests/test_reports.py", "tests/test_lines_api.py", "tests/test_lines.py",
+                       "tests/test_place_limits.py"),
+                      ("periods", "totals", "_in_parts", "known_only")),
     "report_counts": Target("packages/analytics/signalweave_analytics/metrics.py", ("tests/test_reports.py",),
                             ("visits_by_day", "week_of", "weekly", "counted_again")),
     "restart_guard": Target("apps/edge/signalweave_edge/restart_guard.py",
@@ -75,7 +76,7 @@ TARGETS: dict[str, Target] = {
                        ("tests/test_lines.py", "tests/test_gaps_coverage.py", "tests/test_coverage.py",
                         "tests/test_coverage_viewer.py",
                         "tests/test_arrivals.py", "tests/test_coverage_shown.py", "tests/test_coverage_agree.py",
-                        "tests/test_reports.py")),
+                        "tests/test_reports.py", "tests/test_place_limits.py")),
     "cameras": Target("apps/core/signalweave_core/cameras.py",
                       ("tests/test_lines.py", "tests/test_gaps_coverage.py", "tests/test_cameras.py",
                        "tests/test_node_care_api.py",
@@ -172,7 +173,6 @@ TARGETS: dict[str, Target] = {
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
     "tokens": Target("apps/api/signalweave_api/tokens.py", ("tests/test_api_tokens.py",)),
     "places": Target("apps/api/signalweave_api/places.py", ("tests/test_place_limits.py",)),
-    "known_only": Target("apps/core/signalweave_core/arrivals.py", ("tests/test_place_limits.py",), ("known_only",)),
     "accounts": Target("apps/api/signalweave_api/auth.py", ("tests/test_second_step.py", "tests/test_api_tokens.py",
                                                             "tests/test_api.py", "tests/test_review_security.py",
                                                             "tests/test_place_limits.py"),
@@ -726,6 +726,7 @@ EQUIVALENT: dict[str, str] = {
         "it only saves the query: the days would be of time before the period, or none are found",
     "coverage:_Reader._vehicle_days:cmp:s.history.began <= max(self.since, s.expected.spans[0][0])#1":
         "it only saves the query: the days would be of time before the period, or none are found",
+    "coverage:_Reader._some_not_shown:const:64#1": "no name of a zone or a line is longer than 32",
     "coverage:_Reader._vehicles:cmp:first < end#1":
         "it adds a moment, and a moment has no length",
     "coverage:_Reader._site:cmp:self.since < self.until#1":
