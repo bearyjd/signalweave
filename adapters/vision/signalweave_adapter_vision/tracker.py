@@ -12,6 +12,7 @@ from datetime import datetime
 from signalweave_sdk import Reason, seconds_since
 
 from .detector import Detection
+from .lines import Counter, Walk
 from .zones import Zone, near, reaches
 
 log = logging.getLogger("signalweave.camera")
@@ -82,6 +83,7 @@ class Track:
     still: bool = field(default=False, repr=False)  # found at the last box of `after`, not where that one was going
     stayed: Track | None = field(default=None, repr=False)  # who is `after`, if this one ahead of it is not
     seen: list[tuple[Detection, datetime]] | None = field(default=None, repr=False)  # kept till it is known; none told
+    walk: Walk | None = field(default=None, repr=False)  # how it stands to the lines of the camera
 
     def ahead(self, seconds: float) -> tuple[float, float, float, float]:
         """Where the box would be by now if the object went on as before. Only for a track that has a speed."""
@@ -140,9 +142,9 @@ class Track:
 
 @dataclass(frozen=True)
 class Transition:
-    action: str  # entered | exited
+    action: str  # entered | exited | crossed_in | crossed_out
     track: Track
-    zone: str
+    zone: str  # or the line
     at: datetime
     dwell_s: float | None = None
     direction: str = "stationary"
@@ -187,6 +189,7 @@ class Tracker:
         self.guess = True
         # The names of those zones. None: nobody has said, so that every zone may be one.
         self.protected: frozenset[str] | None = None
+        self.lines = Counter([], min_hits=min_hits, min_span_s=self.min_span_s, max_age_s=max_age_s)
         self.tracks: list[Track] = []
         self.faults = 0  # in a row
         self._logged: float | None = None
@@ -356,7 +359,7 @@ class Tracker:
                 out.append(Transition("entered", t, zone, now, None, direction(t.origin, t.foot), view))
             t.zone, t.guessed = zone, t.unsure and zone is not None
         t.confirmed = t.confirmed or self._confirmed(t)
-        return out
+        return out + [Transition(c.way, t, c.line, c.at, view=view) for c in self.lines.look(t, now, expired)]
 
     def update(self, detections: list[Detection], now: datetime) -> list[Transition]:
         """What there is to report of this picture."""

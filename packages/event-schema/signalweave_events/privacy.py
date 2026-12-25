@@ -69,6 +69,8 @@ ATTENTION_SEVERITIES = frozenset({"error", "warning"})
 # what a sensor can be prepared as (`sensor.option`, ADR-0031): never a plugin, nor the sensor of enrolled devices
 OPTION_TYPES = frozenset({"camera", "gpsd", "sdr", "sim-vision", "sim-gps", "sim-sdr", "sim-weather"})
 
+MAX_LINES = 4  # that one camera counts at (ADR-0038)
+
 _TRACKED = {"track_id": TRACK, "direction": DIRECTIONS, "dwell_s": NUM}
 _VEHICLE = {**_TRACKED, "category": VEHICLES, "color": COLORS}
 _ANIMAL = {**_TRACKED, "category": ANIMALS}
@@ -92,12 +94,16 @@ EVENT_TYPES: dict[str, dict[str, Any]] = {
     "vision.animal.exited": _ANIMAL,
     "vision.package.entered": _TRACKED,
     "vision.package.exited": _TRACKED,
+    # somebody passed a line of this camera (ADR-0038). The line's name is the event's `zone`, and there is no more
+    **{f"vision.{kind}.{way}": {} for kind in ("person", "vehicle", "animal") for way in ("crossed_in", "crossed_out")},
     "sensor.health": {"state": frozenset({"ok", "degraded", "failed", "recovered", "disabled"}), "error": ERROR_TYPE,
                       "consecutive_failures": NUM, "started": BOOL, "poll_ms": NUM},
     # what this sensor is (shown in the dashboard) and the property zones it watches; never masks
     "sensor.adapter": {"adapter": LABEL, "version": VERSION, "synthetic": BOOL, "requires_hardware": BOOL,
                        "timestamp_precision_ms": NUM, "vision_events": BOOL, "vehicle_events": BOOL},
     "sensor.zones": {"polygon": NUMS},
+    # the lines it counts at, if it has any: how many there are, without a name, and the two points of each
+    "sensor.lines": {"count": NUM, "points": NUMS},
     # how the view of a camera compares with how it was. `for_s`: how long it had been so. `learned`: the first "ok"
     # after the view was learned anew, at the start of the node, because a person said that
     # it is right, or because the check had failed for a while
@@ -134,7 +140,7 @@ REQUIRED: dict[str, tuple[str, ...]] = {
     "sensor.option": ("option", "synthetic", "chosen"),
     "node.command": ("seq", "result"),
     "node.status": ("remote_settings", "commands_refused"),
-    **{t: ("track_id",) for t in EVENT_TYPES if t.startswith("vision.") and t != "vision.motion.detected"},
+    **{t: ("track_id",) for t in EVENT_TYPES if "track_id" in EVENT_TYPES[t]},
 }
 
 
@@ -197,6 +203,15 @@ def _polygon_ok(event: dict[str, Any]) -> bool:
     return bool(event.get("zone")) and isinstance(flat, list) and len(flat) >= 6 and len(flat) % 2 == 0
 
 
+def _line_ok(event: dict[str, Any]) -> bool:
+    """A line has a name and two points; how many there are has no name."""
+    metadata = event.get("metadata", {})
+    if event.get("zone"):
+        points = metadata.get("points")
+        return set(metadata) == {"points"} and isinstance(points, list) and len(points) == 4
+    return set(metadata) == {"count"} and type(metadata["count"]) is int and 0 <= metadata["count"] <= MAX_LINES
+
+
 def violation(event: dict[str, Any]) -> str | None:
     """Reason this event may not enter production storage, or None. `event` is schema-shaped."""
     metadata = event.get("metadata", {})
@@ -213,7 +228,9 @@ def violation(event: dict[str, Any]) -> str | None:
     allowed = EVENT_TYPES.get(event_type)
     if allowed is None:
         return "unregistered_event_type"
-    if event_type == "sensor.zones" and not _polygon_ok(event):
+    if event_type == "sensor.zones" and not _polygon_ok(event) or event_type == "sensor.lines" and not _line_ok(event):
+        return "unregistered_metadata"
+    if ".crossed_" in event_type and not event.get("zone"):  # at which line is all that it says
         return "unregistered_metadata"
     if (any(k not in allowed or not _value_ok(v, allowed[k]) for k, v in metadata.items())
             or any(metadata.get(k) is None for k in REQUIRED.get(event_type, ()))):

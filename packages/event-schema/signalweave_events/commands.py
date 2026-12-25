@@ -3,9 +3,9 @@
 A command is a JSON object signed with HMAC-SHA256 under a key shared by core and one node. The same
 `validate_settings` runs in the API, in core and on the node, so none of them trusts the others to have
 checked. The vocabulary is closed on purpose: it can switch adapters the node already has on or off and
-replace camera zones, and choose by name between settings that were prepared on the node (ADR-0031). It says which of
-these start a real sensor, and for which of them the zones were drawn. It cannot add adapters, name sources, change
-masks, the profile or retention.
+replace the zones and lines of cameras, and choose by name between settings that were prepared on the node (ADR-0031).
+It says which of these start a real sensor, and for which of them the zones and lines were drawn. It cannot add
+adapters, name sources, change masks, the profile or retention.
 """
 from __future__ import annotations
 
@@ -16,12 +16,15 @@ import math
 from datetime import datetime
 from typing import Any
 
-from .privacy import IDENTIFIER_RE, NAME, OPTION, ZONE
+from .privacy import IDENTIFIER_RE, MAX_LINES, NAME, OPTION, ZONE
 
 COMMAND_VERSION = 1
 MAX_COMMAND_BYTES = 16384
 MIN_KEY_LENGTH = 32
 MAX_ADAPTERS, MAX_ZONE_SETS, MAX_ZONES, MAX_POINTS = 16, 8, 16, 32
+MIN_LINE = 0.05  # a shorter line has no clear direction
+LINES_RULE = "lines: 0-4 of {name, two points in 0..1 that are at least 0.05 apart}, each name once"
+SAME_NAME = "a line needs another name than a zone of the same camera"
 MAX_CHOICES = 16  # sensors in one command
 # Two choices that are no prepared option: the sensor as the node's settings file has it, and no sensor at all.
 INSTALLED, ABSENT = "installed", "absent"
@@ -37,7 +40,7 @@ REVERT_REFUSALS = {"not_found": "No such settings change.",
                    "already_reverted": "This change was already reverted.",
                    "superseded": "A newer change touches the same sensors; revert that one first.",
                    "other_choice": "The sensor is something else now than what these zones were drawn for."}
-SETTING_KEYS = ("adapters", "zones", "options", "real", "zones_for", "was")
+SETTING_KEYS = ("adapters", "zones", "lines", "options", "real", "zones_for", "was")
 MAX_WAS = 50  # earlier numbers of one command
 _DOC_KEYS = {"v", "id", "node", "seq", "expires", "set"}
 
@@ -56,6 +59,24 @@ def _zone_ok(zone: Any) -> bool:
             and all(isinstance(p, list) and len(p) == 2 and all(_coord(v) for v in p) for p in poly))
 
 
+def lines_ok(lines: Any) -> bool:
+    """The lines of one camera. None at all is a list too, or the last one could not be taken away."""
+    if not isinstance(lines, list) or len(lines) > MAX_LINES:
+        return False
+    for line in lines:
+        if not isinstance(line, dict) or set(line) != {"name", "points"}:
+            return False
+        name, points = line["name"], line["points"]
+        if not isinstance(name, str) or not ZONE.fullmatch(name) or IDENTIFIER_RE.search(name):
+            return False
+        if not (isinstance(points, list) and len(points) == 2 and all(
+                isinstance(p, list) and len(p) == 2 and all(_coord(v) for v in p) for p in points)):
+            return False
+        if math.dist(*points) < MIN_LINE - 1e-9:  # 0.15 - 0.1 is a little less than 0.05
+            return False
+    return len({line["name"] for line in lines}) == len(lines)
+
+
 def option_name_ok(name: Any) -> bool:
     """A choice is a short label and nothing else: it names what the node has, and can hold no setting."""
     return isinstance(name, str) and OPTION.fullmatch(name) is not None and not IDENTIFIER_RE.search(name)
@@ -72,10 +93,11 @@ def validate_settings(settings: Any) -> str | None:
     if not isinstance(settings, dict) or not settings or not set(settings) <= set(SETTING_KEYS):
         return "unknown or empty settings"
     adapters, zones = settings.get("adapters", {}), settings.get("zones", {})
-    options = settings.get("options", {})
-    if not all(isinstance(part, dict) for part in (adapters, zones, options)) or not (adapters or zones or options):
-        return "adapters, zones and options must be non-empty objects"
-    if len(adapters) > MAX_ADAPTERS or len(zones) > MAX_ZONE_SETS or len(options) > MAX_CHOICES:
+    options, lines = settings.get("options", {}), settings.get("lines", {})
+    if not all(isinstance(part, dict) for part in (adapters, zones, options, lines)) or not (
+            adapters or zones or options or lines):
+        return "adapters, zones, lines and options must be non-empty objects"
+    if len(adapters) > MAX_ADAPTERS or max(len(zones), len(lines)) > MAX_ZONE_SETS or len(options) > MAX_CHOICES:
         return "too many entries"
     for sensor, name in options.items():
         if not isinstance(sensor, str) or not NAME.fullmatch(sensor):
@@ -88,18 +110,19 @@ def validate_settings(settings: Any) -> str | None:
     if not isinstance(real, list) or "real" in settings and not real or not all(
             isinstance(s, str) and s in options for s in real) or len(set(real)) != len(real):
         return "real lists sensors that an option is chosen for"
-    # which choice the zones were drawn for: only said for a sensor that has some, and `installed` if it is not said
+    # which choice the zones and lines were drawn for: only said for a sensor that has some, else it is `installed`
     drawn_for = settings.get("zones_for", {})
     if not isinstance(drawn_for, dict) or "zones_for" in settings and not drawn_for or not all(
-            s in zones and option_name_ok(name) for s, name in drawn_for.items()):
-        return "zones_for names the choice of sensors that zones are sent for"
+            (s in zones or s in lines) and option_name_ok(name) for s, name in drawn_for.items()):
+        return "zones_for names the choice of sensors that zones or lines are sent for"
     # the numbers under which this was sent before: the node does not carry out again what it did under one of them
     was = settings.get("was", [])
     if not isinstance(was, list) or "was" in settings and not was or len(was) > MAX_WAS or not all(
             type(n) is int and 0 < n < 2**63 for n in was):
         return "was lists the earlier numbers of this command"
     for sensor in options:
-        if sensor in adapters or sensor in zones:  # another choice has other zones, and nothing may switch it on
+        # another choice has other zones, and nothing may switch it on
+        if sensor in adapters or sensor in zones or sensor in lines:
             return "choose an option alone, without another change of the same sensor"
     for sensor, change in adapters.items():
         if not isinstance(sensor, str) or not NAME.fullmatch(sensor):
@@ -114,6 +137,13 @@ def validate_settings(settings: Any) -> str | None:
         names = [z["name"] for z in listed]
         if len(set(names)) != len(names):
             return "zone names must be unique"
+    for sensor, listed in lines.items():
+        if not isinstance(sensor, str) or not NAME.fullmatch(sensor):
+            return "bad sensor id"
+        if not lines_ok(listed):
+            return LINES_RULE
+        if {line["name"] for line in listed} & {z["name"] for z in zones.get(sensor, [])}:
+            return SAME_NAME
     return None
 
 

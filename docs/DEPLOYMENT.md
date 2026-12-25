@@ -860,6 +860,7 @@ model = "/models/yolox_nano.onnx"      # scripts/fetch_model.py
 preview_path = "/data/preview.jpg"     # optional; also set SW_PREVIEW_PATH for the API (same host)
 zones = [{ name = "driveway", polygon = [[0, 0.5], [1, 0.5], [1, 1], [0, 1]] }]
 masks = [{ name = "neighbour", polygon = [[0, 0], [0.2, 0], [0.2, 1], [0, 1]] }]
+# lines = [{ name = "gate", points = [[0.3, 0.6], [0.8, 0.6]] }]  # count in and out (experimental; see below)
 
 [[adapter]]
 type = "sdr"
@@ -886,6 +887,35 @@ video), from the frames' timestamps. Video files are still processed one frame p
 defaults to 0 for them and the motion model is not timed). Stopping the
 node, or switching a camera off from the dashboard, can wait up to 2.2 s per camera for a detection or a model load
 to end. Experimental.
+
+### Counting at a line (experimental)
+
+A camera with `detector = "yolox"` can count who crosses a line, and which way (ADR-0038). Nothing is counted until somebody defines a line. The editor cannot draw
+one yet: write `lines` in `edge.toml`, or let an admin send them, `POST /api/nodes/<node>/settings` with
+`{"lines": {"porch": [{"name": "gate", "points": [[0.3, 0.6], [0.8, 0.6]]}]}}`. That replaces all lines of the camera; `[]` takes them away.
+`GET /api/lines` (operators) shows what each camera reports. Upgrade the server before the nodes.
+- **In** is towards your right hand if you go from the first point to the second in the picture. The line above, from left to right, counts "in" for
+  who comes down the picture. Swap the points to swap in and out.
+- 0 to 4 lines a camera, each at least 0.05 long, named like a zone and not like a zone of that camera. The feet have to go over the line itself, not past its ends.
+- **Turning back counts as neither.** Someone counts once they were clearly on the other side for about 1.8 s, or were last seen there. The time is that of the step over the line.
+- **Where to put it.** People need to be seen for about a second before the line and after it, so keep it away from the edge of the picture and from doors. Who is first seen
+  just before the line, or passes the whole picture in under about 2 s, is mostly missed. Below about 5 pictures a second most are missed.
+- **Keep it away from what is hidden.** Near a privacy mask or a masked zone the camera counts only who cannot be in it, and it can never tell whose feet are out of
+  sight. So a line **above** such a place in the picture (nearer to the top) counts nobody if the place is as wide as the way. Beside or below the place it misses about half of
+  those who come out of it or go into it, more of those who go in. Then "in" and "out" do not match. The node's log says once that a line is at such a place; the dashboard does not.
+- **Not where people stand.** Several who stand about at the line and hide each other are told as passages again and again. So is who was last seen just beyond the line and
+  went back unseen. A change of the lines, a stop or a fault loses who is on the way over.
+- **Put the line where the feet are visible.** Legs that are out of sight for part of the way (a parked car, a hedge, a counter) give false passages. Somebody with a pushchair behind a hedge nearly always does.
+- A line that goes up and down in the picture does better than a level one where people walk to and fro along it.
+- Who turns, sits down or gets up just at the line may be missed. Who goes away and turns there may be told only when they leave the picture, with the right time. A stop, a fault or new lines before that lose it.
+- A shadow is allowed for beside a hidden place. A strong reflection, or a box that shows one side of somebody at the edge, is not: it can still make a crossing of somebody who stayed in the hidden place.
+- The summary (`GET /api/summary`, `lines`) has for each line the total, today and each day. The events are in History, and an alert rule can name a line.
+  Viewers read 0, and not "not known", for the time before the line was drawn.
+- **In minus out is not the number inside.** Every passage that was missed stays in that sum. SignalWeave does not show it.
+- An older server refuses these events, and what it refused is lost. If you go back to one: delete rules for a line first, and `sensor.lines` events too, because the old server shows
+  those to viewers.
+
+All of this was tried with made-up boxes only. Do a count of your own at the line before you rely on it.
 
 `view_checks` takes any of `"frozen"`, `"blocked"` and `"moved"`.
 

@@ -247,7 +247,7 @@ OBSERVED = {
     "presence.enrolled_device": {"enrollment_ref": "phone", "present": False},
     "vision.motion.detected": {"area_fraction": 0.3},
     "sensor.view": {"view": "dark"},  # its end tells when a light was switched on
-    **{kind: {"track_id": "marked"} for kind in EVENT_TYPES
+    **{kind: {"track_id": "marked"} if "track_id" in EVENT_TYPES[kind] else {} for kind in EVENT_TYPES
        if kind.startswith("vision.") and kind != "vision.motion.detected"}}
 
 
