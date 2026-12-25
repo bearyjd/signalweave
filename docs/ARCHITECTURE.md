@@ -1970,8 +1970,9 @@ the line or turn back on it. And near a masked place a wrong lower edge would te
    without a name.
 6. *Events.* Six types, `vision.{person,vehicle,animal}.crossed_{in,out}`, with the name of the line, no metadata, and always the confidence 1: that of the sighting could be the
    very one of "entered" or "exited". So a crossing carries no track number. It is not anonymous for that: where few people pass, its time still links it to a visit. `sensor.lines`
-   describes the lines, only if a camera has some: first how many, before the zones, then each. A report that was cut off even before that looks like one of a camera without lines,
-   as one that was cut off looks like one with fewer zones. Without a line every event is as before. They are no arrivals: no existing count takes them.
+   describes the lines: first how many, before the zones, then each. A camera that can count at lines and has none says 0 (changed with the editor, item 10). A report that was cut
+   off even before that looks like one of a node that is too old for lines, as one that was cut off looks like one with fewer zones. Without a line every other event is as before.
+   Passages are no arrivals: no existing count takes them.
 7. *Settings.* `lines` is a key of the settings command like `zones`: signed, checked as a whole before anything is applied, kept by the node, and reverted in the same way. A
    camera has no zone and line of one name. Consent, Forget, viewers and the changes of the setup treat a line as they treat a zone. The server is not told that a name is masked.
    But the node refuses such a name with `invalid_setting`, so an admin who tries names can guess that one is taken or masked, as with zones. The server refuses to go back to zones
@@ -1980,8 +1981,34 @@ the line or turn back on it. And near a masked place a wrong lower edge would te
    reported a line. A deletion or a refusal of passages alone makes no visit "not known" (`crossings_only` in the record of Forget). For viewers a Forget counts as it did before,
    also if it took passages alone: what it took may have been in a zone of that name that they are not shown. A deletion by a wider prefix, such as `vision.person.`, makes the
    visits not known also where it met passages only: it errs on the safe side. If the name of a zone goes to a line of the same camera, a viewer's report still shows the old
-   visits, with nothing watched and `no_camera`. Viewers are not told when a line was drawn: for the time before it they read 0.
+   visits, with nothing watched and `no_camera`. The other way round, if a line becomes a zone of the same name, viewers still get the old passages: the name is shown to them now. Viewers are not told when a line was drawn: for the time before it they read 0.
 9. *The version of the camera stays 0.0.3*: no count without a line moves.
+10. *The editor* (`static/lines.js`) offers a line only for a camera that says how many it has, 0 included (`GET /api/lines/cameras`). It cannot tell "no lines" from "too old" by
+    anything else: a node does not send its version, and the version of the camera did not change. For the comparison of two reports a count of 0 is the same as none, so the zones
+    stay certain over an update. It is an event of its own because an older core refuses a whole event with a field it does not know: a new field in `node.status` or
+    `sensor.adapter` would lose that whole report, and this loses only itself. Only what was changed is sent, so a node that is too old still takes zones.
+    The change replaces all lines or zones, so it may only start from what is known. `GET /api/zones/drawn` gives the editor what one camera has, with a stamp for zones and one
+    for lines: a hash over the camera, the names and the points to four digits. The editor sends the stamps back (`started_from`, never sent to the node). The server works them out
+    again under the write lock and refuses with 409 if they differ. A stamp and not the shapes: with them, 16 zones of 32 corners would no longer fit in a request (16 KB).
+    Only what the asker was shown goes into it, so it tells nothing more. It is the same for every account and after a restart.
+    *Not known is not none.* There is no stamp, and the editor does not open, while a camera has been silent for two hours, while its report is not certain, and while somebody
+    else's change has no answer. A change that was sent is settled by the node's answer, or by a report that the node made after the change ran out. A report from before that, also
+    one that comes late out of the node's store, settles nothing: the node may have carried the change out after it. The time is that of the node's clock, by which it judges
+    whether a change ran out, and not later than the report came. The same goes for a change that a switch-off took the place of ("Replaced"): it may have been carried out before.
+    A change that ran out and was never sent does not count. A camera that reported that it has none gets its first one. A report that names less than the one before counts only
+    once the node sent something after it: the rest could be on its way.
+    *One's own change without an answer* is what the editor starts from: it shows it and says so. Two windows of one person are therefore told apart too: the second is refused.
+    The report of a change comes before the node's answer to it, so a change is waiting or reported, never neither. All this holds for zones as well, which had the same holes.
+    A client that sends no stamps is served as before.
+    *On the map* "in" and "out" are texts of their own, each with its whole box on its side of its line, off every arrow, line and other text. They are placed for all
+    lines of the map together: an arrow touches no other line, the word nearest to its head is its own "in", and each word is nearer to its own arrow than to any other. An arrow
+    and its "in" come together or not at all, and "out" only with them. Lines without an arrow are named below the map, with the direction in words.
+    The name of a line gives way to them: it is moved, shortened or left out, and the list has it whole. The boxes are measured in the browser, anew for each width and
+    size of the letters.
+11. *Figures.* Lines have their own tables on the Overview (today) and in Activity (90 days), with the watched time beside them; a viewer gets the numbers without it, as with zones.
+    In the CSV report they are rows of their own (`area` is `line`), after the zones. The four counts of visits are empty there. The passages stand in six columns after the last of
+    before, and only in a file with a line: no row or column that somebody reads today changes its place or its value.
+    `provenance` of the summary counts passages apart (`passages`), and `mixed` is true for them too, so that real and simulated ones are not added up unsaid.
 
 **Measured, made-up tracks only.** `scripts/line_cases.py` with the real tracker, 100 runs of each case (10 of those with 10 minutes), in percent, easy / hard. Right: exactly the
 right counts. False: a passage was told that did not happen. Easy: boxes shake by 2% and 5% of the sightings are missing; hard: 5% and 15%. This says nothing about a real camera.
@@ -2108,8 +2135,9 @@ Looking up a fifth instead of a tenth costs the 27% that a line 0.1 below a zone
 walks towards the zone is missed more often than who comes from it: what was seen is forgotten before the 1.8 s are over.
 
 **Rejected.** *Leave out only a foot that is in the zone:* see above. *Tell of a passage at the step over the line:* who sways on it counts again and again. *A `track_id` in the
-event:* it would tie the passage to a visit, and nothing needs it. *In minus out as "inside":* every miss stays in that sum. *A report of no lines from every camera:* it would
-change what every camera sends, and an older core would refuse it.
+event:* it would tie the passage to a visit, and nothing needs it. *In minus out as "inside":* every miss stays in that sum. *A version number of the
+node, to tell which can count at lines:* more than the question needs, and a motion camera of a new node cannot either. (A report of no lines from every camera was rejected here at
+first, because an older core refuses it. It is what the editor goes by now: one refused event an hour, and no figure changes, tried with the core of before ADR-0038.)
 
 **Limits.** Made-up boxes are not a detector. Who is first seen just before the line, is out of sight for longer than the tracker waits, or passes in under about 2 s is missed. At
 2 pictures a second nearly everybody is. If the feet are out of sight all the time, the count goes by what is seen of the body.
