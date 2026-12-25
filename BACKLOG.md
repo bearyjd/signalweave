@@ -101,6 +101,9 @@
   less than 0.05 of the frame. Unconfirmed: the real run's per-event data was deleted with the database; rerun
   `pi_quickstart.py --camera` (it now keeps `camera-events.jsonl`) with timed walk-bys and `camera_report.py`.
   Since ADR-0036 a track is also looked for where its own speed leads, so one missed detection no longer ends it. The first two boxes must still overlap.
+- [ ] Lines (ADR-0038): draw them in the editor, show them in tables, reports and the CSV, and word the coverage reason `zone_not_reported` for a line. The editor cannot tell a camera
+  without lines from a node that is too old for them: neither sends `sensor.lines`.
+- [ ] Lines: count at a real camera, by hand and by the line. All numbers in ADR-0038 come from made-up boxes. The count check (ADR-0030) knows zones only.
 - [ ] Camera: do count checks at a real camera with people who pass sideways, before and after ADR-0036 (camera software 0.0.2 and 0.0.3). Zone counts are
   expected to go up where people pass quickly one at a time, and down where several are in view. Look at doors, and at one person who goes
   to a door and comes out again within five seconds (now two visits, before one). At a busy place count who is missed and who is counted twice
