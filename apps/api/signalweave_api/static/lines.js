@@ -47,7 +47,8 @@ const newLine = (n) => { const y = inPicture(0.45 + 0.1 * (n % LINE_LIMIT)); ret
 
 // Where things are drawn, in the units of a picture of W by H. `reach`: how far a finger's place reaches from its middle.
 // That place lies beside the end, so that a finger does not cover it: further out along the line, or, where the picture
-// ends there, on the side with more room.
+// ends there, on the side with more room. The arrow is shorter where the picture ends, and a word stands on its own side
+// of the line or nowhere: `tip` or a word is null if there is no room for it.
 function lineDrawing(points, W, H, reach) {
   const at = points.map(([x, y]) => [x * W, y * H]), [nx, ny] = inwards(points, W, H);
   const middle = [(at[0][0] + at[1][0]) / 2, (at[0][1] + at[1][1]) / 2], along = [ny, -nx];  // from the first to the second
@@ -59,9 +60,13 @@ function lineDrawing(points, W, H, reach) {
     const places = [out, [nx, ny], [-nx, -ny], [-out[0], -out[1]]].map((way) => from(p, way, reach));
     return places.find(inside) ?? held(from(p, [W / 2 - p[0], H / 2 - p[1]].map((v) => v / (Math.hypot(W / 2 - p[0], H / 2 - p[1]) || 1)), reach));
   });
-  const tip = from(middle, [nx, ny], 34), back = from(tip, [nx, ny], -9);
-  return { at, middle, tip, grips, barbs: [from(back, along, 6), from(back, along, -6)],
-    words: [held(from(middle, [nx, ny], 52)), held(from(middle, [nx, ny], -24))] };
+  const fits = ([x, y], edge) => x >= edge && x <= W - edge && y >= edge && y <= H - edge;
+  const long = [34, 28, 22, 16, 10].find((by) => fits(from(middle, [nx, ny], by), 2)) ?? 0, back = from(middle, [nx, ny], long - 9);
+  const far = Math.hypot(at[1][0] - at[0][0], at[1][1] - at[0][1]) / 2, beside = [26, 60, 100, 150, 220, 300].filter((t) => t < Math.max(far, 101));
+  const word = (side, first) => [[0, first], ...beside.flatMap((t) => [30, 24, 18].flatMap((by) => [[t, by], [-t, by]]))]
+    .map(([t, by]) => from(from(middle, along, t), [nx, ny], side * by)).find((p) => fits(p, 14)) ?? null;
+  return { at, middle, tip: long ? from(middle, [nx, ny], long) : null, grips,
+    barbs: long ? [from(back, along, 6), from(back, along, -6)] : [], words: [word(1, 52), word(-1, 24)] };
 }
 
 // Why this name cannot be given. A camera's zones and lines share their names.

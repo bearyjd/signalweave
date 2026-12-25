@@ -1589,8 +1589,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                     c: CoreService = Depends(core)):
         """The zones and lines of one camera to draw on, all of one moment, with the `stamps` that a change of them is
         sent with (`started_from`). A kind of which it is not known what the camera has is in `unknown` and has no
-        stamp. A kind in `sent` is what the asker sent last: the node has not answered yet."""
+        stamp. A kind in `sent` is what the asker sent last: the node has not answered yet. 404 for a sensor that no
+        node has described."""
         with c.snapshot():
+            if (node, sensor) not in c.latest_sensor_adapters():
+                raise HTTPException(404, "unknown sensor on that node")
             return drawn_now(c, node, sensor, who["name"])
 
     @app.get("/api/zones/presets")

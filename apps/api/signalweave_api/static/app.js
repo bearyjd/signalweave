@@ -144,8 +144,9 @@ function drawLine(s, line, i, W, H) {
   const place = () => {
     const d = lineDrawing(line.points, W, H, reach), xy = (n, [x, y], a = "x", b = "y") => { n.setAttribute(a, x); n.setAttribute(b, y); };
     for (const n of [edge, stroke]) { xy(n, d.at[0], "x1", "y1"); xy(n, d.at[1], "x2", "y2"); }
-    arrow.setAttribute("d", `M${d.middle}L${d.tip}M${d.barbs[0]}L${d.tip}L${d.barbs[1]}`);
-    words.forEach((t, w) => xy(t, d.words[w]));
+    arrow.setAttribute("d", d.tip ? `M${d.middle}L${d.tip}M${d.barbs[0]}L${d.tip}L${d.barbs[1]}` : "");
+    words.forEach((t, w) => { t.setAttribute("display", d.words[w] ? "inline" : "none"); if (d.words[w]) xy(t, d.words[w]); });
+    words[0].textContent = d.words[1] ? "in" : `in · ${name}`;  // the name stands with "out", if that has room
     ends.forEach(({ h, grip, dot }, e) => {
       xy(grip, d.grips[e], "cx", "cy"); xy(dot, d.at[e], "cx", "cy");
       h.setAttribute("aria-valuenow", Math.round(line.points[e][0] * 100)); h.setAttribute("aria-valuetext", sayPlace(line.points[e]));
@@ -1397,7 +1398,7 @@ function drawCommandTables(nodes, commands, pushes) {
       const td = el("td");
       if (c.revertable) {
         const b = el("button", "Revert", "quiet"); b.type = "button"; b.onclick = () => revertPush(c); td.append(b);
-      }
+      } else if (c.result === "applied" && c.no_previous) td.append(el("span", "No Revert: it was not known what this replaced.", "muted"));
       row.push(td);
     }
     return row;

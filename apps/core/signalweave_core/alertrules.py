@@ -465,8 +465,8 @@ class AlertRules:
         return max(parse_ts(last.received), parse_ts(newest.ts)) < since
 
     def heard_lately(self, now: datetime) -> dict[tuple[str, str], tuple[datetime, bool]]:
-        """Of each camera that said within `REPORT_LAG` which zones and lines it has: when its last report came, and
-        whether that is all here. It may not be if it names less than the one before and the node has sent nothing
+        """Of each camera that said within `REPORT_LAG` which zones and lines it has: when it made its last report,
+        and whether that is all here. It may not be if it names less than the one before and the node has sent nothing
         since. Of any other camera it is not known: it may have some, and none is shown."""
         out = {}
         for (node, sensor), by_time in self._reports(self._zones_from(now), arrived=True).items():
@@ -478,7 +478,9 @@ class AlertRules:
                 self._said(node, sensor, listed[-2]).keys() <= self._said(node, sensor, last).keys())
             whole = not less or self.db.execute("SELECT 1 FROM events WHERE node_id=? AND rowid>? LIMIT 1",
                                                 (node, last.last)).fetchone() is not None
-            out[node, sensor] = parse_ts(last.received), whole
+            # by the node's clock, by which it judges whether a command ran out; not later than it came, because a
+            # clock that was ahead may have been put back since
+            out[node, sensor] = min(parse_ts(last.ts), parse_ts(last.received)), whole
         return out
 
     def lines_offered(self, now: datetime) -> set[tuple[str, str]]:

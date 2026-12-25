@@ -553,7 +553,7 @@ def test_a_camera_is_known_while_it_reports_and_when_its_last_report_is_all_here
     assert heard(minutes=180) == (site.ago(minutes=300), True)  # two hours are not yet too long
     assert heard(minutes=179) is None
     site.report(30, "Porch", "Drive", arrived=20)
-    assert heard() == (site.ago(minutes=20), True)  # when it came, not when it was made
+    assert heard() == (site.ago(minutes=30), True)  # when it was made, not when it came
     site.report(10, "Drive")
     assert heard() == (site.ago(minutes=10), False)  # Porch was masked, or it is on its way
     site.ok(9, node="other")
@@ -563,10 +563,10 @@ def test_a_camera_is_known_while_it_reports_and_when_its_last_report_is_all_here
     site.report(5, "Drive", "Gate")
     assert heard() == (site.ago(minutes=5), True) and heard("b-cam") is None
     site.report(150, "Drive", "Gate", sensor="b-cam", arrived=3)
-    assert heard("b-cam") == (site.ago(minutes=3), True)  # late, but it came just now
+    assert heard("b-cam") == (site.ago(minutes=150), True)  # it came just now, so the camera is not silent
     site.report(200, "Drive", "Gate", sensor="c-cam", arrived=160)
     site.report(100, "Drive", "Gate", sensor="c-cam", arrived=150)
-    assert heard("c-cam") == (site.ago(minutes=150), True)  # by the later of the two clocks, as for the map
+    assert heard("c-cam") == (site.ago(minutes=150), True)  # a clock that is ahead
     site.report(2, "Drive", "Gate", sensor="d-cam")
     site.report(1, "Drive", sensor="d-cam")
     assert heard("d-cam") == (site.ago(minutes=1), False)  # with only two reports as well

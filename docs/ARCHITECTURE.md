@@ -1992,8 +1992,11 @@ the line or turn back on it. And near a masked place a wrong lower edge would te
     again under the write lock and refuses with 409 if they differ. A stamp and not the shapes: with them, 16 zones of 32 corners would no longer fit in a request (16 KB).
     Only what the asker was shown goes into it, so it tells nothing more. It is the same for every account and after a restart.
     *Not known is not none.* There is no stamp, and the editor does not open, while a camera has been silent for two hours, while its report is not certain, and while somebody
-    else's change has no answer. A change that ran out counts as without an answer until the camera reports again: the node may have carried it out. A camera that reported that
-    it has none gets its first one. A report that names less than the one before counts only once the node sent something after it: the rest could be on its way.
+    else's change has no answer. A change that was sent is settled by the node's answer, or by a report that the node made after the change ran out. A report from before that, also
+    one that comes late out of the node's store, settles nothing: the node may have carried the change out after it. The time is that of the node's clock, by which it judges
+    whether a change ran out, and not later than the report came. The same goes for a change that a switch-off took the place of ("Replaced"): it may have been carried out before.
+    A change that ran out and was never sent does not count. A camera that reported that it has none gets its first one. A report that names less than the one before counts only
+    once the node sent something after it: the rest could be on its way.
     *One's own change without an answer* is what the editor starts from: it shows it and says so. Two windows of one person are therefore told apart too: the second is refused.
     The report of a change comes before the node's answer to it, so a change is waiting or reported, never neither. All this holds for zones as well, which had the same holes.
     A client that sends no stamps is served as before.

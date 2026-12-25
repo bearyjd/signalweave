@@ -8,8 +8,11 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from signalweave_core import cameras
+from signalweave_core.alertrules import AlertRules
+from signalweave_core.mqtt_ingest import publish_commands
 from signalweave_core.privacy_surface import forget, forget_count
-from signalweave_core.service import CoreService
+from signalweave_core.service import CoreService, sort_key
+from signalweave_events import format_ts
 from signalweave_events.commands import SAME_NAME
 
 pytest.importorskip("fastapi")
@@ -422,12 +425,24 @@ def test_the_largest_change_that_is_allowed_can_be_sent_with_its_stamps(site):
     push(admin, drawn_from({"zones": {"a-cam": zones(0.2)}}, opened["stamps"]), 200)
 
 
-def queued(site, who, minutes, answer=None):
-    """A change of both kinds, sent `minutes` ago: Yard and Side."""
+def queued(site, who, minutes, answer=None, sent=0):
+    """A change of both kinds, given `minutes` ago: Yard and Side. `sent`: how many minutes ago core sent it
+    (0: at once, None: never)."""
     seq = site.core.queue_command("pi", {"zones": {"a-cam": [YARD]}, "lines": {"a-cam": [SIDE]}},
                                   site.ago(minutes=minutes), who)
+    if sent is not None:
+        site.core.mark_published("pi", seq, site.ago(minutes=sent or minutes))
     if answer:
         site.core.fail_command("pi", seq, "test", site.now)
+    return seq
+
+
+def in_front(site, *minutes, answered=False):
+    """Changes of another camera, each given so many minutes ago, that the next one has to wait for."""
+    for m in minutes:
+        seq = site.core.queue_command("pi", {"zones": {"b-cam": [YARD]}}, site.ago(minutes=m), "third")
+        if answered:
+            site.later.append(lambda seq=seq: site.core.fail_command("pi", seq, "test", site.now))
 
 
 def both(s, minutes, **kw):
@@ -442,7 +457,7 @@ def cut_off(s):
 
 # what was done to the camera, then for zones and for lines: what is shown, and why no change can start from it
 STATES = {
-    "never reported": (lambda s: None, ([], "silent"), ([], "silent")),
+    "never reported": (lambda s: None, None, None),
     "new, with none": (lambda s: report(s, 0, count=0), ([], None), ([], None)),
     "new, too old for lines": (lambda s: report(s, 0), ([], None), ([], "unsaid")),
     "has some": (lambda s: both(s, 0), (["Drive"], None), (["Gate"], None)),
@@ -470,22 +485,63 @@ STATES = {
                                            (["Drive"], "waiting"), (["Gate"], "waiting")),
     "another's ran out, reported since": (lambda s: (both(s, 100), queued(s, "second", 80), both(s, 10)),
                                           (["Drive"], None), (["Gate"], None)),
+    # it was given before the last report and sent after it: the front one was answered 65 minutes ago
+    "another's waited, was sent and ran out": (
+        lambda s: (in_front(s, 111, answered=True), queued(s, "second", 110, sent=65), both(s, 100)),
+        (["Drive"], "waiting"), (["Gate"], "waiting")),
+    "own waited, was sent and ran out": (
+        lambda s: (in_front(s, 111, answered=True), queued(s, "admin", 110, sent=65), both(s, 100)),
+        (["Yard"], None), (["Side"], None)),
+    "another's was sent, reported while it ran": (
+        lambda s: (in_front(s, 111, answered=True), queued(s, "second", 110, sent=65), both(s, 30)),
+        (["Drive"], "waiting"), (["Gate"], "waiting")),
+    "another's waited and ran out, reported since": (
+        lambda s: (in_front(s, 111, answered=True), queued(s, "second", 110, sent=65), both(s, 2)),
+        (["Drive"], None), (["Gate"], None)),
+    "another's waits behind one that ran out": (
+        lambda s: (both(s, 100), in_front(s, 90), queued(s, "second", 85, sent=None)),
+        (["Drive"], "waiting"), (["Gate"], "waiting")),
+    "own waits behind one that ran out": (
+        lambda s: (both(s, 100), in_front(s, 90), queued(s, "admin", 85, sent=None)),
+        (["Yard"], None), (["Side"], None)),
+    "another's was never sent and ran out": (
+        lambda s: (both(s, 115), in_front(s, 130), queued(s, "second", 125, sent=None)),
+        (["Drive"], None), (["Gate"], None)),
+    "own was never sent and ran out": (
+        lambda s: (both(s, 115), in_front(s, 130), queued(s, "admin", 125, sent=None)),
+        (["Drive"], None), (["Gate"], None)),
 }
 
 
 @pytest.mark.parametrize("restarted", [False, True])
+@pytest.mark.parametrize("closed", [False, True])
 @pytest.mark.parametrize("state", STATES)
-def test_the_editor_starts_only_from_what_is_known(tmp_path, monkeypatch, state, restarted):
+def test_the_editor_starts_only_from_what_is_known(tmp_path, monkeypatch, state, closed, restarted):
     """Every state of a camera: what the editor is given, and that a change is taken only from a stamp of it. "None" is
-    never said of a camera of which it is not known."""
+    never said of a camera of which it is not known. `closed`: core has gone over its commands, as it does every few
+    seconds, and closed those that ran out."""
     now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0) - timedelta(days=1)
     stop_clock(monkeypatch, now)
     s = Site(tmp_path, now)
     s.store("sensor.adapter", 30 * 1440, adapter="yolo", synthetic=False, vision_events=True, sensor="b-cam")
     s.status(200)
     setup, *wanted = STATES[state]
+    s.later = []
     setup(s)
+    for answer in s.later:
+        answer()
+    if closed:
+        s.core.due_commands(now)
+        assert not s.core.db.execute("SELECT 1 FROM node_commands WHERE state='pending' AND expires<=?",
+                                     (sort_key(format_ts(now)),)).fetchall()
     admin, new = s.client("admin"), {"zones": {**YARD, "name": "Porch"}, "lines": {**SIDE, "name": "Door"}}
+    if state == "never reported":
+        for node, sensor in (("pi", "a-cam"), ("nobody", "b-cam")):
+            assert admin.get("/api/zones/drawn", params={"node": node, "sensor": sensor}).status_code == 404
+        for kind in new:
+            push(admin, drawn_from({kind: {"a-cam": [new[kind]]}}, {kind: stamp_of_none(kind)}), 422)
+        s.core.close()
+        return
     opened = drawn(admin)
     if restarted:
         s.core.close()
@@ -499,7 +555,7 @@ def test_the_editor_starts_only_from_what_is_known(tmp_path, monkeypatch, state,
         assert shown is None or [x["name"] for x in opened[kind]] == shown
         change = {kind: {"a-cam": [new[kind]]}}
         for guess in ("", stamp_of_none(kind)) if why else ("",):
-            push(admin, drawn_from(change, {kind: guess}), 422 if state == "never reported" else 409)
+            push(admin, drawn_from(change, {kind: guess}), 409)
         if why is None:
             push(admin, drawn_from(change, opened["stamps"]), 200)
     s.core.close()
@@ -507,7 +563,12 @@ def test_the_editor_starts_only_from_what_is_known(tmp_path, monkeypatch, state,
 
 def stamp_of_none(kind):
     """The stamp of a-cam with nothing drawn, as a camera with none gets it."""
-    said = json.dumps(["pi", "a-cam", kind, []]).encode()
+    return stamp_of(kind, [])
+
+
+def stamp_of(kind, shapes):
+    points = {"zones": "polygon", "lines": "points"}[kind]
+    said = json.dumps(["pi", "a-cam", kind, sorted([x["name"], x[points]] for x in shapes)]).encode()
     return hashlib.sha256(said).hexdigest()[:32]
 
 
@@ -536,9 +597,135 @@ def test_lines_of_a_silent_camera_are_not_put_back_as_none(tmp_path, monkeypatch
     both(s, 180)
     seq = push(s.client("admin"), {"lines": {"a-cam": [SIDE]}}, 200)["seq"]
     [command] = [c for c in s.client("admin").get("/api/commands").json() if c["seq"] == seq]
-    assert not command.get("revertible"), command
+    assert command["revertable"] is False and command["no_previous"] is True, command
     assert s.core.db.execute("SELECT previous FROM node_command_meta WHERE seq=?", (seq,)).fetchone() in (None, (None,))
     s.core.close()
+
+
+def running(site, tmp_path, since, until):
+    """Core goes over its commands and sends what is due, every minute, as it does while it runs."""
+    (tmp_path / "pi.key").write_text("k" * 64)
+    for minutes in range(since, until - 1, -1):
+        publish_commands(site.core, tmp_path, lambda topic, body: None, site.ago(minutes=minutes))
+
+
+def answered(site, seq, result="applied"):
+    site.store("node.command", 0, sensor="pi-supervisor", seq=seq, result=result)
+
+
+@pytest.fixture
+def bare(tmp_path, monkeypatch):
+    now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    stop_clock(monkeypatch, now)
+    s = Site(tmp_path, now)
+    s.status(200)
+    yield s
+    s.core.close()
+
+
+def test_a_change_that_ran_out_is_not_taken_for_undone_while_its_report_is_on_its_way(bare, tmp_path):
+    admin, change = bare.client("admin"), {"lines": {"a-cam": [TURNED]}}
+    for minutes in (240, 180, 120, 75):
+        both(bare, minutes)
+    seq = bare.core.queue_command("pi", {"lines": {"a-cam": [GATE, SIDE]}}, bare.ago(minutes=70), "second")
+    running(bare, tmp_path, 70, 1)
+    old = {"lines": stamp_of("lines", [GATE])}
+    assert bare.core.commands()[0]["state"] == "expired" and drawn(admin)["unknown"] == {"lines": "waiting"}
+    push(admin, drawn_from(change, old), 409)
+    both(bare, 30, arrived=1)  # out of the node's store: what it did later can be behind it
+    assert drawn(admin)["unknown"] == {"lines": "waiting"}
+    push(admin, drawn_from(change, old), 409)
+    bare.report(0, "Drive")
+    for name, points in ((None, None), ("Gate", POINTS), ("Side", [0.1, 0.2, 0.9, 0.2])):
+        bare.store("sensor.lines", 0, zone=name, **({"points": points} if name else {"count": 2}))
+    answered(bare, seq)
+    opened = drawn(admin)
+    assert opened["unknown"] == {} and [x["name"] for x in opened["lines"]] == ["Gate", "Side"]
+    push(admin, drawn_from(change, old), 409)
+    push(admin, drawn_from(change, opened["stamps"]), 200)
+
+
+# (when the report was made by the node's clock, when it came), in minutes ago; the change ran out 20 minutes ago
+@pytest.mark.parametrize("made,came,free", [
+    (30, 30, False), (21, 21, False), (20, 20, True), (19, 19, True), (1, 1, True),
+    (30, 1, False),  # late
+    (17, 22, False),  # the clock is 5 minutes ahead: it may be put back, and the change is good again
+    (22, 17, False),  # 5 minutes behind: for the node the change is still good
+    (19, 14, True)])
+def test_only_a_report_made_after_a_change_ran_out_settles_it(bare, tmp_path, made, came, free):
+    both(bare, 100)
+    bare.core.queue_command("pi", {"zones": {"a-cam": [YARD]}}, bare.ago(minutes=80, seconds=1), "second")
+    running(bare, tmp_path, 80, 0)
+    both(bare, made, arrived=came)
+    told = bare.core.unanswered_changes("pi", bare.now, AlertRules(bare.core).heard_lately(bare.now)["pi", "a-cam"][0])
+    assert (told == []) == free
+    if not free:
+        assert drawn(bare.client("admin"))["unknown"].get("zones") in ("waiting", "uncertain")
+
+
+@pytest.mark.parametrize("sent", [False, True])
+@pytest.mark.parametrize("off", ["a-cam", "b-cam"])
+def test_a_change_that_a_switch_off_took_the_place_of_can_have_been_carried_out(bare, tmp_path, off, sent):
+    """The same camera: nothing is left of the change. Another one: the rest gets a new number."""
+    core = bare.core
+    both(bare, 95)
+    at = dict(node="pi", now=bare.now)
+    seq = core.queue_command("pi", {"lines": {"a-cam": [SIDE]}}, bare.ago(minutes=90), "second")
+    if sent:
+        running(bare, tmp_path, 90, 85)
+    core.queue_command("pi", {"adapters": {off: {"enabled": False}}}, bare.ago(minutes=84), "admin")
+    state = core.db.execute("SELECT state, reason FROM node_commands WHERE seq=?", (seq,)).fetchone()
+    assert tuple(state) == ("expired", "replaced")
+    running(bare, tmp_path, 84, 1)
+    # what is left of the change to the other camera ran out while it waited for the answer to the switch-off
+    told = core.unanswered_changes(since=bare.ago(minutes=95), **at)
+    lines = [who for who, said in told if "lines" in said]
+    assert set(lines) == ({"second"} if sent else set())
+    if sent:
+        assert drawn(bare.client("admin"))["unknown"] == {"lines": "waiting"}
+    assert not core.unanswered_changes(since=bare.now, **at)
+
+
+def test_to_the_second_when_a_change_is_settled(bare):
+    core, at = bare.core, dict(node="pi", now=bare.now)
+    seq = core.queue_command("pi", {"lines": {"a-cam": [SIDE]}}, bare.ago(minutes=60), "second")
+    assert core.unanswered_changes(since=bare.ago(minutes=90), **at) == []  # it ran out now and was never sent
+    core.db.execute("UPDATE node_commands SET published_at=issued WHERE seq=?", (seq,))
+    core.db.commit()
+    assert core.unanswered_changes(since=bare.now, **at)  # in its last second it is still good for the node
+    assert core.unanswered_changes(since=bare.now + timedelta(seconds=1), **at) == []
+
+
+@pytest.mark.parametrize("how", ["applied", "rejected", "refused by core"])
+def test_the_answer_to_what_was_left_settles_the_first_one_too(bare, tmp_path, how):
+    core = bare.core
+    core.queue_command("pi", {"lines": {"a-cam": [SIDE]}}, bare.ago(minutes=20), "second")
+    running(bare, tmp_path, 20, 18)
+    off = core.queue_command("pi", {"adapters": {"b-cam": {"enabled": False}}}, bare.ago(minutes=17), "admin")
+    running(bare, tmp_path, 17, 1)
+
+    def told():
+        return [said for _, said in core.unanswered_changes("pi", bare.now, bare.ago(minutes=30)) if "lines" in said]
+    assert len(told()) == 2
+    answered(bare, off)
+    copy = max(c["seq"] for c in core.commands())
+    if how == "refused by core":  # before it was sent: that says nothing of the first one
+        core.fail_command("pi", copy, "no_key", bare.now)
+        assert len(told()) == 1
+        return
+    running(bare, tmp_path, 0, 0)
+    answered(bare, copy, how)
+    assert told() == []
+
+
+def test_what_a_later_change_did_to_a_camera_settles_the_older_ones(bare, tmp_path):
+    core = bare.core
+    core.queue_command("pi", {"lines": {"a-cam": [SIDE]}, "zones": {"a-cam": [YARD]}}, bare.ago(minutes=80), "second")
+    running(bare, tmp_path, 80, 10)
+    later = core.queue_command("pi", {"lines": {"a-cam": [GATE]}}, bare.ago(minutes=9), "admin")
+    running(bare, tmp_path, 9, 1)
+    answered(bare, later)
+    assert core.unanswered_changes("pi", bare.now, bare.ago(minutes=90)) == [("second", {"zones": {"a-cam": [YARD]}})]
 
 
 def test_a_line_that_is_reported_now_is_never_gone(site):

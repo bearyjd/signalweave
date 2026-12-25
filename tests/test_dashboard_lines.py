@@ -47,8 +47,36 @@ def test_the_arrow_points_to_the_side_that_the_camera_counts_as_in(shape):
         across = [(b[0] - a[0]) * w, (b[1] - a[1]) * h]  # a right angle as it is seen
         arrow = [d["tip"][0] - d["middle"][0], d["tip"][1] - d["middle"][1]]
         assert abs(across[0] * arrow[0] + across[1] * arrow[1]) < 1e-6
-        for x, y in [*d["grips"], *d["words"]]:
+        for x, y in d["grips"]:
             assert 24 - 1e-6 <= x <= w - 24 + 1e-6 and 24 - 1e-6 <= y <= h - 24 + 1e-6
+
+
+def test_the_words_are_on_their_side_of_the_line_and_in_the_picture_or_left_out():
+    """Random lines, also along the edges, in pictures of several shapes and with the finger's place of a phone."""
+    assert "ok" in node("""
+let seed = 7, left = 0, all = 0;
+const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const near = () => [random(), random() * 0.06, 1 - random() * 0.06, 0, 1][Math.floor(random() * 5)];
+for (const [W, H] of [[640, 360], [640, 480], [640, 640], [640, 1280], [640, 214]]) for (let n = 0; n < 6000; n++) {
+  const any = n % 2 ? random : near, line = [[any(), any()], [any(), any()]];
+  if (!longEnough(line)) continue;
+  const d = lineDrawing(line, W, H, n % 3 ? 24 : 45), [a, b] = d.at, long = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const side = ([x, y]) => ((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])) / long;  // over 0: "in"
+  const say = `${JSON.stringify(line)} in ${W}x${H}: ${JSON.stringify(d)}`;
+  for (const [p, sign, least, edge] of [[d.words[0], 1, 17, 14], [d.words[1], -1, 17, 14], [d.tip, 1, 9, 2]]) if (p) {
+    assert.ok(side(p) * sign > least, say);
+    assert.ok(p[0] >= edge && p[0] <= W - edge && p[1] >= edge && p[1] <= H - edge, say);
+  }
+  assert.ok(d.words[0] || d.words[1], say);  // the name has a place
+  all++; left += !d.words[0] || !d.words[1];
+}
+assert.ok(all > 25000 && left < all / 3, `${left} of ${all}`);
+const low = lineDrawing([[0.8, 0.9], [0.3, 0.9]], 640, 360, 24);
+assert.deepEqual(low.words.map((w) => w && w.map(Math.round)), [[352, 272], [326, 342]]);
+const upper = lineDrawing([[0.8, 0], [0.3, 0]], 640, 360, 24);
+assert.deepEqual([upper.tip, upper.barbs, upper.words[0]], [null, [], null]);
+console.log("ok", left, all);
+""")
 
 
 def test_a_finger_does_not_cover_the_end_it_moves():
