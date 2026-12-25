@@ -1939,77 +1939,141 @@ A clock that is set back while somebody is in view can still lose an exit, as be
 
 ### ADR-0038: Somebody counts at a line once they are clearly on its other side
 
-**Accepted** (2026-12-24), experimental: nothing is counted until somebody defines a line. Item 6 of the roadmap, first part (node, protocol, core, API). Builds on ADR-0010, ADR-0018 and ADR-0036.
+**Accepted** (2026-12-24), experimental: nothing is counted until somebody defines a line. Item 6 of the roadmap, first part (node, protocol, core, API). Builds on ADR-0010,
+ADR-0018 and ADR-0036.
 
-**Context.** Zones say where somebody was, not which way they passed a gate. A count by the lower edge of a box is easily wrong: the edge shakes, legs are hidden, people stand on the line
+**Context.** Zones say where somebody was, not which way they passed a gate. A count by the lower edge of a box is easily wrong: the edge shakes, legs are hidden, people stand on
+the line
 or turn back on it. And near a masked place a wrong lower edge would tell of somebody who must not be told of.
 
 **Decision.**
 1. *A line* has two points and a name, 0 to 4 for a camera. "In" is towards the right hand of whoever goes from the first point to the second in the picture.
-2. *The rule* (`lines.py`) looks at the middle of the lower edge, sighting by sighting, in the order in which the tracker takes them. Near the line is neither side: 0.15 of the size of the box
-   across the line, at least 0.01 and at most 0.08. The first side takes 3 clear sightings. The other side takes `min_hits` sightings over the time a zone takes (3 over about 1.8 s), or one
+2. *The rule* (`lines.py`) looks at the middle of the lower edge, sighting by sighting, in the order in which the tracker takes them. Near the line is neither side: 0.15 of the
+   size of the box
+   across the line, at least 0.01 and at most 0.08. The first side takes 3 clear sightings. The other side takes `min_hits` sightings over the time a zone takes (3 over about 1.8
+   s), or one
    clear sighting if the track, a confirmed one, ends there. The last step over the line must go through it and not round an end. The event has the time of that step.
 3. *Joins and splits* (ADR-0036): what a track has seen of a line belongs to the track. While the tracker is guessing, it holds the sightings back and gives them to the rule afterwards,
    so a passage is told late but once, with the right time. After a fault of the tracker, a stop or a new line the count begins anew: what was under way is lost, not told twice.
-4. *Legs.* If a box went over the line only because its height changed by a quarter or more, while its upper edge stayed on its side, nobody passed. Otherwise somebody beyond the line
-   whose legs come into sight counts.
-5. *Hidden places: if in doubt, no crossing.* A sighting counts for nothing, and what the track had seen before it is forgotten, if a mask or a protected zone touches the place where the feet may
-   be: from a tenth of the height above the lower edge down to the end of the picture, as wide as the box. The same if the straight step between two sightings touches one. Sightings with the
-   feet cut off by the edge of the picture are skipped. A camera that was not told which zones are protected counts nothing. No event and no refusal tells of a passage that was left out. The
+4. *Legs.* Legs that go out of sight, or come into it, move the lower edge over the line though nobody walked. So the box on the new side is compared with the box on the old side:
+   from one
+   sighting to the next, and once more, by the mean of the last clear ones on each side, when the new side settles or the track ends. If the height changed by a quarter or more,
+   and the height divided
+   by the width did so too in the same direction, and the feet would still be on the old side with the height that goes with the width, nobody passed. Somebody who comes nearer to
+   the camera
+   grows both ways and does count.
+5. *Hidden places: if in doubt, no crossing.* A sighting counts for nothing, and what the track had seen before it is forgotten, if a mask or a protected zone touches the place
+   where the feet may
+   be: from a fifth of the height above the lower edge, because a shadow lets the box end too low, down to the end of the picture, as wide as the box. The same if the straight step
+   between two sightings touches one. This is asked first. After it, sightings with the
+   feet cut off by the edge of the picture are skipped. A camera that was not told which zones are protected counts nothing. No event and no refusal tells of a passage that was
+   left out. The
    log on the node says once that a line is at such a place, without a name.
-6. *Events.* Six types, `vision.{person,vehicle,animal}.crossed_{in,out}`, with the name of the line and no metadata, so that a crossing is not tied to a visit. `sensor.lines` describes the lines, only if a
-   camera has some. Without a line every event is as before. They are no arrivals: no existing count takes them.
-7. *Settings.* `lines` is a key of the settings command like `zones`: signed, checked as a whole before anything is applied, kept by the node, and reverted in the same way. A camera has no zone and line
-   of one name. Consent, Forget, viewers, the changes of the setup and the coverage treat a line as they treat a zone. The server is not told that a name is masked.
-8. *The version of the camera stays 0.0.3*: no count without a line moves.
+6. *Events.* Six types, `vision.{person,vehicle,animal}.crossed_{in,out}`, with the name of the line, no metadata, and always the confidence 1: that of the sighting could be the
+   very one of "entered" or "exited". So a crossing carries no
+   track number. It is not anonymous for that: where few people pass, its time still links it to a visit. `sensor.lines` describes the lines, only if a
+   camera has some: first how many, before the zones, then each. A report that was cut off even before that looks like one of a camera without lines, as one that was cut off looks
+   like one with fewer zones. Without a line every event is as before. They are no arrivals: no existing count takes them.
+7. *Settings.* `lines` is a key of the settings command like `zones`: signed, checked as a whole before anything is applied, kept by the node, and reverted in the same way. A
+   camera has no zone and line
+   of one name. Consent, Forget, viewers and the changes of the setup treat a line as they treat a zone. The server is not told that a name is masked. But the node refuses
+   such a name with `invalid_setting`, so an admin who tries names can guess that one is taken or masked, as with zones. The server refuses to go back to zones of which one has the
+   name of a line now.
+8. *Coverage* (ADR-0029) is asked for a zone or for a line: two cameras may use one name for both. The passages of one kind, without a name, were watched only while a camera
+   reported a line. A deletion
+   or a refusal of passages alone makes no visit "not known" (`crossings_only` in the record of Forget). Viewers are not told when a line was drawn: for the time before it they read 0.
+9. *The version of the camera stays 0.0.3*: no count without a line moves.
 
-**Measured, made-up tracks only.** `scripts/line_cases.py` with the real tracker: share of 100 runs with exactly the right counts, in percent, easy / hard. Easy: boxes shake by 2% and 5% of the sightings are
-missing; hard: 5% and 15%. This says nothing about a real camera.
+**Measured, made-up tracks only.** `scripts/line_cases.py` with the real tracker, 100 runs of each case (10 of those with 10 minutes), in percent, easy / hard. Right: exactly the
+right counts.
+False: a passage was told that did not happen. Easy: boxes shake by 2% and 5% of the sightings are missing; hard: 5% and 15%. This says nothing about a real camera.
 
-| Case | 8 a second | 5 | 2 |
-|---|---|---|---|
-| towards 4s | 100 / 99 | 100 / 100 | 45 / 34 |
-| two towards and away | 100 / 99 | 100 / 98 | 46 / 22 |
-| two side by side | 100 / 99 | 100 / 94 | 23 / 6 |
-| sideways 5s | 100 / 100 | 100 / 100 | 0 / 0 |
-| sideways 2.5s | 100 / 86 | 0 / 2 | 0 / 0 |
-| two sideways opposite 5s | 89 / 74 | 94 / 81 | 0 / 0 |
-| car 2.6s | 100 / 99 | 99 / 94 | 1 / 2 |
-| car 2.2s | 94 / 85 | 66 / 37 | 0 / 0 |
-| car 1.6s | 0 / 0 | 0 / 0 | 0 / 0 |
-| turns back on the line | 100 / 100 | 100 / 100 | 100 / 100 |
-| turns back a step beyond | 100 / 98 | 98 / 96 | 100 / 100 |
-| two meet and turn back | 100 / 100 | 100 / 100 | 100 / 100 |
-| goes over and back | 100 / 100 | 100 / 93 | 0 / 0 |
-| goes a little over for 1s | 94 / 90 | 90 / 72 | 100 / 100 |
-| stands on it 10 minutes | 100 / 100 | 100 / 100 | 100 / 100 |
-| big box stands on it 10 minutes | 100 / 100 | 100 / 100 | 100 / 100 |
-| not seen for 3s at the line | 100 / 100 | 100 / 100 | 100 / 91 |
-| not seen for 6s at the line | 0 / 0 | 0 / 0 | 0 / 0 |
-| seen first 0.15 before | 100 / 94 | 84 / 67 | 0 / 0 |
-| seen first 0.05 before | 0 / 0 | 0 / 0 | 0 / 0 |
-| appears beyond with hidden legs | 100 / 99 | 100 / 100 | 100 / 100 |
-| legs hidden for 3s before the line | 100 / 100 | 100 / 100 | 100 / 100 |
-| round the end | 100 / 100 | 100 / 100 | 100 / 100 |
+| Case | 8 a second: right | false | 5: right | false | 2: right | false |
+|---|---|---|---|---|---|---|
+| towards 4s | 100 / 100 | 0 | 100 / 100 | 0 | 45 / 34 | 0 |
+| two towards and away | 100 / 99 | 0 | 100 / 98 | 0 | 46 / 22 | 0 |
+| two side by side | 100 / 100 | 0 | 100 / 94 | 0 | 23 / 6 | 0 |
+| sideways 5s | 100 / 100 | 0 | 100 / 100 | 0 | 0 / 0 | 0 |
+| sideways 2.5s | 100 / 86 | 0 | 0 / 2 | 0 | 0 / 0 | 0 |
+| two sideways opposite 5s | 89 / 74 | 0 | 94 / 81 | 0 | 0 / 0 | 0 |
+| car 2.6s | 100 / 99 | 0 | 99 / 94 | 0 | 1 / 2 | 0 |
+| car 2.2s | 94 / 85 | 0 | 66 / 37 | 0 | 0 / 0 | 0 |
+| car 1.6s | 0 / 0 | 0 | 0 / 0 | 0 | 0 / 0 | 0 |
+| turns back on the line | 100 / 100 | 0 | 100 / 100 | 0 | 100 / 100 | 0 |
+| turns back a step beyond | 100 / 98 | 0 / 2 | 98 / 96 | 2 / 4 | 100 / 100 | 0 |
+| two meet and turn back | 100 / 100 | 0 | 100 / 100 | 0 | 100 / 100 | 0 |
+| goes over and back | 100 / 100 | 0 | 100 / 93 | 0 | 0 / 0 | 0 |
+| goes a little over for 1s | 94 / 90 | 6 / 10 | 90 / 72 | 10 / 28 | 100 / 100 | 0 |
+| stands on it 10 minutes | 100 / 100 | 0 | 100 / 100 | 0 | 100 / 100 | 0 |
+| big box stands on it 10 minutes | 100 / 100 | 0 | 100 / 100 | 0 | 100 / 100 | 0 |
+| not seen for 3s at the line | 100 / 100 | 0 | 100 / 100 | 0 | 100 / 91 | 0 |
+| not seen for 6s at the line | 0 / 0 | 0 | 0 / 0 | 0 | 0 / 0 | 0 |
+| seen first 0.15 before | 100 / 94 | 0 | 84 / 68 | 0 | 0 / 0 | 0 |
+| seen first 0.05 before | 0 / 0 | 0 | 0 / 0 | 0 | 0 / 0 | 0 |
+| appears beyond with hidden legs | 100 / 100 | 0 | 100 / 100 | 0 | 100 / 100 | 0 |
+| legs hidden for 3s before the line | 100 / 100 | 0 | 100 / 100 | 0 | 100 / 100 | 0 |
+| legs go and come back in 0.5s | 100 / 100 | 0 | 100 / 100 | 0 | 100 / 100 | 0 |
+| legs go and come back in 1s | 100 / 100 | 0 | 100 / 100 | 0 | 100 / 100 | 0 |
+| legs go and come back in 3s | 100 / 100 | 0 | 100 / 100 | 0 | 100 / 100 | 0 |
+| comes nearer 4s | 100 / 99 | 0 | 100 / 99 | 0 | 70 / 45 | 0 |
+| goes away 4s | 100 / 100 | 0 | 100 / 97 | 0 | 85 / 65 | 0 |
+| comes nearer 4s not seen for 1s | 100 / 100 | 0 | 100 / 98 | 0 | 61 / 40 | 0 |
+| goes away 4s not seen for 1s | 100 / 95 | 0 | 100 / 99 | 0 | 88 / 63 | 0 |
+| comes nearer 4s not seen for 2s | 97 / 84 | 0 | 92 / 91 | 0 | 20 / 12 | 0 |
+| goes away 4s not seen for 2s | 0 / 2 | 0 | 0 / 1 | 0 | 0 / 0 | 0 |
+| 2 stand about 0.02 from it 1 minute | 100 / 94 | 0 / 6 | 98 / 94 | 2 / 6 | 98 / 82 | 2 / 18 |
+| 4 stand about 0.02 from it 1 minute | 70 / 31 | 30 / 69 | 77 / 43 | 23 / 57 | 66 / 48 | 34 / 52 |
+| 2 stand about 0.05 from it 1 minute | 100 / 98 | 0 / 2 | 100 / 94 | 0 / 6 | 99 / 84 | 1 / 16 |
+| 4 stand about 0.05 from it 1 minute | 53 / 33 | 47 / 67 | 38 / 20 | 62 / 80 | 25 / 13 | 75 / 87 |
+| lost for good a step beyond | 19 / 29 | 81 / 71 | 46 / 66 | 54 / 34 | 97 / 100 | 3 / 0 |
+| round the end | 100 / 100 | 0 | 100 / 100 | 0 | 100 / 100 | 0 |
 
-Wrong runs are mostly passages that were missed. In "two sideways opposite" two who cover each other are mostly taken for one another, so both are missed.
+So most wrong runs are passages that were missed. In "two sideways opposite" two who cover each other are mostly taken for one another, so both are missed. False ones come from
+people who stand near the
+line for long and hide each other, from who is a second or more beyond it and comes back, and from who is lost a step beyond it.
 
-**Beside a protected zone.** 60 scenes for each of 21 cases (the zone above, beside or below the line; 1 to 3 people whose real feet never leave the zone; boxes that shake by 1 to 8%, show only
-the upper body or head, take in a shadow, or show one side of the body). Crossings told: **0**. If only a foot in the zone itself is left out: 36, all with the zone below the line and only the upper body (12) or head (24) found.
+*The rule about legs has two errors.* A false passage when legs go out of sight or come back: 0 of 100 in all cases above, slow or quick. A real passage that is dropped because it
+looks like legs: people
+who come nearer or go away without a gap 0 to 3 of 100 at 5 and 8 a second; unseen for 1 s 0 to 5. After 2 s unseen the numbers for who comes nearer are within a point of those
+without any rule about legs
+(97, 85, 92, 91), and who goes away is lost there without it too. We accept the dropped ones: one that is missed is one less, but a false one comes again each time that somebody
+stands behind a parked car. With a fifth instead of a quarter up to 7 of 100 real ones were dropped.
+
+**Beside a protected zone.** 60 scenes for each of 24 cases (the zone above, beside or below the line; 1 to 3 people whose real feet never leave the zone; boxes that shake by 1 to
+8%, show only the
+upper body or head, take in a shadow or a reflection, or show one side of the body): **0** crossings told. If only a foot in the zone itself is left out: 38, nearly all with the
+zone below the line and only
+the upper body (12) or head (25) found. With zones and lines at random places, 400 scenes for each of the eight kinds: a false crossing in 0 scenes of seven kinds, and in **5 of
+400 with a reflection** of 150 to 200%.
+Looking up only a tenth of the height gave 10 with a reflection and 1 with a shadow of 120%; 0.35 gives 1, a half gives 0.
+
 The price, right counts of people who pass in the open on a way that begins or ends just outside the zone, in percent, in brackets without a protected zone:
 
 | The zone is | line 0.05 away | 0.1 | 0.15 | 0.2 |
 |---|---|---|---|---|
-| above the line | 0 (0) | 27 (98) | 55 (100) | 55 (100) |
+| above the line | 0 (0) | 0 (98) | 52 (100) | 53 (100) |
 | beside it | 0 (90) | 50 (100) | 53 (100) | 53 (100) |
 | below it | 0 (0) | 0 (100) | 0 (100) | 0 (100) |
 
+Looking up a fifth instead of a tenth costs the 27% that a line 0.1 below a zone had, and nothing else here. 0.35 would cost the line at 0.15 too, and a half also that at 0.2.
 Who walks towards the zone is missed more often than who comes from it: what was seen is forgotten before the 1.8 s are over.
 
-**Rejected.** *Leave out only a foot that is in the zone:* see above. *Tell of a passage at the step over the line:* who sways on it counts again and again. *A `track_id` in the event:* it would tie the
-passage to a visit, and nothing needs it. *In minus out as "inside":* every miss stays in that sum. *A report of no lines from every camera:* it would change what every camera sends, and an older core would refuse it.
+**Rejected.** *Leave out only a foot that is in the zone:* see above. *Tell of a passage at the step over the line:* who sways on it counts again and again. *A `track_id` in the
+event:* it would tie the
+passage to a visit, and nothing needs it. *In minus out as "inside":* every miss stays in that sum. *A report of no lines from every camera:* it would change what every camera
+sends, and an older core would refuse it.
 
-**Limits.** Made-up boxes are not a detector. Who is first seen just before the line, is out of sight for longer than the tracker waits, or passes in under about 2 s is missed. At 2 pictures a second nearly everybody is. If the
+**Limits.** Made-up boxes are not a detector. Who is first seen just before the line, is out of sight for longer than the tracker waits, or passes in under about 2 s is missed. At
+2 pictures a second nearly everybody is. If the
 feet are out of sight all the time, the count goes by what is seen of the body.
+- *Beside a hidden place* a reflection, or a shadow longer than a fifth of the box, can still make a crossing of somebody who never left it (numbers above).
+- *People who stand about* on both sides of a line and hide each other are told as passages: with four people within 0.02 to 0.11 of it for a minute in 23 to 80 of 100 runs at 5
+  and 8 a second, with two in 0 to 6.
+- *Who was last seen a step beyond* the line counts, also if they turned back unseen: 34 to 81 of 100. A longer wait there would lose everybody who leaves the picture quickly.
+- *What is under way is lost* at a stop, a fault or a change of the lines.
+- *A video file* with `hit_period_s` 0 goes by pictures and not by seconds: somebody who sways 0.035 to each side of a line once a second gives 79 events in 40 s. A camera, which
+  goes by seconds, gave none for sways of 2, 4 and 8 s.
+
+**Reviewed** by two other Claude agents, whose findings are worked in. Codex declined to review with its security notice.
 
 **Cost of reversing.** Low: take the lines away. Stored crossings expire with the other events.
