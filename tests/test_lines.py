@@ -759,9 +759,8 @@ def test_forgotten_passages_leave_the_visits_known(site, where, took):
     if "zone" in where:
         assert set(lines_json(after, UTC)["Gate"]["total"].values()) == {None}
         assert told(site.ask(0, 240, types=("vision.person.crossed_in",)).site)[0] == (0, 240, "deleted")
-        # and for a viewer who is shown the line: it is gone from their list as well, and no visit is
-        cov = site.ask(0, 240, types=COUNTED, viewer_zones=SHOWN)
-        assert told(cov.site) == [(0, 240, "watched")] and told(cov.of_line("Gate"))[0][2] == "other"
+        # a viewer is not told that it took passages alone
+        assert told(site.ask(0, 240, types=COUNTED, viewer_zones=SHOWN).site) == [(0, 240, "other")]
 
 
 def test_a_name_that_was_a_zone_and_a_line_takes_the_visits_along(site):

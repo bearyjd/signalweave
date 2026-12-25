@@ -156,7 +156,6 @@ class _Deleted(NamedTuple):
     received: bool = False  # it also took what was received in that time
     health: bool = False  # it could take health reports
     simulated: bool = False  # only simulated events
-    crossings: bool = False  # nothing but passages at lines
 
 
 @dataclass
@@ -205,8 +204,7 @@ def _read_log(core: CoreService, rows: list[tuple[str, str, dict[str, Any]]], ty
             if viewer or d["removed"] and touched(d):
                 out.deleted.append(_Deleted(parse_ts(at), parse_ts(d["since"]) if d["since"] else FIRST,
                                             parse_ts(d["until"]) if d["until"] else LAST,
-                                            d["sensor"], d["zone"], received=True,
-                                            crossings=bool(d.get("crossings_only"))))
+                                            d["sensor"], d["zone"], received=True))
         elif kind == "restore.carried":
             if "since" in d:  # the replaced database had records of deletions or refusals, which were not taken over
                 out.deleted.append(_Deleted(parse_ts(at), parse_ts(d["since"]), parse_ts(d["until"]), received=True,
@@ -346,13 +344,9 @@ class _Sensor:
         return [(start, end), *(self.received_in(d.start.replace(microsecond=0), min(d.end, d.at))
                                 if d.received else ())]
 
-    def lay_known(self, log: _Log, zone: str | None, what: str | None, zones: Iterable[tuple[str, str, str]] | None,
-                  lines: Iterable[tuple[str, str, str]]) -> Spans:
-        """The time of which counted events were deleted. `what`: see `_what`. `zones`: those that a viewer is shown,
-        and `lines` those of them that are lines."""
-        def shown(names: Iterable[tuple[str, str, str]], name: str) -> bool:
-            return any((named(n, s), z) == (self.key, name) for n, s, z in names)
-
+    def lay_known(self, log: _Log, zone: str | None, what: str | None,
+                  zones: Iterable[tuple[str, str, str]] | None) -> Spans:
+        """The time of which counted events were deleted. `what`: see `_what`. `zones`: those that a viewer is shown."""
         out: list[Span] = []
         for d in log.deleted:
             if d.simulated and not self.simulated or d.sensor and d.sensor != self.key[1]:
@@ -362,9 +356,9 @@ class _Sensor:
                 if zone is not None and zone != d.zone:
                     continue
                 if zones is not None:
-                    # no figure for a viewer has events of it; or it took passages alone, of a line that they are shown
-                    if not shown(zones, d.zone) or what == "zone" and d.crossings and shown(lines, d.zone):
-                        continue
+                    # Whether it took passages alone is not for a viewer: that depends on events of a hidden zone too
+                    if not any((named(n, s), z) == (self.key, d.zone) for n, s, z in zones):
+                        continue  # no figure for a viewer has events of it
                 elif self.history and not self.history.when(
                         lambda setup, z=d.zone: z in cameras.places(setup, what))[0].spans:
                     spans = [(a, min(b, self.history.began)) for a, b in spans if a < self.history.began]
@@ -957,8 +951,7 @@ class _Reader:
         out = lay_over(out, Spans([*ended, *(late for span in ended for late in s.received_in(*span)),
                                    *((day, day + DAY) for day in days)]), "refused")
         deletions = self._log_of(self._types_of(s, maybe=True))
-        out = lay_over(out, s.lay_known(deletions, zone, self.what, self.scope.viewer_zones,
-                                        self._lines_shown() if self.viewer else ()), "deleted")
+        out = lay_over(out, s.lay_known(deletions, zone, self.what, self.scope.viewer_zones), "deleted")
         # what was sent just before the oldest report may have expired a moment ago
         expired, first = s.known_from, s.around(s.known_from)[1]
         if first and first - expired <= GAP:

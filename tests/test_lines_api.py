@@ -1,14 +1,16 @@
 """Lines at the API (ADR-0038): who may read them, what a push is refused for, and what the summary says."""
 import json
+from datetime import datetime, timezone
 
 import pytest
 from signalweave_core import cameras
+from signalweave_core.privacy_surface import forget, forget_count
 from signalweave_core.service import CoreService
 from signalweave_events.commands import SAME_NAME
 
 pytest.importorskip("fastapi")
 from test_lines import GATE, POINTS, TURNED, YARD  # noqa: E402
-from test_viewer_zones import H, Site  # noqa: E402
+from test_viewer_zones import H, Site, stop_clock  # noqa: E402
 
 PUSH = "/api/nodes/pi/settings"
 
@@ -126,6 +128,57 @@ def test_a_way_back_to_a_name_that_a_line_has_now_is_refused(site):
         assert again.status_code == 409 and "already reverted" in again.json()["detail"]
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("hidden_on", ["a-cam", "b-cam"])
+def test_a_viewer_cannot_tell_from_a_deletion_whether_a_hidden_zone_had_something(tmp_path, monkeypatch, hidden_on):
+    """The line "Gate" is shown. A zone "Gate" was there before, on this camera or another one. On two sites that differ
+    only in a car in that zone, everybody forgets "Gate": what a viewer reads must be the same."""
+    from test_api_tokens import make, reader
+    now = datetime.now(timezone.utc)
+    stop_clock(monkeypatch, now)
+
+    def answers(car):
+        (tmp_path / str(car)).mkdir()
+        s = Site(tmp_path / str(car), now)
+        try:
+            zones = {"a-cam": ["Porch"], "b-cam": ["Yard"]}
+            for minutes in range(2000, 0, -60):
+                for sensor, names in zones.items():
+                    old = minutes > 1700 and sensor == hidden_on
+                    report(s, minutes, *names, *(["Gate"] if old else []), sensor=sensor,
+                           lines=("Gate",) if sensor == "a-cam" and not old and minutes < 1700 else ())
+            for minutes in range(2000, 0, -4):
+                for sensor in zones:
+                    s.ok(minutes, sensor=sensor)
+            s.status(3)
+            s.visit(500, "Porch", "t1")
+            s.store("vision.person.crossed_in", 400, zone="Gate")
+            if car:
+                s.visit(1800, "Gate", "t2", sensor=hidden_on)
+            cameras.update(s.core, s.now)
+            n = forget_count(s.core, zone="Gate")["count"]
+            assert n == (3 if car else 1) and forget(s.core, s.now, "a", expect=n, zone="Gate") == n
+            admin, days = s.client("admin"), f"since={s.ago(days=2):%Y-%m-%d}&until={s.ago(days=-1):%Y-%m-%d}"
+            readers = [s.client("viewer"), *(reader(s, make(admin, name, view="viewer", events=events).token)
+                                             for name, events in (("few", False), ("all", True)))]
+            out = []
+            for path in ("/api/summary", "/api/digest", "/api/progress", f"/api/report?{days}",
+                         f"/api/history?{days}", "/api/alerts"):
+                for client in readers:
+                    got = client.get(path)
+                    body = got.json() if "json" in got.headers["content-type"] else {"text": got.text}
+                    out.append((path, got.status_code, {k: v for k, v in body.items() if k not in (
+                        "events", "next")}))  # with the ids of the events
+            return out
+        finally:
+            s.core.close()
+    with_, without = answers(True), answers(False)
+    assert [(path, code) for path, code, _ in with_ if path == "/api/summary"] == [("/api/summary", 200)] * 3
+    assert [a[:2] for a in with_] == [b[:2] for b in without]
+    for a, b in zip(with_, without, strict=True):
+        assert a == b, a[0]
+    assert with_[0][2]["coverage"]["state"] == "unknown"
 
 
 def test_a_viewer_gets_no_passage_at_a_line_that_is_gone(site):
