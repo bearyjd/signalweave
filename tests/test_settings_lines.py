@@ -3,7 +3,9 @@
 The table says what each does. Two rules are behind it: nothing that decides where the server listens is guessed at, and
 a backup or a server that is stopped never waits for the way in which a file is written."""
 import json
+import os
 import re
+import shutil
 import subprocess
 
 import pytest
@@ -129,6 +131,119 @@ def test_a_failed_upgrade_goes_back_also_if_the_file_is_no_text_by_now(server, m
     code, text = cli(server, "upgrade", "--image", NEW)
     assert code == 1 and f"the server runs {OLD} again" in text and "cannot be read now" in text, text
     assert all(up for _, up in running(server).values()) and env.read_bytes().endswith(b"# f\xfcr den Pi\n")
+
+
+def spoil(env, how):
+    if how != "folder":
+        env.unlink() if how != "unreadable" else env.chmod(0)
+    if how == "link":
+        env.symlink_to("nowhere")
+    elif how == "directory":
+        env.mkdir()
+    elif how == "folder":
+        env.parent.chmod(0o500)
+
+
+@pytest.fixture
+def conf(server):  # noqa: F811
+    """The settings file in a folder of its own, which can be closed."""
+    env = server.tmp / "conf" / "s.env"
+    env.parent.mkdir()
+    env.write_bytes((server.tmp / "signalweave.env").read_bytes())
+    yield env
+    env.parent.chmod(0o700)
+
+
+SPOILT = ["deleted", "unreadable", "link", "directory", "folder"]
+not_root = pytest.mark.skipif(os.geteuid() == 0, reason="root may read and write anything")
+
+
+@not_root
+@pytest.mark.parametrize("how", SPOILT)
+def test_a_failed_upgrade_starts_the_old_version_also_if_the_settings_cannot_be_written(server, conf, monkeypatch, how):  # noqa: F811
+    server.images[NEW] = (*server.images[NEW][:2], False, None)
+    real, done = server.sleep, []
+    monkeypatch.setattr(server, "sleep", lambda s: (done or done.append(spoil(conf, how)), real(s)))
+    code, text = cli(server, "upgrade", "--image", NEW, env="conf/s.env")
+    assert done and code == 3 and "NEEDS ATTENTION" in text and f"{OLD} runs again" in text, text
+    assert all(c == ("broker" if s == "mqtt" else OLD, True) for s, c in running(server).items())
+    copy = tu.backups(server)[0] / "settings.env"
+    last = text[text.index("NEEDS ATTENTION"):]
+    assert f"could not be written to {conf}: " in last and f"cp -f {copy} {conf}" in last and "SW_IMAGE=" not in last
+    # what is said works
+    conf.parent.chmod(0o700)
+    if how in ("link", "directory"):
+        conf.unlink() if how == "link" else conf.rmdir()
+    subprocess.run(["cp", "-f", copy, conf], check=True)
+    server.images[NEW] = (*server.images[NEW][:2], True, None)
+    monkeypatch.setattr(server, "sleep", real)
+    assert cli(server, "upgrade", "--image", NEW, env="conf/s.env")[0] == 0
+
+
+@not_root
+@pytest.mark.parametrize("how", SPOILT)
+def test_a_rollback_by_hand_names_the_file_that_is_in_the_way(server, conf, how):  # noqa: F811
+    assert cli(server, "upgrade", "--image", NEW, env="conf/s.env")[0] == 0
+    copy, was = tu.backups(server)[0] / "settings.env", running(server)
+    spoil(conf, how)
+    code, text = cli(server, "rollback", copy.parent, env="conf/s.env")
+    assert str(conf) in text and f"cp -f {copy} {conf}" in text and "Failed: PermissionError.\n" not in text, text
+    assert code == 1 and running(server) == was, text
+    assert ("the server runs as before" if how == "folder" else "Nothing was changed") in text
+    if how == "folder":  # with nothing that could run on, the old version is started all the same
+        for c in server.services.values():
+            c["running"] = False
+        code, text = cli(server, "rollback", copy.parent, env="conf/s.env")
+        assert code == 3 and running(server)["core"] == (OLD, True) and "NEEDS ATTENTION" in text, text
+        assert f"could not be written to {conf}: " in text and f"cp -f {copy} {conf}" in text
+
+
+def test_the_way_out_names_the_image_if_the_copy_has_another(server, tmp_path):  # noqa: F811
+    work = su.Upkeep(server, None, project="signalweave", env_file=tmp_path / "s.env")
+    (tmp_path / "settings.env").write_text(f"SW_IMAGE={OLD}\n")
+    assert "SW_IMAGE" not in work.way_out(tmp_path, OLD) and f"SW_IMAGE={NEW} into it" in work.way_out(tmp_path, NEW)
+
+
+@pytest.mark.parametrize("bad", [True, False])
+def test_an_image_that_somebody_writes_during_an_upgrade_is_mentioned(server, monkeypatch, bad):  # noqa: F811
+    env = server.tmp / "signalweave.env"
+    if bad:
+        server.images[NEW] = (*server.images[NEW][:2], False, None)
+
+    def edit(h):
+        if "mine:1" not in env.read_text():
+            env.write_text(env.read_text().replace(f"SW_IMAGE={NEW}", "SW_IMAGE=mine:1"))
+    if bad:
+        real = server.sleep
+        monkeypatch.setattr(server, "sleep", lambda s: (edit(server), real(s)))
+    else:
+        server.fail["exec"] = edit
+    code, text = cli(server, "upgrade", "--image", NEW)
+    assert code == bad and text.count("mine:1") == 1, text
+    if bad:
+        assert f"somebody wrote SW_IMAGE=mine:1 into {env}" in text and "mine:1" not in env.read_text()
+    else:
+        assert "the next start uses the image it names, mine:1" in text and "mine:1" in env.read_text()
+
+
+def test_nothing_is_said_of_an_image_that_nobody_wrote(server):  # noqa: F811
+    assert "somebody" not in cli(server, "upgrade", "--image", NEW)[1]
+    code, text = cli(server, "rollback", tu.backups(server)[0])
+    assert code == 0 and "somebody" not in text and "while this ran" not in text
+
+
+@pytest.mark.parametrize("name,other,code", [("my #1", None, 0), ("my #1", "my", 1), ("my ${A}", None, 1)])
+def test_a_backup_of_secrets_where_an_earlier_init_put_them(server, name, other, code):  # noqa: F811
+    """`/x/my #1` is `/x/my` to compose. If that has secrets too, nobody can tell which are meant."""
+    (server.tmp / "secrets").rename(server.tmp / name)
+    if other:
+        shutil.copytree(server.tmp / name, server.tmp / other)
+    (server.tmp / "signalweave.env").write_text(f"SW_SECRETS={server.tmp / name}\n")
+    got, text = cli(server, "backup")
+    assert got == code and STATED.search(text) and "rename the directory" in text, text
+    assert not code or not tu.backups(server)
+    if not code:
+        assert (tu.backups(server)[0] / "secrets" / "ca.crt").exists() and "The backup goes on" in text
 
 
 @pytest.mark.parametrize("kind,sort", KINDS)

@@ -311,6 +311,7 @@ class Upkeep:
         self.kind: str | None = None          # what `profile` found
         self.env: dict[str, str] = {}         # the settings, as they were at the start
         self.edited = ""                      # what was said of a change to them since
+        self.image_line = ""                  # SW_IMAGE as this command found or wrote it
         self.wrote: dict[Path, tuple] = {}    # settings and secret files: (what was there, what this command made)
         self.named = ""                       # the image in the settings file before
         self.secrets = Path()                 # the directory that the settings file names
@@ -465,25 +466,56 @@ class Upkeep:
             raise Stop(f"This server's database is not at {DB_PATH} in its volume, so this command cannot handle it. "
                        "Nothing was changed.")
 
-    def settings(self, backup: bool = False) -> dict[str, str]:
-        """Read once, before anything is changed. A backup goes on with lines that are not written plainly."""
-        if not self.env_file.is_file():
-            raise Stop(f"There is no settings file {self.env_file}. Give its path with --env-file; for an install made "
-                       "by hand, scripts/signalweave_init.py --no-start writes one and keeps existing secrets. "
-                       "Nothing was changed.")
-        text = self.env_file.read_text()
+    def way_out(self, source: Path, image: str | None = None) -> str:
+        """How to get a settings file back from the one in a backup. `image`: what it has to name then."""
+        copy = source.absolute() / SETTINGS
+        try:
+            right = image is None or si.image_of(si.pairs(copy.read_text())) == image
+        except (OSError, ValueError):
+            right = False
+        return (f"The settings are in the backup too. Look at what is at {self.env_file}, at the rights of its "
+                "folder and at the room on the disk; take away a link or a directory that is there. Then: "
+                + quoted("cp", "-f", copy, self.env_file)
+                + ("" if right else f" and write SW_IMAGE={image} into it, in place of another line with that name."))
+
+    def settings(self, backup: bool = False, source: Path | None = None) -> dict[str, str]:
+        """Read once, before anything is changed. A backup goes on with lines that are not written plainly. `source`:
+        the backup that a rollback goes back to."""
+        way = f" {self.way_out(source)}" if source else ""
+        try:
+            if not self.env_file.exists():
+                raise Stop(f"There is no settings file {self.env_file}" + (
+                    " (a link to nothing is there)" if self.env_file.is_symlink() else "") + ". Give its path with "
+                    "--env-file" + (". Nothing was changed." + way if way else "; for an install made by hand, "
+                                    "scripts/signalweave_init.py --no-start writes one and keeps existing secrets. "
+                                    "Nothing was changed."))
+            if not self.env_file.is_file():
+                raise Stop(f"{self.env_file} is not a file. Nothing was changed.{way}")
+            text = self.env_file.read_text()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise Stop(f"The settings file {self.env_file} cannot be read: {self.reason_of(exc)} Nothing was "
+                       f"changed.{way}") from None
         if odd := si.odd_lines(text):
             why = f"{self.env_file}: {si.Unclear(odd)}"
             if not backup:
                 raise Stop(f"{why} Nothing was changed.")
             named = [n for n, line in enumerate(text.split("\n"), 1) if "SW_SECRETS" in line]
-            if any(o.name == "SW_SECRETS" or o.opens and any(n > o.line for n in named) for o in odd):
+            if any(o.opens and any(n > o.line for n in named) for o in odd) or any(
+                    o.name == "SW_SECRETS" for o in odd) and not self.only_literal(text):
                 raise Stop(f"{why}\nWhere the secrets are cannot be told for sure, so no backup was made. Nothing was "
                            "changed.")
             self.say(f"ATTENTION: {why}\nThe backup goes on, but init, an upgrade and a rollback stop until that is "
                      "corrected.")
         self.env = si.pairs(text)
         return self.env
+
+    def only_literal(self, text: str) -> bool:
+        """Whether the secrets are at the path as it is written, and not where compose reads it: an init that did not
+        look wrote a path like `/x/my #1`, and the server that it started uses that one."""
+        def there(path: str | None) -> bool:
+            return path is not None and si.secrets_state(self.root / os.path.expanduser(path)) != "none"
+        read = si.by_compose(text).get("SW_SECRETS")
+        return read is not None and there(si.pairs(text).get("SW_SECRETS")) and not there(read or "secrets")
 
     def start_with(self, image: str) -> None:
         """With the settings that were read at the start: somebody can have written anything into the file since, and a
@@ -494,8 +526,11 @@ class Upkeep:
     def say_if_edited(self) -> None:
         try:
             text = self.env_file.read_text()
-            odd, now = si.odd_lines(text), si.pairs(text) | {"SW_IMAGE": ""}
-            line = "was changed while this ran" if odd or now != self.env | {"SW_IMAGE": ""} else ""
+            odd, now = si.odd_lines(text), si.pairs(text)
+            line = "was changed while this ran" if odd or now | {"SW_IMAGE": ""} != self.env | {"SW_IMAGE": ""} else ""
+            if (named := now.get("SW_IMAGE", "")) != self.image_line:
+                line = (f"{line or 'was changed while this ran'}, and the next start uses the image it names, "
+                        f"{named or si.IMAGE}")
         except (OSError, ValueError):
             odd, line = [], "cannot be read now"
         if line:
@@ -511,9 +546,10 @@ class Upkeep:
             raise Stop(f"There are no secrets in {path}, which the settings file names. Nothing was changed.")
         return path
 
-    def an_install(self, backup: bool = False) -> tuple[dict[str, str], Path]:
+    def an_install(self, backup: bool = False, source: Path | None = None) -> tuple[dict[str, str], Path]:
         self.need_podman()
-        env = self.settings(backup)
+        env = self.settings(backup, source)
+        self.image_line = env.get("SW_IMAGE", "")
         self.refuse_postgres(env)
         secrets = self.secrets_dir(env)
         if self.ask("volume", "inspect", self.volume) is None:
@@ -990,18 +1026,39 @@ class Upkeep:
 
     def set_image(self, image: str) -> None:
         """If this raises, the file is as it was. Going back puts the very file back, if nobody changed it since."""
+        there = si.pairs(self.env_file.read_text(errors="surrogateescape")).get("SW_IMAGE", "")
+        if there != self.image_line:
+            shown = there.encode(errors="replace").decode()
+            self.say(f"  ATTENTION: somebody wrote SW_IMAGE={shown} into {self.env_file} while this ran. That is "
+                     f"replaced: the server runs {image}.")
         was, made = self.wrote.get(self.env_file, (None, None))
         if was and image == self.named and init_secrets.look(self.env_file) == made:
             init_secrets.replace(self.env_file, *was)
             del self.wrote[self.env_file]
+            self.image_line = self.env.get("SW_IMAGE", "")
         else:
             self.writing(lambda: si.set_env_value(
                 self.env_file, "SW_IMAGE", None if image == si.IMAGE else image))
+            self.image_line = "" if image == si.IMAGE else image
         try:
             sync_dir(self.env_file.parent)
         except OSError as exc:
             self.say(f"    Written, but the disk did not confirm it: {self.reason_of(exc)} Look at SW_IMAGE in it if "
                      "this machine loses power soon.")
+
+    def set_image_back(self, image: str, source: Path, as_before) -> None:
+        """A settings file that cannot be written is no reason to leave the server stopped: it starts from the settings
+        that were read before. But if `as_before` says that what ran before this command can simply run on, it does."""
+        try:
+            self.set_image(image)
+        except (OSError, ValueError) as exc:
+            if as_before():
+                raise Stop(f"The image {image} could not be written to {self.env_file}: {self.reason_of(exc)} "
+                           + self.way_out(source) + ", and run this again.") from exc
+            self.say(f"    Failed: {self.reason_of(exc)} The server is started all the same.")
+            self.trouble(f"The image {image} could not be written to {self.env_file}: {self.reason_of(exc)} The server "
+                         "was started with the settings from before, but the next start goes by that file. "
+                         + self.way_out(source, image))
 
     def switch(self, target: Path, manifest: dict, secrets: Path, old: str, new: str, active: dict[str, str]) -> int:
         def start():
@@ -1039,6 +1096,8 @@ class Upkeep:
             with self.signals.held():
                 self.start_again(active)
                 self.put_back(target)
+            self.image_line = self.env.get("SW_IMAGE", "")
+            self.say_if_edited()
             if self.unwell:
                 raise NeedsPerson(f"The upgrade was not done: {why}. The backup from just before: {target}")
             self.say(f"\nThe upgrade failed, and the server runs {old} again. The backup from just before: {target}")
@@ -1176,7 +1235,9 @@ class Upkeep:
                     self.say(f"    {line}")
             if not self.dry:
                 self.say_steps_lost(old)
-            self.change(f"write the image {old} to {self.env_file}", lambda: self.set_image(old))
+            self.change(f"write the image {old} to {self.env_file}", lambda: self.set_image_back(
+                old, target, lambda: active and not self.moved_on(active) and (
+                    data is None or self.data_files(old) == data)))
             self.change("start that version", lambda: self.start_with(old))
             if not self.change("wait until it is healthy", lambda: self.wait_healthy(USING, self.wait_s), True):
                 raise Stop(f"{old} did not get healthy in {self.wait_s:.0f} seconds.")
@@ -1292,7 +1353,7 @@ class Upkeep:
                 *("  " + line for line in changed.splitlines())]
 
     def rollback(self, source: Path) -> int:
-        env, secrets = self.an_install()
+        env, secrets = self.an_install(source=source)
         with self.alone(secrets):
             source = source.absolute()
             manifest = self.read_backup(source)
@@ -1314,6 +1375,8 @@ class Upkeep:
             with self.signals.held():
                 self.go_back(source, manifest, old, self.active())
                 self.signals.over = True  # done and verified
+        if self.unwell:
+            raise NeedsPerson(f"The server runs {old} again.")
         if not self.dry and (hint := self.not_running()):
             self.say(hint)
         self.say("Dry run: nothing was changed." if self.dry else f"\nRollback complete. The server runs {old}. The "

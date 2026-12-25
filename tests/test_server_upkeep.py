@@ -1497,7 +1497,9 @@ def test_a_refused_write_at_any_step_of_an_upgrade(tmp_path, ready, monkeypatch,
         codes.add(code)
         if code == 3:  # the new version ran and may have stored events, and the way back needs the disk
             assert sick and "The new version is not in order" in text and "NEEDS ATTENTION" in text, text
-            assert "upkeep.py rollback" in text and h.started > 1, text
+            back = h.services["core"]["image"] == OLD and well(h) and (
+                "signalweave.env: OSError (No space left on device). The server was started" in text)
+            assert h.started > 1 and ("upkeep.py rollback" in text or back), text
         else:
             assert image_in_use(h) == (OLD if code else NEW) and ("Upgrade complete" in text) == (code == 0), text
             assert code == 1 or "disk did not confirm" in text

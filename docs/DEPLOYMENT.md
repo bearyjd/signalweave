@@ -46,8 +46,8 @@ name to the certificates (repeatable; the LAN address is always included); `--bi
   | Command | With such a line |
   |---|---|
   | `signalweave_init.py`, also with `--check` | stops, nothing is changed |
-  | `server_upkeep.py upgrade`, `rollback` | stops before anything is changed. Once begun, also on the way back from an upgrade that failed, it goes by the settings it read at the start |
-  | `server_upkeep.py backup` | warns, makes the backup and ends with status 0. It stops only if the line has `SW_SECRETS`, or `SW_SECRETS` is below a quote that is left open |
+  | `server_upkeep.py upgrade`, `rollback` | stops before anything is changed. Once begun, also on the way back from an upgrade that failed, it goes by the settings it read at the start, whatever happens to the file. If the file cannot be written then, the version to go back to is started all the same, and the command ends with status 3 and says how to get the file back from the backup. Only a rollback by hand that can still leave the server as it was does that, with status 1 |
+  | `server_upkeep.py backup` | warns, makes the backup and ends with status 0. It stops if the line has `SW_SECRETS`, or `SW_SECRETS` is below a quote that is left open. It goes on with a path such as `/x/my #1` that an earlier init wrote, if the secrets are there and not where compose reads it |
   | `server_upkeep.py restore` | leaves out the lines whose setting it writes itself, keeps the others at the end of the new file, does not use them, and says so |
   | `pi_deploy.py` | stops only if it needs that setting (the address, port or secrets; not if you give them). Spaces are fine. `add` runs init, which stops |
 
