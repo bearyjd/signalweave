@@ -57,8 +57,11 @@ Experimental, tested with made-up data only. A line counts who passes over it, "
 
 - Put the line where the feet of people can be seen. Where they walk from side to side in the picture, an upright line counts better than a level one.
 - Not where people stand about, and not close to a protected zone: near one, passages are left out.
-- "Were changed after you opened them": somebody else changed the zones or lines of this camera meanwhile. Nothing of yours was sent. Your drawing stays on the page to look at;
-  press **Cancel** and draw it again on what is there now.
+- "Were changed after you opened them": the zones or lines of this camera were changed meanwhile, by somebody else or by you in another window. Nothing was sent. Your drawing stays
+  on the page to look at; press **Cancel** and draw it again on what is there now.
+- "Has not reported for more than two hours": what the camera has is not known. It may have zones and lines although none are shown. Get it to report again first.
+- "Somebody else's change ... has no answer from the node yet": wait for it. It ends an hour after it was sent, or later if several wait: each gets its hour after the one before, so
+  with five it can be five hours. If the node does not answer at all, look in Admin whether settings pushes are switched off for it, and switch them on or change its `edge.toml`.
 - Two cameras with a line of the same name are added up, as zones are. To take back a change, press **Revert** in the settings history (Admin), as with zones.
 - **Lines today** is on the Overview, and **Lines, last 90 days** in Activity. A dash means not known. It is not 0. Passages are not arrivals and are in no other figure.
 - **In minus out is not the number inside.** Every passage that was missed stays in that sum. SignalWeave does not show it.

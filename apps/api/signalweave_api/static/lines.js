@@ -81,12 +81,22 @@ function draftSettings(draft) {
     ...(differs[1] ? { lines: { [draft.sensor]: lines } } : {}) };
 }
 const draftWas = (draft) => { const all = draftSettings({ ...draft, was: [] }); return [JSON.stringify(all.zones[draft.sensor]), JSON.stringify(all.lines[draft.sensor])]; };
-// The same with what the draft was begun from: the server refuses it if somebody else changed that meanwhile.
+// The same with the stamps of what the draft was begun from: the server refuses it if that is not what is there now.
 function draftToSend(draft) {
-  const settings = draftSettings(draft), from = {};
-  ["zones", "lines"].forEach((kind, i) => { if (settings[kind]) from[kind] = { [draft.sensor]: JSON.parse(draft.was[i]) }; });
-  return { ...settings, started_from: from };
+  const settings = draftSettings(draft), kinds = ["zones", "lines"].filter((kind) => settings[kind]);
+  return { ...settings, started_from: Object.fromEntries(kinds.map((kind) => [kind, { [draft.sensor]: draft.stamps[kind] ?? "" }])) };
 }
+// Why the editor does not open: what a camera has is not known, which is not the same as none.
+const NOT_KNOWN = {
+  silent: (camera) => `${camera} has not reported for more than two hours, so it is not known which zones and lines it has, and they cannot be changed. Try again when it reports.`,
+  uncertain: (camera) => `It is not certain which zones and lines ${camera} has now, so they cannot be changed. Wait for its next report (at most an hour) or restart the edge, then start again. If the node's clock is or was wrong, correct it; then this takes two hours.`,
+  waiting: (camera) => `Somebody else's change of the zones or lines of ${camera} has no answer from the node yet. Try again when it has.`,
+};
+function whyClosed(unknown, camera) {
+  const why = ["silent", "uncertain", "waiting"].find((w) => Object.values(unknown).includes(w));
+  return why ? NOT_KNOWN[why](camera) : "";
+}
+const SENT_SHOWN = "This is what you sent last. The node has not answered yet.";
 // How many passages at lines are simulated and how many real; the server names them only if there are any.
 const passagesOf = (summary) => summary.provenance.passages ?? { real: 0, simulated: 0 };
 

@@ -1,5 +1,6 @@
 """Lines at the API (ADR-0038): who may read them, what a push is refused for, and what the summary says."""
 import csv
+import hashlib
 import io
 import json
 from datetime import datetime, timedelta, timezone
@@ -13,10 +14,11 @@ from signalweave_events.commands import SAME_NAME
 
 pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
+from signalweave_api.app import create_app  # noqa: E402
 from signalweave_api.auth import AuthStore  # noqa: E402
 from signalweave_api.exporting import LINE_COLUMNS, REPORT_COLUMNS  # noqa: E402
 from test_lines import GATE, POINTS, TURNED, YARD  # noqa: E402
-from test_viewer_zones import PW, H, Site, stop_clock  # noqa: E402
+from test_viewer_zones import PW, SQUARE, H, Site, stop_clock  # noqa: E402
 
 PUSH = "/api/nodes/pi/settings"
 
@@ -339,49 +341,219 @@ def test_the_row_of_a_line_has_the_changes_of_that_line_only(site):
     assert changes["line", "Gate"] == ""
 
 
-def drawn_from(settings, **started):
-    return {**settings, "started_from": started}
-
-
 SIDE = {"name": "Side", "points": [[0.1, 0.2], [0.9, 0.2]]}
+DRIVE = {"name": "Drive", "polygon": [SQUARE[i:i + 2] for i in range(0, len(SQUARE), 2)]}
+
+
+def drawn(client, sensor="a-cam", node="pi"):
+    r = client.get("/api/zones/drawn", params={"node": node, "sensor": sensor})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def drawn_from(settings, stamps):
+    """The change as the editor sends it: with a stamp for each kind in it."""
+    return {**settings, "started_from": {k: {s: stamps[k] for s in of} for k, of in settings.items()}}
+
+
+def second(site):
+    AuthStore(site.auth).set_user("second", PW, "admin")
+    other = TestClient(site.app, base_url="http://localhost")
+    assert other.post("/api/login", json={"username": "second", "password": PW}, headers=H).status_code == 200
+    return other
 
 
 def test_what_somebody_else_drew_meanwhile_is_not_taken_away(site):
     """The editor was opened with the line Gate. Then the camera got Side as well, and Drive became Yard."""
     admin = site.client("admin")
-    zones = [{"name": z["zone"], "polygon": z["polygon"]} for z in site.client("operator").get("/api/zones").json()]
-    line, zone = {"lines": {"a-cam": [TURNED]}}, {"zones": {"a-cam": [{**zones[0], "name": "Porch"}]}}
+    opened = drawn(admin)
+    assert (opened["zones"], opened["lines"], opened["unknown"], opened["sent"]) == ([DRIVE], [GATE], {}, [])
+    line, zone = {"lines": {"a-cam": [TURNED]}}, {"zones": {"a-cam": [{**DRIVE, "name": "Porch"}]}}
     site.report(2, "Yard")
     for name, points in ((None, None), ("Gate", POINTS), ("Side", [0.1, 0.2, 0.9, 0.2])):
         site.store("sensor.lines", 2, zone=name, **({"points": points} if name else {"count": 2}))
-    for settings, started in ((line, {"lines": {"a-cam": [GATE]}}), (zone, {"zones": {"a-cam": zones}})):
-        answer = push(admin, drawn_from(settings, **started), 409)["detail"]
+    site.ok(1)
+    for settings in (line, zone):
+        answer = push(admin, drawn_from(settings, opened["stamps"]), 409)["detail"]
         assert "were changed after you opened them, so nothing was sent" in answer
     assert admin.get("/api/commands").json() == []
-    push(admin, drawn_from({"lines": {"a-cam": [TURNED, SIDE]}}, lines={"a-cam": [SIDE, GATE]}), 200)
+    push(admin, drawn_from({"lines": {"a-cam": [TURNED, SIDE]}}, drawn(admin)["stamps"]), 200)
     push(admin, zone, 200)  # a client that does not say what it started from replaces what there is, as before
 
 
-def test_a_change_that_still_waits_is_not_undone_by_somebody_else(site):
+def test_a_change_without_an_answer_is_not_undone(site):
+    """By nobody: not by another admin, and not from a second window of the same one."""
+    admin, other = site.client("admin"), second(site)
+    begun = drawn(admin)["stamps"]
+    assert begun == drawn(other)["stamps"] == drawn(site.client("operator"))["stamps"]
+    both, turned = {"lines": {"a-cam": [GATE, SIDE]}}, {"lines": {"a-cam": [TURNED]}}
+    sent = push(admin, drawn_from(both, begun), 200)["stamps"]
+    assert "Somebody else's change of the lines" in push(other, drawn_from(turned, begun), 409)["detail"]
+    push(other, drawn_from({"zones": {"a-cam": [YARD]}}, begun), 200)  # not the lines
+    push(admin, drawn_from(turned, begun), 409)  # the second window
+    opened = drawn(admin)  # begun anew: with what was sent, not with what it would undo
+    assert (opened["lines"], opened["sent"], opened["stamps"]) == (both["lines"]["a-cam"], ["lines"],
+                                                                   {"lines": sent["lines"]["a-cam"]})
+    assert opened["unknown"] == {"zones": "waiting"}
+    push(admin, drawn_from(turned, opened["stamps"]), 200)  # the open editor goes on from what it sent
+
+
+@pytest.mark.parametrize("started", [None, [], {}, {"adapters": {}}, {"lines": {}}, {"lines": []},
+                                     {"lines": {"a-cam": 1}}, {"lines": {"b-cam": "x"}}, {"zones": {"a-cam": "x"}},
+                                     {"lines": {"a-cam": None}},
+                                     {"lines": {"a-cam": "x", "b-cam": "x"}}, {"lines": {"a-cam": "x"}, "zones": {}}])
+def test_a_stamp_is_needed_for_all_that_is_changed_and_for_nothing_else(site, started):
+    want = 200 if started is None else 422  # none at all is a client from before there were stamps
+    push(site.client("admin"), {"lines": {"a-cam": [TURNED]}, "started_from": started}, want)
+    both = {"lines": {"a-cam": [TURNED]}, "zones": {"a-cam": [DRIVE]}}
+    push(site.client("admin"), {**both, "started_from": {"lines": {"a-cam": "x"}}}, 422)
+    push(site.client("admin"), {**both, "started_from": {"lines": {"a-cam": "x"}, "zones": {"a-cam": "x"}}}, 409)
+
+
+def test_the_largest_change_that_is_allowed_can_be_sent_with_its_stamps(site):
+    """16 zones of 32 corners, drawn and changed."""
+    def zones(low):
+        return [{"name": f"Zone number {n}", "polygon": [[round(low + n / 100 + i / 1000, 3), round(0.9 - i / 77, 3)]
+                                                        for i in range(32)]} for n in range(16)]
     admin = site.client("admin")
-    AuthStore(site.auth).set_user("second", PW, "admin")
-    other = TestClient(site.app, base_url="http://localhost")
-    assert other.post("/api/login", json={"username": "second", "password": PW}, headers=H).status_code == 200
-    both, begun = {"lines": {"a-cam": [GATE, SIDE]}}, {"a-cam": [GATE]}
-    push(admin, drawn_from(both, lines=begun), 200)
-    turned = {"lines": {"a-cam": [TURNED]}}
-    assert "still waits" in push(other, drawn_from(turned, lines=begun), 409)["detail"]
-    push(other, drawn_from({"zones": {"a-cam": [YARD]}}, zones={"a-cam": [
-        {"name": z["zone"], "polygon": z["polygon"]} for z in admin.get("/api/zones").json()]}), 200)  # not the lines
-    push(admin, drawn_from(turned, lines=both["lines"]), 200)  # goes on from what the same person sent
-    push(admin, drawn_from(both, lines=begun), 200)  # or begins anew: no answer has come yet
+    push(admin, {"zones": {"a-cam": zones(0.1)}}, 200)
+    opened = drawn(admin)
+    assert opened["sent"] == ["zones"] and len(opened["zones"]) == 16
+    push(admin, drawn_from({"zones": {"a-cam": zones(0.2)}}, opened["stamps"]), 200)
 
 
-@pytest.mark.parametrize("started", [[], {"adapters": {}}, {"lines": []}, {"lines": {"b-cam": []}},
-                                     {"zones": {"a-cam": []}}, {"lines": {"a-cam": {}}}, {"lines": {"a-cam": ["x"]}},
-                                     {"lines": {"a-cam": [{"name": ["x"]}]}}])
-def test_what_a_change_started_from_is_of_that_change(site, started):
-    push(site.client("admin"), {"lines": {"a-cam": [TURNED]}, "started_from": started}, 422)
+def queued(site, who, minutes, answer=None):
+    """A change of both kinds, sent `minutes` ago: Yard and Side."""
+    seq = site.core.queue_command("pi", {"zones": {"a-cam": [YARD]}, "lines": {"a-cam": [SIDE]}},
+                                  site.ago(minutes=minutes), who)
+    if answer:
+        site.core.fail_command("pi", seq, "test", site.now)
+
+
+def both(s, minutes, **kw):
+    report(s, minutes, "Drive", lines=("Gate",), **kw)
+
+
+def cut_off(s):
+    report(s, 80, "Drive", "Porch", lines=("Gate", "Side"))
+    s.ok(70)
+    report(s, 0, "Drive", lines=("Gate",), count=2)
+
+
+# what was done to the camera, then for zones and for lines: what is shown, and why no change can start from it
+STATES = {
+    "never reported": (lambda s: None, ([], "silent"), ([], "silent")),
+    "new, with none": (lambda s: report(s, 0, count=0), ([], None), ([], None)),
+    "new, too old for lines": (lambda s: report(s, 0), ([], None), ([], "unsaid")),
+    "has some": (lambda s: both(s, 0), (["Drive"], None), (["Gate"], None)),
+    "zones only, too old for lines": (lambda s: report(s, 0, "Drive"), (["Drive"], None), ([], "unsaid")),
+    "silent for 90 minutes": (lambda s: both(s, 90), (["Drive"], None), (["Gate"], None)),
+    "silent for 3 hours": (lambda s: both(s, 180), ([], "silent"), ([], "silent")),
+    "silent for 3 hours, had none": (lambda s: report(s, 180, count=0), ([], "silent"), ([], "silent")),
+    "silent for 3 days": (lambda s: both(s, 3 * 1440), ([], "silent"), ([], "silent")),
+    "silent for 20 days": (lambda s: both(s, 20 * 1440), ([], "silent"), ([], "silent")),
+    "silent, and the node is not": (lambda s: (both(s, 180), s.status(1), s.ok(1)), ([], "silent"), ([], "silent")),
+    "back after 3 hours": (lambda s: (both(s, 180), both(s, 0)), (["Drive"], None), (["Gate"], None)),
+    "a report that was cut off": (cut_off, None, None),
+    "own change waits": (lambda s: (both(s, 20), queued(s, "admin", 5)), (["Yard"], None), (["Side"], None)),
+    "own change waits, camera silent": (lambda s: (both(s, 180), queued(s, "admin", 5)),
+                                        ([], "silent"), ([], "silent")),
+    "another's change waits": (lambda s: (both(s, 20), queued(s, "second", 5)),
+                               (["Drive"], "waiting"), (["Gate"], "waiting")),
+    "own, then another's": (lambda s: (both(s, 20), queued(s, "admin", 6), queued(s, "second", 5)),
+                            (["Yard"], "waiting"), (["Side"], "waiting")),
+    "own change refused": (lambda s: (both(s, 20), queued(s, "admin", 5, "no")), (["Drive"], None), (["Gate"], None)),
+    "another's refused": (lambda s: (both(s, 20), queued(s, "second", 5, "no")), (["Drive"], None), (["Gate"], None)),
+    "own ran out, no report since": (lambda s: (both(s, 100), queued(s, "admin", 80)),
+                                     (["Yard"], None), (["Side"], None)),
+    "another's ran out, no report since": (lambda s: (both(s, 100), queued(s, "second", 80)),
+                                           (["Drive"], "waiting"), (["Gate"], "waiting")),
+    "another's ran out, reported since": (lambda s: (both(s, 100), queued(s, "second", 80), both(s, 10)),
+                                          (["Drive"], None), (["Gate"], None)),
+}
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+@pytest.mark.parametrize("state", STATES)
+def test_the_editor_starts_only_from_what_is_known(tmp_path, monkeypatch, state, restarted):
+    """Every state of a camera: what the editor is given, and that a change is taken only from a stamp of it. "None" is
+    never said of a camera of which it is not known."""
+    now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    stop_clock(monkeypatch, now)
+    s = Site(tmp_path, now)
+    s.store("sensor.adapter", 30 * 1440, adapter="yolo", synthetic=False, vision_events=True, sensor="b-cam")
+    s.status(200)
+    setup, *wanted = STATES[state]
+    setup(s)
+    admin, new = s.client("admin"), {"zones": {**YARD, "name": "Porch"}, "lines": {**SIDE, "name": "Door"}}
+    opened = drawn(admin)
+    if restarted:
+        s.core.close()
+        s.core = CoreService(s.db)
+        s.app = create_app(s.db, s.auth, secure_cookie=False, tz_name="UTC")
+        admin = s.client("admin")
+        assert drawn(admin) == opened
+    for kind, want in zip(("zones", "lines"), wanted, strict=True):
+        shown, why = want or (None, "uncertain")
+        assert opened["unknown"].get(kind) == why and (kind in opened["stamps"]) == (why is None)
+        assert shown is None or [x["name"] for x in opened[kind]] == shown
+        change = {kind: {"a-cam": [new[kind]]}}
+        for guess in ("", stamp_of_none(kind)) if why else ("",):
+            push(admin, drawn_from(change, {kind: guess}), 422 if state == "never reported" else 409)
+        if why is None:
+            push(admin, drawn_from(change, opened["stamps"]), 200)
+    s.core.close()
+
+
+def stamp_of_none(kind):
+    """The stamp of a-cam with nothing drawn, as a camera with none gets it."""
+    said = json.dumps(["pi", "a-cam", kind, []]).encode()
+    return hashlib.sha256(said).hexdigest()[:32]
+
+
+def test_stamps_are_of_the_shapes_and_not_of_how_they_are_written(site):
+    """The same after the camera reports it, in another order and as whole numbers, and another one for each camera."""
+    admin = site.client("admin")
+    lines = [{"name": "Side", "points": [[0, 0.20004], [1, 0.2]]}, GATE]
+    sent = push(admin, {"lines": {"a-cam": lines}}, 200)
+    site.core.db.execute("UPDATE node_commands SET state='applied' WHERE seq=?", (sent["seq"],))
+    site.core.db.commit()
+    site.report(1, "Drive")
+    site.store("sensor.lines", 1, count=2)
+    for name, points in (("Gate", POINTS), ("Side", [0.0, 0.2, 1.0, 0.2])):
+        site.store("sensor.lines", 1, zone=name, points=points)
+    site.ok(0)
+    assert drawn(admin)["stamps"]["lines"] == sent["stamps"]["lines"]["a-cam"]
+    report(site, 0, "Drive", lines=("Gate",), sensor="b-cam")
+    assert drawn(admin, "b-cam")["stamps"]["zones"] != drawn(admin)["stamps"]["zones"]
+
+
+def test_lines_of_a_silent_camera_are_not_put_back_as_none(tmp_path, monkeypatch):
+    """A change without stamps is still taken then, but it has no way back: what it replaced is not known."""
+    now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    stop_clock(monkeypatch, now)
+    s = Site(tmp_path, now)
+    both(s, 180)
+    seq = push(s.client("admin"), {"lines": {"a-cam": [SIDE]}}, 200)["seq"]
+    [command] = [c for c in s.client("admin").get("/api/commands").json() if c["seq"] == seq]
+    assert not command.get("revertible"), command
+    assert s.core.db.execute("SELECT previous FROM node_command_meta WHERE seq=?", (seq,)).fetchone() in (None, (None,))
+    s.core.close()
+
+
+def test_a_line_that_is_reported_now_is_never_gone(site):
+    """Also before the list of the cameras has it, and beside a camera that the list leaves out."""
+    cameras.update(site.core, site.now)
+    client = site.client("operator")
+    report(site, 1, "Drive", lines=("Gate", "New"))
+    site.ok(0)
+    report(site, 1, "Lab", lines=("Bench",), sensor="sim-cam", simulated=True)
+    for name in ("Gate", "New", "Bench"):
+        site.store("vision.person.crossed_in", 0, zone=name, simulated=name == "Bench",
+                   sensor="sim-cam" if name == "Bench" else "a-cam")
+    assert {x["line"] for x in client.get("/api/lines").json()} == {"Gate", "New", "Bench"}
+    lines = client.get("/api/summary?days=1&source=all").json()["lines"]
+    assert {name: line.get("gone") for name, line in lines.items()} == {"Gate": None, "New": None, "Bench": None}
 
 
 def test_a_line_that_was_renamed_is_marked_as_gone_and_that_of_a_silent_camera_is_not(site):

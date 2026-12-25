@@ -3,6 +3,7 @@ X-SignalWeave header (which a cross-site page cannot send) and an adequate role.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import json
 import logging
@@ -103,6 +104,7 @@ NODE_ID = re.compile(r"[a-z][a-z0-9-]{0,40}")  # the same as scripts/init_secret
 VERSION = os.environ.get("SW_VERSION", "")  # set when the image is built (infrastructure/docker/Dockerfile.python)
 VERSION = VERSION if re.fullmatch(r"[0-9A-Za-z._-]{1,64}", VERSION) else "unknown"
 MAX_BODY = 16 * 1024
+SHAPES = {"zones": "polygon", "lines": "points"}  # what a camera draws, and what holds the points
 PREVIEW_MAX_AGE_S = 60
 SIDECAR = ".tracks.json"  # the camera adapter's boxes and counts, beside the preview frame (W10, experimental)
 SIDECAR_MAX_BYTES = 64_000
@@ -833,6 +835,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             weather_counts = c.synthetic_counts(since, "weather.")
             total = {k: every[k] + weather_counts[k] for k in counts}  # rain from the other kind skews the comparison
             at_lines = lines_json(seen, z, c)
+            if any("gone" in line for line in at_lines.values()):  # the list of the cameras can be behind their reports
+                reported = {x["line"] for x in current_lines(c)}
+                for line in reported & at_lines.keys():
+                    at_lines[line].pop("gone", None)
             return {
                 "timezone": str(z),
                 "source": source,
@@ -1040,8 +1046,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 return None
             prev.setdefault("zones", {})[sensor] = reported[sensor]
         if settings.get("lines"):
-            # a camera with no lines says nothing of them, nor does an older node: it counts at none
-            said = {s for (n, s) in reading if n == node}
+            # an older node says nothing of lines: it counts at none. Of a camera that is silent it is not known
+            said = {s for (n, s) in AlertRules(c).heard_lately(reference(c)) if n == node}
             drawn: dict[str, list] = {s: [] for s in said}
             for x in current_lines(c, reading):
                 if x["node_id"] == node:
@@ -1107,9 +1113,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         account with a second step; both go no further. 409 too while an earlier change of the same sensor waits that
         this one may not be mixed with. Switching off never waits: it takes the place of what still waits for the same
         sensors.
-        `started_from`, if given: the zones and lines that the change was drawn from, written as in the change itself.
-        409, and nothing is sent, if the camera has others now or somebody else's change of them still waits. Without
-        it the change replaces whatever the camera has."""
+        `started_from`, if given: {"zones": {sensor: stamp}, "lines": {sensor: stamp}}, the stamps that
+        `GET /api/zones/drawn` gave with what the change was drawn from, one for each camera and kind in the change
+        (else 422). 409, and nothing is sent, if the camera has others now, if it is not known which it has, or if
+        somebody else's change of them has no answer yet. Without it the change replaces whatever the camera has. The
+        answer has the `stamps` of what was sent."""
         started = settings.pop("started_from", None)
         password, code = settings.pop("password", None), code_in(settings)
         settings.pop("code", None)
@@ -1120,8 +1128,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         problem = validate_settings(settings)
         if problem:
             raise HTTPException(422, problem)
-        if started is not None and not started_ok(started, settings):
-            raise HTTPException(422, "started_from holds the zones and lines of the cameras that are changed")
+        if started is not None and not (isinstance(started, dict) and all(
+                isinstance(stamps, dict) and all(isinstance(s, str) for s in stamps.values())
+                for stamps in started.values()) and {k: set(v) for k, v in started.items()} == {
+                k: set(settings[k]) for k in SHAPES if k in settings}):
+            raise HTTPException(422, "started_from needs one stamp for each camera whose zones or lines are changed")
         known = {s for n, s in c.latest_sensor_adapters() if n == node}
         unknown = sorted({s for kind in ("adapters", "zones", "lines") for s in settings.get(kind, {})} - known)
         if unknown:
@@ -1146,7 +1157,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 settings = {**settings, "real": real}
                 send(rehearse=True)  # a code is good once: not for something that is refused then
                 confirm_person(request, who, password, c, "to start a real sensor", code)
-            out = {"seq": send(), "state": "pending"}
+            out = {"seq": send(), "state": "pending", **({"stamps": {
+                kind: {s: stamp_of(node, s, kind, listed) for s, listed in settings[kind].items()}
+                for kind in SHAPES if kind in settings}} if drawn else {})}
         except StillWaiting as exc:
             raise HTTPException(409, str(exc)) from None
         except TooLarge as exc:
@@ -1482,36 +1495,60 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 return True
         return False
 
-    def started_ok(started: object, settings: dict) -> bool:
-        """`started_from` names only what the change replaces, each as a list of names with their points."""
-        return isinstance(started, dict) and all(
-            kind in ("zones", "lines") and isinstance(cameras_, dict) and all(
-                sensor in settings.get(kind, {}) and isinstance(listed, list) and all(
-                    isinstance(x, dict) and isinstance(x.get("name"), str) for x in listed)
-                for sensor, listed in cameras_.items())
-            for kind, cameras_ in started.items())
+    def stamp_of(node: str, sensor: str, kind: str, drawn: list[dict]) -> str:
+        """A short stamp of the zones or lines of one camera, as they are shown and sent. Nothing else is in it, so
+        whoever gets it has seen all it is made of. The points as a node reports them: to four digits."""
+        said = sorted([x["name"], [[round(float(v), 4) + 0.0 for v in p] for p in x[SHAPES[kind]]]] for x in drawn)
+        return hashlib.sha256(json.dumps([node, sensor, kind, said]).encode()).hexdigest()[:32]
+
+    def drawn_now(c: CoreService, node: str, sensor: str, actor: str, reading: dict | None = None) -> dict:
+        """What the editor starts from: the zones and lines of one camera, with a stamp of each kind if it is known
+        which it has. `unknown` says why there is none: "silent", "uncertain", "unsaid" (an older node says nothing of
+        lines) or "waiting" (somebody else's change has no answer yet). What this person sent last and has no answer to
+        stands in place of what the camera reports, and its kind is in `sent`. Under one snapshot or lock."""
+        rules, ref = AlertRules(c), reference(c)
+        reading = rules.zones_described(ref) if reading is None else reading
+        key, heard = (node, sensor), rules.heard_lately(ref)
+        out: dict = {
+            "zones": [{"name": z["zone"], "polygon": z["polygon"]} for z in current_zones(c, reading)
+                      if (z["node_id"], z["sensor_id"]) == key],
+            "lines": [{"name": x["line"], "points": x["points"]} for x in current_lines(c, reading)
+                      if (x["node_id"], x["sensor_id"]) == key], "sent": [], "unknown": {}}
+        if key not in heard or node in c.forgotten_nodes():
+            out["unknown"] = dict.fromkeys(SHAPES, "silent")
+        elif not (reading.get(key, ([], False))[1] and heard[key][1]):
+            out["unknown"] = dict.fromkeys(SHAPES, "uncertain")
+        elif key not in rules.lines_offered(ref):
+            out["unknown"] = {"lines": "unsaid"}
+        for who, said in c.unanswered_changes(node, now(), heard[key][0] if key in heard else ref):
+            for kind in (k for k in SHAPES if sensor in said.get(k, {})):
+                if who != actor:
+                    out["unknown"].setdefault(kind, "waiting")
+                elif kind not in out["unknown"]:
+                    out[kind] = said[kind][sensor]
+                    out["sent"] = sorted({*out["sent"], kind})
+        out["stamps"] = {kind: stamp_of(node, sensor, kind, out[kind]) for kind in SHAPES if kind not in out["unknown"]}
+        return out
+
+    NOT_SENT = {
+        "silent": "{camera} has not reported for more than two hours, so it is not known which {kind} it has. Nothing "
+                  "was sent: it could have taken away what is there. Try again when the camera reports.",
+        "uncertain": "It is not certain which {kind} {camera} has now, so nothing was sent.",
+        "unsaid": "{camera} does not say that it can count at lines, so nothing was sent.",
+        "waiting": "Somebody else's change of the {kind} of {camera} has no answer from the node yet, so nothing was "
+                   "sent: it would have undone that change.",
+        "changed": "The {kind} of {camera} were changed after you opened them, so nothing was sent: it would have "
+                   "undone that change."}
 
     def as_started(c: CoreService, node: str, started: dict, reading: dict, actor: str) -> None:
-        """409 if a camera has other zones or lines than the change was drawn from: what is sent replaces them all, so
-        it would take away what somebody else drew meanwhile."""
-        now_has = {"zones": [(z, "zone", "polygon") for z in current_zones(c, reading)],
-                   "lines": [(x, "line", "points") for x in current_lines(c, reading)]}
-        waiting = c.waiting_changes(node, now())
-        for kind, cameras_ in started.items():
-            shape = "polygon" if kind == "zones" else "points"
-            for sensor, listed in cameras_.items():
-                sent = [(who, said[kind][sensor]) for who, said in waiting if sensor in said.get(kind, {})]
-                if any(who != actor for who, _ in sent):
-                    raise HTTPException(409, f"Somebody else's change of the {kind} of {node}/{sensor} still waits for "
-                                             "the node's answer, so nothing was sent: it would have undone that "
-                                             "change.")
-                begun = {x["name"]: x.get(shape) for x in listed}
-                there = {x[name]: x[points] for x, name, points in now_has[kind]
-                         if (x["node_id"], x["sensor_id"]) == (node, sensor)}
-                # or from what the same person has just sent
-                if begun != there and all(begun != {x["name"]: x[shape] for x in mine} for _, mine in sent):
-                    raise HTTPException(409, f"The {kind} of {node}/{sensor} were changed after you opened them, so "
-                                             "nothing was sent: it would have undone that change.")
+        """409 if it is not known that a camera still has the zones or lines that the change was drawn from: what is
+        sent replaces them all, so it would take away what was drawn meanwhile."""
+        for sensor in sorted({s for stamps in started.values() for s in stamps}):
+            there = drawn_now(c, node, sensor, actor, reading)
+            for kind in (k for k in SHAPES if sensor in started.get(k, {})):
+                why = there["unknown"].get(kind)
+                if why or started[kind][sensor] != there["stamps"][kind]:
+                    raise HTTPException(409, NOT_SENT[why or "changed"].format(kind=kind, camera=f"{node}/{sensor}"))
 
     def certain_zones(c: CoreService, node: str, sensors: list[str] | dict) -> dict:
         """409 if it is not certain which zones one of these cameras has now. The reading that says so: use what is in
@@ -1546,6 +1583,15 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                  "motion" if e["metadata"].get("vehicle_events") is False else "older"}
                 for (node, sensor), e in sorted(c.latest_sensor_adapters().items())
                 if e["metadata"].get("vision_events") is True and node not in forgotten]
+
+    @app.get("/api/zones/drawn")
+    def zones_drawn(node: str = Query(max_length=64), sensor: str = Query(max_length=64), who=Depends(operator),
+                    c: CoreService = Depends(core)):
+        """The zones and lines of one camera to draw on, all of one moment, with the `stamps` that a change of them is
+        sent with (`started_from`). A kind of which it is not known what the camera has is in `unknown` and has no
+        stamp. A kind in `sent` is what the asker sent last: the node has not answered yet."""
+        with c.snapshot():
+            return drawn_now(c, node, sensor, who["name"])
 
     @app.get("/api/zones/presets")
     def zone_presets(who=Depends(operator)):

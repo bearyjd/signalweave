@@ -1987,9 +1987,16 @@ the line or turn back on it. And near a masked place a wrong lower edge would te
     anything else: a node does not send its version, and the version of the camera did not change. For the comparison of two reports a count of 0 is the same as none, so the zones
     stay certain over an update. It is an event of its own because an older core refuses a whole event with a field it does not know: a new field in `node.status` or
     `sensor.adapter` would lose that whole report, and this loses only itself. Only what was changed is sent, so a node that is too old still takes zones.
-    The change replaces all lines or zones, so the editor sends along what it was opened with (`started_from`, never sent to the node) and the server refuses with 409 what would undo
-    somebody else's change. The report of a change comes before the node's answer to it, so a change is waiting or reported, never neither. This holds for zones too, which had the
-    same hole. A client that does not send it is served as before.
+    The change replaces all lines or zones, so it may only start from what is known. `GET /api/zones/drawn` gives the editor what one camera has, with a stamp for zones and one
+    for lines: a hash over the camera, the names and the points to four digits. The editor sends the stamps back (`started_from`, never sent to the node). The server works them out
+    again under the write lock and refuses with 409 if they differ. A stamp and not the shapes: with them, 16 zones of 32 corners would no longer fit in a request (16 KB).
+    Only what the asker was shown goes into it, so it tells nothing more. It is the same for every account and after a restart.
+    *Not known is not none.* There is no stamp, and the editor does not open, while a camera has been silent for two hours, while its report is not certain, and while somebody
+    else's change has no answer. A change that ran out counts as without an answer until the camera reports again: the node may have carried it out. A camera that reported that
+    it has none gets its first one. A report that names less than the one before counts only once the node sent something after it: the rest could be on its way.
+    *One's own change without an answer* is what the editor starts from: it shows it and says so. Two windows of one person are therefore told apart too: the second is refused.
+    The report of a change comes before the node's answer to it, so a change is waiting or reported, never neither. All this holds for zones as well, which had the same holes.
+    A client that sends no stamps is served as before.
 11. *Figures.* Lines have their own tables on the Overview (today) and in Activity (90 days), with the watched time beside them; a viewer gets the numbers without it, as with zones.
     In the CSV report they are rows of their own (`area` is `line`), after the zones. The four counts of visits are empty there. The passages stand in six columns after the last of
     before, and only in a file with a line: no row or column that somebody reads today changes its place or its value.

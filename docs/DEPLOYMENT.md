@@ -348,7 +348,10 @@ in `~/signalweave.before-<stamp>`.
 An admin can switch adapters on and off and redraw camera zones from the dashboard (ADR-0010). Each change is
 a command signed with a per-node key (`secrets/commands/<node>.key`, made by `scripts/init_secrets.py`),
 sent through the broker, applied by the node and confirmed back; it shows under Admin, "Settings sent to
-nodes". A command that is not answered within an hour of being sent expires.
+nodes". A command that is not answered expires: after an hour, or, if others for the same node were waiting when it was sent, an hour after the last of those.
+So with several waiting it can take some hours.
+- **The editor needs to know what the camera has**, because what it sends replaces all of it. It does not open while the camera has been silent for over two hours, while its last
+  report is not certain, or while another admin's change of the same camera has no answer. An empty map of a silent camera does not mean that it has no zones.
 - **Switching a sensor off does not wait** for earlier changes. An earlier change of the same sensor that has no answer yet is marked
   "Replaced" and not carried out any more; what it said about other sensors follows as a new row with the time of the old one, and is good for no longer. Send it again if you still want it.
 - **"Refused by the node" (failed) for a sensor that you switched off:** it is off, but the node could not save that (its disk is probably full)
@@ -875,8 +878,11 @@ An admin draws one on the Overview: **Zones and lines**, **Edit zones and lines*
 [handbook](OPERATOR-HANDBOOK.md)). A camera that only sees motion, or a node that is too old for lines, says so there and is offered none.
 `lines` in `edge.toml` does the same, and so does `POST /api/nodes/<node>/settings` with
 `{"lines": {"porch": [{"name": "gate", "points": [[0.3, 0.6], [0.8, 0.6]]}]}}`. That replaces all lines of the camera; `[]` takes them away.
-Say what you started from with `"started_from": {"lines": {"porch": [...]}}` (for zones the same with `zones`), as the editor does: the server then answers 409 and sends
-nothing if the camera has others now, or if somebody else's change of them still waits. Without it the change replaces whatever is there, also what somebody drew a minute ago.
+Without more, it replaces whatever is there, also what somebody drew a minute ago, or what a silent camera has that the server does not show. To be safe do as the editor does.
+Read `GET /api/zones/drawn?node=<node>&sensor=porch` (operators): the camera's zones and lines, and in `stamps` a short stamp of each. Send the stamps along, one for each camera and
+kind that you change: `"started_from": {"lines": {"porch": "<stamp>"}}`; if one is missing the answer is 422. The server answers 409 and sends nothing if the camera has something
+else now, if it is not known what it has, or if somebody else's change of it has no answer yet. A kind without a stamp is in `unknown`, with the reason: `silent`, `uncertain`,
+`waiting`, or `unsaid` (a node that says nothing of lines). The answer to your change has the stamps to go on with.
 `GET /api/lines` (operators) shows what each camera reports, and `GET /api/lines/cameras` which cameras can have a line. Upgrade the server before
 the nodes. A camera that can count at lines says so every hour, also with none (`sensor.lines` with the count 0). A server from before lines refuses that one event an hour for
 each camera and writes it to its audit log; its counts and the watched time stay the same. That is why the server goes first: with 8 cameras these are 192 records a day, and the list

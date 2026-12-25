@@ -125,13 +125,26 @@ def test_what_is_sent_says_what_it_was_drawn_from():
     node("""
 const d = {sensor: "cam", zones: [{zone: "Drive", polygon: [[0, 0], [1, 0], [1, 1]]}],
   lines: [{line: "Gate", points: level}]};
-d.was = draftWas(d);
-const Z = {name: "Drive", polygon: d.zones[0].polygon}, L = {name: "Gate", points: level};
-d.lines[0].points = turnedRound(level);
-assert.deepEqual(draftToSend(d), {lines: {cam: [{...L, points: [level[1], level[0]]}]},
-  started_from: {lines: {cam: [L]}}});
-d.zones.push({zone: "Yard", polygon: Z.polygon});
-assert.deepEqual(draftToSend(d).started_from, {zones: {cam: [Z]}, lines: {cam: [L]}});
+d.was = draftWas(d); d.stamps = {zones: "z1", lines: "l1"};
+const turned = {name: "Gate", points: turnedRound(level)};
+d.lines[0].points = turned.points;
+assert.deepEqual(draftToSend(d), {lines: {cam: [turned]}, started_from: {lines: {cam: "l1"}}});
+d.zones[0].zone = "Yard";
+assert.deepEqual(draftToSend(d).started_from, {zones: {cam: "z1"}, lines: {cam: "l1"}});
+d.stamps = {zones: "z1"};  // never left out: the server refuses an empty one
+assert.deepEqual(draftToSend(d).started_from, {zones: {cam: "z1"}, lines: {cam: ""}});
+""")
+
+
+def test_why_the_editor_does_not_open():
+    node("""
+assert.equal(whyClosed({}, "n/cam"), "");
+assert.equal(whyClosed({lines: "unsaid"}, "n/cam"), "");  // an older node still takes zones
+const silent = whyClosed({zones: "silent", lines: "silent"}, "n/cam");
+assert.match(silent, /^n\\/cam has not reported .* not known which zones and lines it has/);
+assert.match(whyClosed({zones: "uncertain", lines: "uncertain"}, "n/cam"), /^It is not certain/);
+assert.match(whyClosed({lines: "waiting"}, "n/cam"), /^Somebody else's change .* n\\/cam has no answer/);
+assert.match(whyClosed({lines: "unsaid", zones: "waiting"}, "n/cam"), /^Somebody else's/);
 """)
 
 

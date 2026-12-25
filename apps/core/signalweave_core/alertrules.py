@@ -427,7 +427,8 @@ class AlertRules:
         `LIVE` of that, and the node's clock has not been ahead) and all that came after it say the same, shapes
         included. Else they must have said the same for `HELD`. If it is not certain, the events are all that the
         reports of the last hours name, each as it came last. A report with fewer lines than it says there are is never
-        certain. A camera silent for `REPORT_LAG` by both clocks has none."""
+        certain. A camera silent for `REPORT_LAG` by both clocks has none here, which does not say that it has
+        none: see `heard_lately`."""
         start, since = self._zones_from(now), now - REPORT_LAG
         reports, out = self._reports(start, arrived=True), {}
         gone, fast = self.core.zone_reports_gone(), self._fast(start) if reports else set()
@@ -450,13 +451,34 @@ class AlertRules:
                 certain = (right and r is newest and parse_ts(r.received) - parse_ts(r.ts) <= LIVE) or _held(same[::-1])
                 if certain:
                     break
-            if max(parse_ts(last.received), parse_ts(newest.ts)) < since:
+            if self._silent(last, newest, since):
                 zones = {}
             elif not certain:
                 about = [r for r in listed if parse_ts(last.received) - parse_ts(r.received) <= HELD]
                 zones = {zone: e for r in ([newest] if newest not in about else []) + about
                          for zone, e in self._said(node, sensor, r).items()}
             out[node, sensor] = [e for name, e in zones.items() if name], certain
+        return out
+
+    @staticmethod
+    def _silent(last: _Report, newest: _Report, since: datetime) -> bool:
+        return max(parse_ts(last.received), parse_ts(newest.ts)) < since
+
+    def heard_lately(self, now: datetime) -> dict[tuple[str, str], tuple[datetime, bool]]:
+        """Of each camera that said within `REPORT_LAG` which zones and lines it has: when its last report came, and
+        whether that is all here. It may not be if it names less than the one before and the node has sent nothing
+        since. Of any other camera it is not known: it may have some, and none is shown."""
+        out = {}
+        for (node, sensor), by_time in self._reports(self._zones_from(now), arrived=True).items():
+            listed = sorted(by_time.values(), key=lambda r: r.last)
+            last = listed[-1]
+            if self._silent(last, by_time[max(by_time)], now - REPORT_LAG):
+                continue
+            less = len(listed) > 1 and not (
+                self._said(node, sensor, listed[-2]).keys() <= self._said(node, sensor, last).keys())
+            whole = not less or self.db.execute("SELECT 1 FROM events WHERE node_id=? AND rowid>? LIMIT 1",
+                                                (node, last.last)).fetchone() is not None
+            out[node, sensor] = parse_ts(last.received), whole
         return out
 
     def lines_offered(self, now: datetime) -> set[tuple[str, str]]:

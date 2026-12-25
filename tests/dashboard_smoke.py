@@ -1747,6 +1747,20 @@ def line_editor(page, tab) -> None:
     page.route("**/api/nodes/*/settings", on_push)
     page.route("**/api/lines", lambda r: r.fulfill(content_type="application/json", body=json.dumps(lines)))
     page.route("**/api/lines/cameras", on_cameras)
+
+    def on_drawn(route) -> None:  # as the server puts it together
+        here = [x for x in lines if (x["node_id"], x["sensor_id"]) == (node, sensor)]
+        unknown = {} if can[0] == "yes" else {"lines": "unsaid"}
+        if why[0]:
+            unknown = dict.fromkeys(("zones", "lines"), why[0])
+        shape = {"name": "Yard", "polygon": [[0.1, 0.1], [0.4, 0.1], [0.4, 0.4]]}
+        body = {"zones": [] if bare[0] else [shape],
+                "lines": [{"name": x["line"], "points": x["points"]} for x in here],
+                "sent": [], "unknown": unknown, "stamps": {k: k for k in ("zones", "lines") if k not in unknown}}
+        route.fulfill(content_type="application/json", body=json.dumps(body))
+
+    why, bare = [""], [True]
+    page.route("**/api/zones/drawn*", on_drawn)
     message, listed, said = page.locator("#zonemsg"), page.locator("#linelist li"), page.locator("#linesaid")
     start, end = page.locator('[data-end="0/0"]'), page.locator('[data-end="0/1"]')
 
@@ -1774,6 +1788,7 @@ def line_editor(page, tab) -> None:
     check("lines: a camera with neither zones nor lines can get its first line", page.locator("#lineadd").is_visible())
     page.click("#zonecancel")
     page.unroute("**/api/zones")
+    bare[0] = False
 
     for answered, words in (("older", "too old"), ("motion", "only sees motion"), (None, "too old")):
         can[0] = answered
@@ -1883,11 +1898,16 @@ def line_editor(page, tab) -> None:
     check("lines: the last one can be taken away, without a word about walking", got == []
           and "Walk over" not in message.inner_text(), got)
 
-    lines[0]["uncertain"] = True
-    page.click("#zoneedit")
-    expect(message).to_contain_text("It is not certain which zones and lines")
-    check("lines: one that is not certain is not edited", page.locator("#zonedraft").is_hidden())
-    for pattern in ("**/api/nodes/*/settings", "**/api/lines", "**/api/lines/cameras"):
+    lines.clear()  # nothing is shown of such a camera, and the editor must not take that for "it has none"
+    bare[0] = True
+    for reason, words in (("uncertain", "It is not certain which zones and lines"), ("silent", "it is not known which"),
+                          ("waiting", "Somebody else's change")):
+        why[0] = reason
+        page.click("#zoneedit")
+        expect(message).to_contain_text(words)
+        check(f"lines: a camera of which it is not known what it has ({reason}) is not edited",
+              page.locator("#zonedraft").is_hidden())
+    for pattern in ("**/api/nodes/*/settings", "**/api/lines", "**/api/lines/cameras", "**/api/zones/drawn*"):
         page.unroute(pattern)
 
 
@@ -1971,28 +1991,87 @@ def today_in_the_zone_shown(page) -> None:
     page.wait_for_selector(TABS["Overview"])
 
 
-def stale_draft(page, tab) -> None:
-    """The server itself refuses a draft that was begun from other zones than the camera has. Nothing is written."""
-    def on_zones(route) -> None:  # as if somebody had added a zone since
-        answer = route.fetch()
-        route.fulfill(response=answer, json=answer.json()[:-1])
+def camera_says(db: str, py: str, camera: str, extra: str = "") -> None:
+    """The last report of this camera comes again, now (straight into core's database), with or without another zone."""
+    import subprocess
 
+    subprocess.run([py, "-c", """
+import json, sys
+from datetime import datetime, timezone
+from signalweave_core import CoreService
+from signalweave_events import make_event
+db, node, sensor, extra = sys.argv[1:]
+core, when = CoreService(db), datetime.now(timezone.utc)
+rows = [json.loads(b) for (b,) in core.db.execute("SELECT body FROM events WHERE node_id=? AND sensor_id=? AND "
+        "event_type IN ('sensor.adapter', 'sensor.zones', 'sensor.lines') ORDER BY rowid DESC LIMIT 200",
+        (node, sensor))]
+said = [(e["event_type"], e.get("zone"), e["metadata"]) for e in rows[::-1] if e["timestamp"] == rows[0]["timestamp"]
+        and e.get("zone") != "Just added"]
+if extra:
+    said.append(("sensor.zones", extra, {"polygon": [0.1, 0.1, 0.3, 0.1, 0.3, 0.3]}))
+for kind, zone, metadata in [*said, ("sensor.health", None, {"state": "ok"})]:
+    e = make_event(sensor_id=sensor, node_id=node, event_type=kind, when=when, adapter="synthetic", synthetic=True,
+                   zone=zone, retention_category="standard", metadata=metadata)
+    assert core.ingest(json.dumps(e.to_dict()), when) == "accepted", kind
+""", db, *camera.split("/"), extra], check=True)
+
+
+def stale_draft(page, tab) -> None:
+    """The server itself refuses a draft that was begun from other zones than the camera has. No command is written."""
+    db, py = os.environ.get("SW_CORE_DB"), os.environ.get("SW_CORE_PYTHON")
     tab("Overview")
-    page.route("**/api/zones", on_zones)
-    before = len(page.request.get(URL + "/api/commands").json())
-    page.click("#zoneedit")
-    expect(page.locator("#zonedraft")).to_be_visible()
-    for x, y in ((80, 80), (240, 80), (160, 200)):
-        page.locator("#zones-map svg.editing").click(position={"x": x, "y": y})
-    page.fill("#zonename", "my new zone")
-    page.click("#zoneadd")
+    commands = len(page.request.get(URL + "/api/commands").json())
+
+    def draw(name: str) -> None:
+        page.click("#zoneedit")
+        expect(page.locator("#zonedraft")).to_be_visible()
+        for x, y in ((80, 80), (240, 80), (160, 200)):
+            page.locator("#zones-map svg.editing").click(position={"x": x, "y": y})
+        page.fill("#zonename", name)
+        page.click("#zoneadd")
+
+    def largest(route) -> None:  # to the server as it is, but for the stamp: so it is refused for that, or for its size
+        said = json.loads(route.request.post_data)
+        [zones] = said["zones"].values()
+        sizes.append((len(route.request.post_data), [len(z["polygon"]) for z in zones]))
+        said["started_from"]["zones"] = {s: "0" * len(v) for s, v in said["started_from"]["zones"].items()}
+        route.continue_(post_data=json.dumps(said, separators=(",", ":")))
+
+    sizes: list = []
+    page.route("**/api/nodes/*/settings", largest)
+    draw("my new zone")
+    page.evaluate("""() => {
+      const corners = (n) => [...Array(32).keys()].map(
+        (i) => [+(0.1234 + n / 100).toFixed(4), +(0.9876 - i / 100).toFixed(4)]);
+      zoneDraft.zones = [...Array(16).keys()].map((n) => ({ zone: `A long name of a zone ${n}`, polygon: corners(n) }));
+      showDraft(); }""")
     page.click("#zonesend")
     expect(page.locator("#zonemsg")).to_contain_text("were changed after you opened them")
-    check("editor: a draft begun from older zones is refused, said in plain words, and stays on the page",
-          "nothing was sent" in page.inner_text("#zonemsg") and "my new zone" in page.inner_text("#zonelist")
-          and len(page.request.get(URL + "/api/commands").json()) == before, page.inner_text("#zonemsg"))
-    page.unroute("**/api/zones")
+    check("editor: the largest zones that a camera can have are not too large to send",
+          len(sizes) == 1 and sizes[0][1] == [32] * 16, sizes)
+    page.unroute("**/api/nodes/*/settings")
     page.click("#zonecancel")
+
+    if db and py:
+        camera = page.input_value("#zonecam")
+        draw("my new zone")
+        camera_says(db, py, camera, "Just added")
+        page.click("#zonesend")
+        expect(page.locator("#zonemsg")).to_contain_text("were changed after you opened them")
+        check("editor: a draft begun from older zones is refused, said in plain words, and stays on the page",
+              "nothing was sent" in page.inner_text("#zonemsg") and "my new zone" in page.inner_text("#zonelist")
+              and "Just added" not in page.inner_text("#zonelist"), page.inner_text("#zonemsg"))
+        page.click("#zonecancel")
+        page.click("#zoneedit")
+        expect(page.locator("#zonelist")).to_contain_text("Just added")
+        check("editor: opened again, it starts from what the camera has now",
+              "my new zone" not in page.inner_text("#zonelist"))
+        page.click("#zonecancel")
+        camera_says(db, py, camera)
+    else:
+        not_run("editor: a draft begun from older zones is refused", "SW_CORE_DB and SW_CORE_PYTHON are not set")
+    check("editor: no refused draft became a command",
+          len(page.request.get(URL + "/api/commands").json()) == commands)
 
 
 def preview_editor(page, tab, signed_out: list[bool]) -> None:

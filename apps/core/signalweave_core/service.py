@@ -834,11 +834,14 @@ class CoreService:
             "SELECT settings FROM node_commands WHERE node_id=? AND state='pending' AND expires>?",
             (node, sort_key(format_ts(now)))).fetchall()]
 
-    def waiting_changes(self, node: str, now: datetime) -> list[tuple[str, dict]]:
-        """(who sent it, what it says) of each command of this node that still waits: no report shows it yet."""
+    def unanswered_changes(self, node: str, now: datetime, since: datetime) -> list[tuple[str, dict]]:
+        """(who sent it, what it says), oldest first, of each command of this node of which it is not known what became:
+        it still waits, or it ran out without an answer and was sent after `since`, when the node last reported. The
+        node may have carried that one out, with the answer still on its way."""
         return [(actor, json.loads(raw)) for actor, raw in self.db.execute(
-            "SELECT actor, settings FROM node_commands WHERE node_id=? AND state='pending' AND expires>? ORDER BY seq",
-            (node, sort_key(format_ts(now)))).fetchall()]
+            "SELECT actor, settings FROM node_commands WHERE node_id=? AND state='pending' "
+            "AND (expires>? OR issued>=?) ORDER BY seq",
+            (node, sort_key(format_ts(now)), sort_key(format_ts(since)))).fetchall()]
 
     def real_choices(self, node: str, settings: dict) -> list[str]:
         """The sensors for which a choice in here starts a real one. What the node has not called simulated counts as

@@ -381,21 +381,19 @@ function closeDraft() { zoneDraft = null; zoneOpening++; resetExtras(); showDraf
 let zonePresets = [], zoneOpening = 0;  // the closed list of ready-made shapes, from the server; Edit clicks and closings
 $("#zoneedit").onclick = () => {
   const camera = $("#zonecam").value, [node, sensor] = camera.split("/"), n = ++zoneOpening;
-  Promise.all([api("/api/zones"), zonePresets.length ? zonePresets : api("/api/zones/presets"), api("/api/lines"),
-    api("/api/lines/cameras")]).then(([all, presets, allLines, able]) => {
+  // what is drawn on and its stamps come in one answer, so that no change can lie between them
+  Promise.all([api(`/api/zones/drawn?${new URLSearchParams({ node, sensor })}`), zonePresets.length ? zonePresets : api("/api/zones/presets"),
+    api("/api/lines"), api("/api/lines/cameras")]).then(([now, presets, allLines, able]) => {
     if (n !== zoneOpening) return;  // another camera was chosen, or the editor closed
     zonePresets = presets; fillPresets(); $("#zonecam").value = camera;
-    const now = all.filter((z) => z.node_id === node && z.sensor_id === sensor);
-    const here = (l) => l.node_id === node && l.sensor_id === sensor, lines = allLines.filter(here);
-    if ([...now, ...lines].some((z) => z.uncertain)) {  // what is sent replaces every zone, so it must not start from these
-      $("#zonemsg").textContent = `It is not certain which zones and lines ${camera} has now, so they cannot be changed. Wait for its next report (at most an hour) or restart the edge, then start again. If the node's clock is or was wrong, correct it; then this takes two hours.`;
-      return;
-    }
-    zoneDraft = { node, sensor, points: [], zones: now
-      .map((z) => ({ zone: z.zone, polygon: z.polygon })), lines: lines.map((l) => ({ line: l.line, points: l.points })),
-      others: allLines.filter((l) => !here(l)).map((l) => l.line), can: lines.length ? "yes" : able.find(here)?.can ?? "older" };
+    const here = (l) => l.node_id === node && l.sensor_id === sensor, closed = whyClosed(now.unknown, camera);
+    if (closed) { $("#zonemsg").textContent = closed; return; }  // what is sent replaces every zone, so it must start from what is there
+    zoneDraft = { node, sensor, points: [], zones: now.zones.map((z) => ({ zone: z.name, polygon: z.polygon })),
+      lines: now.lines.map((l) => ({ line: l.name, points: l.points })), stamps: now.stamps,
+      others: allLines.filter((l) => !here(l)).map((l) => l.line),
+      can: now.stamps.lines ? "yes" : able.find((c) => here(c) && c.can !== "yes")?.can ?? "older" };
     zoneDraft.was = draftWas(zoneDraft);
-    resetExtras(); $("#zonemsg").textContent = ""; showDraft();
+    resetExtras(); $("#zonemsg").textContent = now.sent.length ? SENT_SHOWN : ""; showDraft();
   }).catch((e) => { if (!(e instanceof SignedOut)) $("#zonemsg").textContent = `Could not open the editor: ${e.message}`; });
 };
 // Presets: a starting shape that is placed as the corners being drawn
@@ -442,6 +440,7 @@ $("#zonesend").onclick = async () => {
     const changed = all() !== before;  // while it was sent: the editor stays open with that
     if (zoneDraft === draft && !changed) closeDraft();
     draft.was = draft.was.map((was, i) => (settings[["zones", "lines"][i]] ? sent[i] : was));  // what goes on, goes on from this
+    draft.stamps = { ...draft.stamps, ...Object.fromEntries(Object.entries(out.stamps ?? {}).map(([kind, of]) => [kind, of[draft.sensor]])) };
     $("#zonemsg").textContent = `Sent for ${draft.node}/${draft.sensor} (command ${out.seq})${out.pushes === "off"
       ? ", but this node has settings pushes switched off." : ". The map updates when the node confirms."}${
       changed ? " What was changed since then is not sent." : ""}${
