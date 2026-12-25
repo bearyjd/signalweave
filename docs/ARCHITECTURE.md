@@ -2253,7 +2253,8 @@ Tried with podman 5.7.0 in empty stores; a layer swapped under an unchanged conf
    command would take instead is said, with the `git checkout` that makes the folder fit again; a line that this program prints to start such a server names the broker.
 9. *Never an older server on newer data.* The commit of the version that runs, or that made the backup, has to be in the history of the folder, which is that of the bundle, and the schema of the bundle's
    image must not be lower. The schema alone does not say enough: not every change of the data has one. A version without a commit is refused for an upgrade; a backup that names none is compared by schema only, and that is said.
-   On a server from a bundle `upgrade` refuses an older version also with `--image` or from a folder that was put back; only `rollback` goes back.
+   On a server from a bundle `upgrade` refuses an older version, or one of another line of the source, also with `--image` or from a folder that was put back; only `rollback` goes back. If git does not know
+   one of the two versions, the schema is compared.
    For a restore this comes before secrets or a volume are made; `backup.json` has `version` for it, a key that older programs ignore, so the format stays 1.
 10. *The person moves the folder, not the command:* `git fetch` from `source.bundle` and `git merge --ff-only`. A command that replaced its own source would go on with the old program in memory and the new files on the disk, and an old
    program would judge a new bundle. This way the program that checks is of the bundle's version, as at an install, git says by itself what stands against it and changes nothing then, and a failed upgrade has not touched the folder.

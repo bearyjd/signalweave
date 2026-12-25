@@ -594,6 +594,8 @@ A server that was installed with internet can be updated in this way too, if its
 If that upgrade fails, or you go back later, the server has the broker and the settings of before again, and with them the right to download. The folder can name a newer broker than the one that then runs:
 the message says so, with the `git checkout` to do before you use the setup command. The bundle of the version that already runs changes nothing on such a server; the command says so.
 
+If such a server was stopped after the folder was moved, the upgrade asks for a start first, and the folder names a broker that is not here yet. The message has the commands: the folder back, the start, the folder forward again.
+
 If git says that the folder is a *shallow clone* (made with `--depth`), the upgrade cannot compare the versions. It says so, and what helps.
 
 #### Restore a server without internet

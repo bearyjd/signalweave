@@ -1096,27 +1096,35 @@ class Upkeep:
         if not got or got[0] not in (0, 1, 128):
             raise Stop("git did not say whether the bundle is newer. Nothing was changed.")
         if got[0]:
-            shallow = self.run(["git", "-C", str(self.root), "rev-parse", "--is-shallow-repository"])
-            if shallow and shallow[1].strip() == "true":
-                raise Stop("This folder is a shallow clone: git has only a part of the history, so it is not known "
-                           f"whether the bundle is newer than version {version}. With internet: git fetch "
-                           "--unshallow. Without: git clone the source.bundle of the bundle into a new folder, and "
-                           "repeat this there, with --env-file for this server's settings file. Nothing was changed.")
+            self.not_shallow(version)
             raise Stop(f"{what} is version {version}, and that is not in the history of the bundle: the bundle is "
                        "older, or from another line of the source. An older version must not get this data. Use a "
                        "bundle made from that version or a newer one. Nothing was changed.")
 
+    def not_shallow(self, version: str) -> None:
+        got = self.run(["git", "-C", str(self.root), "rev-parse", "--is-shallow-repository"])
+        if got and got[1].strip() == "true":
+            raise Stop("This folder is a shallow clone: git has only a part of the history, so it is not known what is "
+                       f"newer than version {version}. With internet: git fetch --unshallow. Without: git clone the "
+                       "source.bundle of the bundle into a new folder, and repeat this there, with --env-file for "
+                       "this server's settings file. Nothing was changed.")
+
     def not_backwards(self, new: str, ident: str) -> None:
         """On a server from a bundle nor does --image, or this folder put back on an older version, lead to an older
-        server: `rollback` does, and looks after the data. What git does not know is left to the check of the schema."""
+        server, or to one of another line: `rollback` does, and looks after the data. What git does not know is left to
+        the schema."""
         versions = [FROM_COMMIT.fullmatch(self.image_version(name) or "") for name in (new, ident)]
         if all(versions) and versions[0][2] != versions[1][2]:
-            got = self.run(["git", "-C", str(self.root), "merge-base", "--is-ancestor", *(v[2] for v in versions)])
+            got = self.run(["git", "-C", str(self.root), "merge-base", "--is-ancestor", versions[1][2],
+                            versions[0][2]])
             if not got or got[0] not in (0, 1, 128):
                 raise Stop("git did not say whether that version is older. Nothing was changed.")
-            if got[0] == 0:
-                raise Stop(f"{new} is older than what runs, version {versions[1][1]}, and an older version must not "
-                           "get this data. To go back: `rollback` with the backup of an upgrade. Nothing was changed.")
+            if got[0] == 1:
+                self.not_shallow(versions[1][1])
+                raise Stop(f"{new} is older than what runs, version {versions[1][1]}, or from another line of the "
+                           "source. Such a version must not get this data. To go back: `rollback` with the backup of "
+                           "an upgrade. Nothing was changed.")
+        self.knows_schema(new, self.probe(ident)["schema"], "the server that runs", True, "Nothing was changed.")
 
     def load(self, cfg: si.Config) -> str:
         """The images of the bundle into podman; the name of the server's. It only adds, and takes no name away."""
@@ -1131,10 +1139,10 @@ class Upkeep:
                     + ", ".join(name for *_, name in cfg.load), do)
         return cfg.load[0][2]
 
-    def knows_schema(self, image: str, schema: int, what: str, data: bool) -> None:
+    def knows_schema(self, image: str, schema: int, what: str, data: bool, rest: str = "The images were loaded, "
+                     "nothing else was changed.") -> None:
         if not self.dry and self.probe(image, data)["schema"] < schema:
-            raise Stop(f"The bundle's version knows only an older form of the database than {what} has. Use a newer "
-                       "bundle. The images were loaded, nothing else was changed.")
+            raise Stop(f"{image} knows only an older form of the database than {what} has. Use a newer version. {rest}")
 
     def init_line(self, *flags) -> str:
         return quoted("python3", "scripts/signalweave_init.py", *flags, "--env-file", self.env_file, "--secrets",
@@ -1200,10 +1208,10 @@ class Upkeep:
         """Whether the broker is in order too on a server that runs the version of the bundle already."""
         named, ident = env.get(si.BROKER_KEY), si.broker_pin(self.root)[1]
         wanted, runs = LOCAL_BROKER + ident[:12], self.running_broker()
-        if not named and env.get(si.PULL_KEY) != "never":
-            self.say("  This server was installed with internet, and starts may still download: the settings do not "
-                     "have SW_PULL=never. The bundle of the version that runs already does not change that, the "
-                     "upgrade from a newer one does.")
+        if env.get(si.PULL_KEY) != "never":
+            self.say("  Starts of this server may still download, as one that was installed with internet: its "
+                     "settings do not have SW_PULL=never. The bundle of the version that runs already does not change "
+                     "that, the upgrade from a newer one does.")
         if not runs:
             fault = "has no container"
         elif runs != ident or named not in (None, "", wanted):
@@ -1230,7 +1238,6 @@ class Upkeep:
         that belong to it. A broker without a name of its own here, because the settings name none, gets one: this
         folder can name a newer one already, and what goes back may not depend on a download."""
         named, before = env.get(si.BROKER_KEY), {k: env.get(k) for k in (si.BROKER_KEY, si.PULL_KEY)}
-        strict = self.from_bundle or before[si.PULL_KEY] == "never"
         if named and not BROKER_NAME.fullmatch(named):
             raise Stop(f"{self.env_file} names a broker that no bundle brought, SW_BROKER_IMAGE={named}. An upgrade "
                        "from a bundle would replace it. If that is meant, take the line out. Nothing was changed.")
@@ -1246,7 +1253,7 @@ class Upkeep:
         ran = "" if named else self.running_broker()
         if not named and not ran:
             raise Stop("The broker has no container, so it is not known which one to go back to. Nothing was changed. "
-                       f"To start it, in the source tree: {self.start_line(self.profile())}")
+                       f"T{self.way_to_start(env, True)}")
         broker = named or LOCAL_BROKER + ran[:12]
         self.keep_broker(broker, ran)
         self.broker_before = ran
@@ -1254,7 +1261,7 @@ class Upkeep:
         self.knows_schema(new, self.probe(old)["schema"], "the server that runs", True)
         self.along[new] = {k: v for k, v in cfg.pins.items() if k != si.IMAGE_KEY}
         self.brokers[new] = self.along[new][si.BROKER_KEY]
-        if not strict:  # what it goes back to is a server that may download, with the names that such a one has
+        if before[si.PULL_KEY] != "never":  # it goes back to a server that may download, with such a one's names
             self.from_bundle, self.bundled = False, ""
         return new, broker, before
 
@@ -1265,10 +1272,10 @@ class Upkeep:
             if set(found) != set(USING) or not all(self.health(c["id"]) == "healthy" for c in found.values()):
                 raise Stop("Core and the dashboard are not both running and healthy, so a failed upgrade could not be "
                            "told from a server that was broken before. Nothing was changed. "
-                           + self.how_to_go_on(parent, env))
+                           + self.how_to_go_on(parent, env, bool(bundle)))
             if len({c["image_id"] for c in self.containers(*USING, "edge") if c["running"]}) > 1:
                 raise Stop("The containers of this server run different images, so there is no one version to go back "
-                           "to. Nothing was changed. " + self.how_to_go_on(parent, env))
+                           "to. Nothing was changed. " + self.how_to_go_on(parent, env, bool(bundle)))
             if not bundle:
                 self.nothing_to_download(env, self.go_online() + " Without internet: repeat this with --bundle and "
                                          "the folder of the bundle of this version.")
@@ -1432,16 +1439,38 @@ class Upkeep:
                 pass
         return None
 
-    def how_to_go_on(self, parent: Path, env: dict[str, str]) -> str:
+    def way_to_start(self, env: dict[str, str], bundle: bool) -> str:
+        """The command that starts the server without a download, if it is to be upgraded from a bundle or came from
+        one. The folder can be on the newer version already, and name a broker that is not here."""
+        line = self.start_line(self.profile())
+        start = f"o start it, in the source tree: {line}"
+        named, (pinned, ident) = env.get(si.BROKER_KEY), si.broker_pin(self.root)
+        version = self.image_version(si.image_of(env)) or ""
+        commit = FROM_COMMIT.fullmatch(version)
+        back = f"git checkout {commit[2]}" if commit else "put the folder on the version of this server"
+        if named and BROKER_NAME.fullmatch(named) and not self.known_id(named):
+            return (f"he broker's image {named} is not on this machine, so it cannot be started. The bundle that this "
+                    "server came from brings it back, in the source tree: "
+                    + f"{back}, then " * (named != LOCAL_BROKER + ident[:12])
+                    + self.init_line("--bundle", "DIR") + ". DIR is the folder of that bundle.")
+        here, had = self.image_id(pinned), self.broker_before or self.running_broker()
+        if named or not bundle or line.startswith(si.BROKER_KEY) or here and here == (had or here) or \
+                version == si.source_version(self.host, self.root):
+            return start
+        return (f"his folder is not on the version of this server, and names a broker that is not the one of before. "
+                f"To start it without a download, in the source tree: {back}, then {line}, then git checkout - and "
+                "repeat this.")
+
+    def how_to_go_on(self, parent: Path, env: dict[str, str], bundle: bool) -> str:
         """The next command for a server that does not run as it should, from what is there: a run before this one can
         have ended halfway."""
         newest = self.newest_backup(parent)
         if newest and not self.running_broker():
             self.broker_before = str(newest[1].get("broker") or "")
-        start = f"o start it, in the source tree: {self.start_line(self.profile())}"
+        start = self.way_to_start(env, bundle)
         images = {c["image_id"] for c in self.containers(*USING)} | {self.image_id(si.image_of(env))}
         if not newest:
-            return "T" + start + (" --force-recreate" if len(images) > 1 else "")
+            return "T" + start + (" --force-recreate" if len(images) > 1 and start.startswith("o ") else "")
         if images == {newest[1].get("image_id")}:
             return "T" + start
         return f"If an upgrade did not finish, go back first: {self.rollback_line(newest[0])}\nIf not: t{start}"
@@ -1692,7 +1721,7 @@ class Upkeep:
             here = not before[si.BROKER_KEY] and self.known_id(name) == ran
         else:
             here = BROKER_NAME.fullmatch(now) and self.keep_broker(name, ran, now)
-        self.broker_before = ran if here else ""
+        self.broker_before = ran
         return (name, before) if here else ("", {})
 
     def rollback(self, source: Path) -> int:

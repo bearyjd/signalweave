@@ -329,6 +329,17 @@ def test_an_upgrade_needs_to_know_which_broker_to_go_back_to(online, case):
     assert code == 1 and "The broker has no container" in text and look(online) == before and "load" not in did(online)
 
 
+@pytest.mark.parametrize("key", ["broker", "version"])
+def test_a_backup_whose_words_are_not_words_is_refused(h, case, key):
+    assert cli(h, "upgrade", "--bundle", case.bundle.path)[0] == 0
+    [made] = backups(h)
+    edit(made, **{key: 7})
+    before = look(h)
+    code, text = cli(h, "rollback", made)
+    assert code == 1 and "TypeError" not in text and look(h) == before, text
+    assert "is not a complete backup" in text
+
+
 def test_a_backup_without_the_broker_says_that_the_newer_one_stays(online, case):
     h = online
     assert cli(h, "upgrade", "--bundle", case.bundle.path)[0] == 0
@@ -480,6 +491,167 @@ def test_an_image_or_an_older_folder_do_not_lead_back_either(h, case, dry):
         assert cli(h, "upgrade", "--image", name, *dry)[0] == 0
 
 
+def sibling(case):
+    """A version made from the first one, beside that of the bundle, and its image."""
+    git(case.root, "checkout", "-q", "-b", "beside", case.version.split("-")[1])
+    git(case.root, "commit", "-q", "--allow-empty", "-m", "beside")
+    version = si.source_version(si.Host(), case.root)
+    git(case.root, "checkout", "-q", "-")
+    return version, ("8" * 64, version, True, None)
+
+
+def test_an_image_of_another_line_of_the_source_does_not_get_the_data(h, case):
+    assert cli(h, "upgrade", "--bundle", case.bundle.path)[0] == 0
+    version, h.images["signalweave:beside"] = sibling(case)
+    h.clock += 5
+    before = look(h)
+    code, text = cli(h, "upgrade", "--image", "signalweave:beside")
+    assert code == 1 and "or from another line of the source" in text and look(h) == before, text
+
+
+def test_a_shallow_clone_is_named_for_an_image_too(h, case, tmp_path, monkeypatch):
+    """Both versions are known there, but not what is between them."""
+    assert cli(h, "upgrade", "--bundle", case.bundle.path)[0] == 0
+    version, h.images["signalweave:beside"] = sibling(case)
+    part = tmp_path / "part"
+    git(tmp_path, "clone", "-q", "--depth", "1", f"file://{case.root}", str(part))
+    git(part, "fetch", "-q", "--depth", "1", "origin", "beside")
+    monkeypatch.setitem(su.Upkeep.keywords, "root", part)
+    h.clock += 5
+    code, text = cli(h, "upgrade", "--image", "signalweave:beside")
+    assert code == 1 and "This folder is a shallow clone" in text, text
+    assert f"newer than version {case.bundle.version}." in text
+
+
+@pytest.mark.parametrize("version", ["1.2-" + "c" * 12, "1.2-nogit-20260101T000000"])
+def test_an_image_that_git_does_not_know_needs_the_form_of_the_database(h, case, version):
+    git(case.root, "checkout", "-q", "HEAD~1")
+    h.images["signalweave:x"] = ("8" * 64, version, True, None)
+    h.schemas = {version: 4}
+    before = look(h)
+    code, text = cli(h, "upgrade", "--image", "signalweave:x")
+    assert code == 1 and "only an older form of the database than the server that runs has" in text, text
+    assert "loaded" not in text and look(h) == before
+
+
+def test_a_server_with_internet_may_take_any_image_as_before(online, case):
+    h = online
+    version, h.images["signalweave:beside"] = sibling(case)
+    h.images["signalweave:now"] = ("6" * 64, case.bundle.version, True, None)
+    h.images[si.broker_pin(case.root)[0]] = h.images[PINNED]
+    for name in ("signalweave:now", "signalweave:beside"):
+        case.more.append(dict.fromkeys(KEYS) | {"SW_IMAGE": name})
+        h.clock += 5
+        code, text = cli(h, "upgrade", "--image", name)
+        assert code == 0, text
+
+
+def test_a_server_that_never_saw_a_bundle_goes_back_as_before(online, case):
+    """Its broker has no name of ours, so the settings and this folder say which one it is."""
+    h = online
+    h.images["signalweave:now"] = ("6" * 64, case.bundle.version, True, None)
+    h.images[si.broker_pin(case.root)[0]] = h.images[PINNED]
+    case.more += [dict.fromkeys(KEYS) | {"SW_IMAGE": name} for name in ("signalweave:now", OLD)]
+    assert cli(h, "upgrade", "--image", "signalweave:now")[0] == 0
+    code, text = cli(h, "rollback", *backups(h))
+    assert code == 0 and settings(h) == case.old and not h.upped.get("SW_BROKER_IMAGE"), text
+
+
+def test_a_rollback_after_going_online_leaves_the_broker_alone(h, case):
+    assert cli(h, "upgrade", "--bundle", case.bundle.path)[0] == 0
+    si.set_env_values(h.tmp / "signalweave.env", {"SW_BROKER_IMAGE": None, "SW_PULL": None})
+    h.images[si.broker_pin(case.root)[0]] = h.images[case.new["SW_BROKER_IMAGE"]]
+    case.more.append({**case.old, "SW_BROKER_IMAGE": None, "SW_PULL": None})
+    code, text = cli(h, "rollback", *backups(h))
+    assert code == 0 and settings(h) == case.more[-1], text
+    assert h.images[h.services["mqtt"]["image"]][0] == case.bundle.images[1]
+
+
+def test_going_back_to_a_version_without_limits_says_so_here_too(h, case):
+    h.fail["signalweave_api.places"] = lambda _: (0, "3\n")
+    unhealthy(h)
+    code, text = cli(h, "upgrade", "--bundle", case.bundle.path)
+    assert code == 1 and f"3. THEY CANNOT SIGN IN while {case.old['SW_IMAGE']} runs" in text, text
+
+
+def stop(h, gone=()):
+    for service in gone:
+        del h.services[service]
+    for c in h.services.values():
+        c["running"] = False
+
+
+@pytest.mark.parametrize("gone", [(), ("mqtt",)])
+def test_a_stopped_server_with_internet_and_a_newer_folder_is_told_a_start_that_works(online, case, gone):
+    """The broker that this folder names is not here, so the plain command would download, or fail without internet."""
+    h, commit = online, case.version.split("-")[1]
+    h.images[OLD] = ("1" * 64, case.version, True, None)
+    stop(h, gone)
+    before = look(h)
+    code, text = cli(h, "upgrade", "--bundle", case.bundle.path)
+    assert code == 1 and f"in the source tree: git checkout {commit}, then podman-compose" in text, text
+    assert "then git checkout - and repeat this" in text and look(h) == before
+    if not gone:  # also if it is here: another broker is not that of before
+        h.images[si.broker_pin(case.root)[0]] = (case.bundle.images[1], None, True, None)
+        assert f"git checkout {commit}" in cli(h, "upgrade", "--bundle", case.bundle.path)[1]
+    git(case.root, "checkout", "-q", commit)
+    case.more.append(case.old | {"SW_IMAGE": OLD})
+    h.run(["podman-compose", "up"], env={"SW_IMAGE": OLD})
+    git(case.root, "checkout", "-q", "-")
+    assert cli(h, "upgrade", "--bundle", case.bundle.path)[0] == 0
+    assert is_at(h, case.new) and "pull" not in did(h)
+
+
+def test_a_stopped_server_whose_folder_fits_gets_the_plain_command(online, case):
+    h = online
+    stop(h)
+    assert "git checkout" not in cli(h, "upgrade", "--image", OLD)[1]  # it may download
+    h.images[si.broker_pin(case.root)[0]] = h.images[PINNED]
+    text = cli(h, "upgrade", "--bundle", case.bundle.path)[1]
+    assert "To start it, in the source tree: podman-compose" in text and "git checkout" not in text
+    h.services = {}
+    assert "git checkout" not in cli(h, "upgrade", "--bundle", case.bundle.path)[1]
+    del h.images[si.broker_pin(case.root)[0]]
+    git(case.root, "checkout", "-q", case.version.split("-")[1])  # the folder of this version: it is a lost image
+    assert "git checkout" not in cli(h, "upgrade", "--bundle", case.bundle.path)[1]
+
+
+def test_a_stopped_server_from_no_known_version_is_told_what_to_do_with_the_folder(online, case):
+    online.images[OLD] = ("1" * 64, None, True, None)
+    stop(online)
+    text = cli(online, "upgrade", "--bundle", case.bundle.path)[1]
+    assert "put the folder on the version of this server, then podman-compose" in text
+
+
+def test_a_server_from_a_bundle_whose_image_is_not_what_its_name_says_is_refused(h, case):
+    """Init would not start it again after going back."""
+    h.images[case.old["SW_IMAGE"]] = ("1" * 64, case.version + "-20260101T000000", True, None)
+    before = look(h)
+    code, text = cli(h, "upgrade", "--bundle", case.bundle.path)
+    assert code == 1 and "is another one than its name says" in text and look(h) == before, text
+
+
+def test_a_stopped_server_from_a_bundle_needs_no_broker_in_the_command(h, case):
+    stop(h)
+    text = cli(h, "upgrade", "--bundle", case.bundle.path)[1]
+    assert "To start it, in the source tree: podman-compose" in text and "--no-build" in text, text
+
+
+@pytest.mark.parametrize("place", ["newer", "same"])
+def test_a_stopped_server_whose_broker_is_gone_is_told_which_command_brings_it_back(h, case, place):
+    commit = case.version.split("-")[1]
+    if place == "same":
+        git(case.root, "checkout", "-q", commit)
+    stop(h)
+    del h.images[case.old["SW_BROKER_IMAGE"]]
+    h.services.pop("mqtt")
+    before = look(h)
+    code, text = cli(h, "upgrade", "--bundle", case.bundle.path)
+    assert code == 1 and "is not on this machine, so it cannot be started" in text, text
+    assert "signalweave_init.py --bundle DIR --env-file" in text and "podman-compose" not in text
+    assert (f"git checkout {commit}, then python3" in text) == (place == "newer") and look(h) == before
+
+
 def test_an_image_of_a_newer_version_is_used_as_before(h, case):
     git(case.root, "checkout", "-q", "HEAD~1")
     h.images[case.new["SW_IMAGE"]] = ("6" * 64, case.bundle.version, True, None)
@@ -524,7 +696,7 @@ def test_the_version_of_the_bundle_that_was_built_here_is_enough(same, case, int
         si.set_env_values(same.tmp / "signalweave.env", {"SW_BROKER_IMAGE": None, "SW_PULL": None})
     code, text = cli(same, "upgrade", "--bundle", case.bundle.path)
     assert code == 0 and "already runs" in text and "another image under a name" not in text, text
-    assert ("starts may still download" in text) == internet and not {"load", "tag", "stop"} & did(same)
+    assert ("may still download" in text) == internet and not {"load", "tag", "stop"} & did(same)
 
 
 @pytest.mark.parametrize(("wrong", "said"), [

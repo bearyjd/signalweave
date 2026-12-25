@@ -233,7 +233,7 @@ TARGETS: dict[str, Target] = {
     "offline_upgrade": Target("scripts/server_upkeep.py", ("tests/test_offline_upgrade.py",),
                               ("keep_broker", "other_broker", "look_into", "not_backwards", "older_than_bundle", "load",
                                "knows_schema", "from_the_bundle", "say_folder", "version_of", "which_bundle",
-                               "running_broker", "broker_word", "same_broker", "broker_of")),
+                               "running_broker", "broker_word", "same_broker", "broker_of", "way_to_start")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
@@ -886,6 +886,7 @@ EQUIVALENT: dict[str, str] = {
     "offline_bundle:server_parts:const:600#1": "a slightly longer wait for git",
     "offline_bundle:server_parts:swap:save(server, dest / SERVER)#1": "two files that do not depend on each other",
     "offline_upgrade:Upkeep.keep_broker:ret:return False#1": "None counts as no for the only caller that asks",
+    "offline_upgrade:Upkeep.same_broker:const:10#1": "a slightly longer wait for a broker that is healthy or not",
     "offline_upgrade:Upkeep.from_the_bundle:swap:self.older_than_bundle(version, 'The server that runs')#1":
         "two reasons to refuse, both before the first change",
 }
