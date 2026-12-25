@@ -885,7 +885,10 @@ one yet: write `lines` in `edge.toml`, or let an admin send them, `POST /api/nod
   those who come out of it or go into it, more of those who go in. Then "in" and "out" do not match. The node's log says once that a line is at such a place; the dashboard does not.
 - **Not where people stand.** Several who stand about at the line and hide each other are told as passages again and again. So is who was last seen just beyond the line and
   went back unseen. A change of the lines, a stop or a fault loses who is on the way over.
-- A shadow is allowed for beside a hidden place, a strong reflection is not: it can still make a crossing of somebody who stayed in the hidden place.
+- **Put the line where the feet are visible.** Legs that are out of sight for part of the way (a parked car, a hedge, a counter) give false passages.
+- A line that goes up and down in the picture does better than a level one where people walk to and fro along it.
+- Who turns, sits down or gets up just at the line may be missed. Who goes away and turns there may be told only when they leave the picture, with the right time.
+- A shadow is allowed for beside a hidden place. A strong reflection, or a box that shows one side of somebody at the edge, is not: it can still make a crossing of somebody who stayed in the hidden place.
 - The summary (`GET /api/summary`, `lines`) has for each line the total, today and each day. The events are in History, and an alert rule can name a line.
   Viewers read 0, and not "not known", for the time before the line was drawn.
 - **In minus out is not the number inside.** Every passage that was missed stays in that sum. SignalWeave does not show it.

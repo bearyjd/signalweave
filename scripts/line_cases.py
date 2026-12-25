@@ -211,6 +211,19 @@ def walks_along_behind_a_parked_car(r):
         0.12 * (1 - 0.25 * left(t)), 0.4 - 0.18 * left(t)))], 8), LEVEL, {})
 
 
+def _hedge(name, seconds, left):
+    def make(r):
+        """Beyond the line all the time. A hedge hides up to 40% of the height, and the box is a fifth narrower."""
+        return Case(Scene([Thing(lambda t: (0.5, 0.78 - 0.16 * left(t)), lambda t: (
+            0.12 * (1 - 0.2 * left(t)), 0.4 * (1 - 0.4 * left(t))))], seconds), LEVEL, {})
+    make.__name__ = name
+    return case(make)
+
+
+_hedge("goes_behind_a_hedge_and_is_lost_there", 8, lambda t: max(0.0, min(1.0, t - 4)))
+_hedge("comes_out_from_behind_a_hedge", 8, lambda t: max(0.0, min(1.0, 4 - t)))
+
+
 def _turns(narrower):
     def make(r):
         """Comes nearer as `comes_nearer_4s`, and turns from the side to the front on the line."""

@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from signalweave_adapter_vision import lines as rule
 from signalweave_adapter_vision.detector import Detection
-from signalweave_adapter_vision.lines import Line, parse_lines
+from signalweave_adapter_vision.lines import Line, _legs_may_be_gone, parse_lines
 from signalweave_adapter_vision.tracker import Tracker
 from signalweave_adapter_vision.zones import parse_zones
 
@@ -369,6 +369,37 @@ def test_legs_that_go_at_once_take_the_stride_with_them(shorter, width, start):
 @pytest.mark.parametrize("hz", [5, 8])
 def test_a_box_that_lost_its_legs_little_by_little_and_got_narrower_waits_for_them(shorter, width, hz):
     assert feed(tracker(GATE_7), narrower(1, shorter, width, hz) + GONE) == []
+
+
+def shorter_box(shorter, width):
+    w = 0.12 * width
+    return [(0.5 - w / 2, 0.38, 0.5 + w / 2, 0.78 - 0.4 * shorter)]
+
+
+@pytest.mark.parametrize("gap, told", [(0.5, []), (0.6, ["out"])])
+def test_two_sightings_half_a_second_apart_are_compared_by_height_alone(gap, told):
+    stands = [(k / 8, shorter_box(0, 1)) for k in range(25)]
+    gone = [(3 + gap + k / 8, shorter_box(0.4, 0.65)) for k in range(25)]
+    assert [w for _, w, _ in feed(tracker(GATE_7), stands + gone + GONE)] == told
+
+
+@pytest.mark.parametrize("gap, told", [(0.3, []), (0.4, ["out"])])
+def test_the_sightings_of_the_last_third_of_a_second_are_compared_too(gap, told):
+    """Neither of the two steps is a quarter of the height, and the first one is over the line already."""
+    stands = [(k / 8, shorter_box(0, 1)) for k in range(25)]
+    half = [(3 + gap / 2, shorter_box(0.225, 0.8))]
+    gone = [(3 + gap + k / 8, shorter_box(0.4, 0.65)) for k in range(25)]
+    assert [w for _, w, _ in feed(tracker(GATE_7), stands + half + gone + GONE)] == told
+
+
+def test_only_a_box_that_lost_a_quarter_of_its_height_waits_for_legs():
+    was, = shorter_box(0, 1)
+    assert _legs_may_be_gone(GATE_7, was, *shorter_box(0.3, 0.9))
+    assert not _legs_may_be_gone(GATE_7, was, *shorter_box(0.22, 1))  # not by a quarter
+    assert not _legs_may_be_gone(GATE_7, was, *shorter_box(0.3, 0.7))  # it kept its shape
+    flat, thin = (0.4, 0.5, 0.6, 0.5), (0.5, 0.4, 0.5, 0.6)
+    for empty in (flat, thin):
+        assert not _legs_may_be_gone(GATE_7, empty, was) and not _legs_may_be_gone(GATE_7, was, empty)
 
 
 def test_who_goes_away_and_turns_is_told_when_the_track_ends_or_the_height_is_back():
