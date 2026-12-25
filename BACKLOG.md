@@ -958,6 +958,9 @@
 - [ ] A zone report cut off half way (the connection drops between its events) looks like removed zones, also to the zone editor.
 - [ ] A zone draft is not compared with a newer zone set of the camera when it is sent.
 - Limit: when simulated reports were deleted, a time in which the server received nothing is listed in the alert history as each real node's own silence.
+- [ ] Alerts: quiet hours that are changed while the server's clock is ahead (by days, say) carry that later time. Once the clock is right again and that
+  time comes, activity from just before it is judged by the quiet hours before the change, so one alert can be missing. When the change really
+  happened is not known, so what should count then needs a decision. Found in review, 2026-12-25; not seen on a server.
 - [ ] An alert history that a viewer has open keeps what it listed of a zone that is masked since, until it is loaded again, if a rule for any zone matched it
   (the server no longer sends it).
 - [ ] `tests/test_server_upkeep.py` forks the test process for its container steps; with threads left by other tests in the same run Python warns of a
