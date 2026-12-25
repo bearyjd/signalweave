@@ -30,6 +30,7 @@ node --check apps/api/signalweave_api/static/places.js
 node --check apps/api/signalweave_api/static/names.js
 node --check apps/api/signalweave_api/static/options.js
 node --check apps/api/signalweave_api/static/versions.js
+node --check apps/api/signalweave_api/static/lines.js
 if [ "${AUDIT:-0}" = 1 ]; then
   step "pip-audit"
   uvx pip-audit -r infrastructure/docker/constraints.txt --no-deps --disable-pip

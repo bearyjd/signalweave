@@ -93,7 +93,8 @@ def not_run(name: str, why: str = "no arrivals on the server") -> None:
 
 # what of an earlier user's page is still there: filled boxes, shown restricted cards, the preview, typed dates, a tick
 LEFTOVERS = """() => [
-  ...["presence", "zones-map", "zonecam", "zonelist", "zonemsg", "walklist", "walkmsg", "countplace",
+  ...["presence", "zones-map", "linesnoroom", "zonecam", "zonelist", "zonemsg", "walklist", "walkmsg", "countplace",
+      "linelist", "linesaid", "linestoday", "lines",
       "countlist", "countmsg", "countnote", "storage", "nodes", "adapters",
       "cmdmsg", "commands", "pushresults", "options", "optionsmsg", "versions",
       "versionsmsg", "asktitle", "asktext", "askgo", "askerror",
@@ -107,7 +108,8 @@ LEFTOVERS = """() => [
       "histtype", "histzone", "histnode", "histsensor", "loaderror", "reportmsg"]
       .filter((id) => document.getElementById(id).textContent),
   ...[...document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #countbox, "
-                                   + "#previewcard, #maintenancetools, #setupcard, #optionscard, .admin")]
+                                   + "#previewcard, #maintenancetools, #setupcard, #optionscard, "
+                                   + "#linestodaycard, #linescard, .admin")]
       .filter((n) => !n.hidden).map((n) => "shown " + (n.id || n.textContent.slice(0, 40))),
   // the list belongs to whoever is signed in: empty with nobody signed in, and no admin buttons for a viewer
   ...(!document.getElementById("login").hidden && document.getElementById("attention").textContent
@@ -118,7 +120,7 @@ LEFTOVERS = """() => [
       ? ["attention buttons"] : []),
   ...(document.querySelector("#preview").hasAttribute("src") ? ["preview image"] : []),
   ...[...document.querySelectorAll(
-        "#data input, #zonename, #askform input, #histcover, #reportform input, #tokenform input")]
+        "#data input, #zonename, #linename, #askform input, #histcover, #reportform input, #tokenform input")]
       .filter((i) => (i.type === "checkbox" ? i.checked !== i.defaultChecked : i.value))
       .map((i) => "typed " + (i.name || i.id))]"""
 
@@ -1168,7 +1170,7 @@ def event_history(page, tab, role: str, bad_responses: list[tuple[int, str]]) ->
             page.wait_for_function("(n) => document.querySelectorAll('#histrows td[data-label=Time]').length > n",
                                    arg=before)
         times = listed_times(page)
-        in_zone = page.locator("#histrows td[data-label=Zone]").all_inner_texts()
+        in_zone = page.locator("#histrows td[data-label='Zone or line']").all_inner_texts()
         check(f"{role} history {width}px: a past day and a zone list only that day's events there, in site time",
               times == [shown(e["timestamp"]) for e in want] and all(t.startswith(day) for t in times)
               and set(in_zone) == {zones[0]} and len(want) > 0, f"{len(times)} events of {day} in {zones[0]}")
@@ -1720,6 +1722,530 @@ def settle(page, condition: str) -> None:
         page.wait_for_function(f"() => {condition}", timeout=15000)
     except Exception:  # noqa: BLE001 - the check after this call fails with its own message
         pass
+
+
+LINE = {"node_id": "n", "sensor_id": "s", "line": "Gate", "described": "2026-01-01T00:00:00Z",
+        "points": [[0.2, 0.5], [0.8, 0.5]]}
+
+
+LINE_WORDS = """({kind, count, editing}) => {
+  let seed = 11;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647,
+      pick = (l) => l[Math.floor(random() * l.length)];
+  const low = () => pick([0, 1, random() * 0.06, 1 - random() * 0.06]), r = () => Math.round(random() * 1000) / 1000;
+  const made = [() => [[r(), r()], [r(), r()]], () => { const x = r(); return [[x, r()], [x, r()]]; },
+    () => { const y = r(); return [[r(), y], [r(), y]]; },
+    () => { const x = r(); return [[x, r()], [Math.min(1, x + random() * 0.1), r()]]; },
+    () => (random() < 0.5 ? [[low(), r()], [low(), r()]] : [[r(), low()], [r(), low()]])];
+  const names = ["G", "Gate", "Front gate", "Front garden gate by the road 12", "M".repeat(10), "W".repeat(32),
+    "\u524d\u5ead\u306e\u9580", "\u0628\u0648\u0627\u0628\u0629", "\u0412\u043e\u0440\u043e\u0442\u0430"];
+  const long = ([a, b]) => Math.hypot(a[0] - b[0], a[1] - b[1]) >= 0.05;
+  const line = () => { for (;;) { const p = pick(made)(); if (long(p)) return p; } };
+  const turn = (p) => (random() < 0.5 ? p : [p[1], p[0]]), within = (v) => Math.min(1, Math.max(0, v));
+  // side by side, 2 to 20% of the picture apart, each in either direction: level, upright and at a slant
+  const rows = (n) => {
+    const [x, y] = [0.1 + random() * 0.4, 0.1 + random() * 0.5], wide = 0.15 + random() * 0.3;
+    const way = pick(["y", "x", "both"]);
+    let off = 0;
+    return [...Array(n)].map(() => {
+      const at = way === "y" ? [[x, y + off], [x + wide, y + off]] : way === "x" ? [[x + off, y], [x + off, y + wide]]
+        : [[x + off, y], [x + off + wide, y + wide]];
+      off += 0.02 + random() * 0.18;
+      return turn(at.map((p) => p.map(within)));
+    }).filter(long);
+  };
+  const cross = () => {
+    const [x, y] = [0.2 + random() * 0.6, 0.2 + random() * 0.6], [a, b] = [random() * 3.14, random() * 3.14];
+    const part = (d) => 0.1 + random() * 0.3 * d;
+    return [a, b].map((t) => turn([[x - Math.cos(t) * part(1), y - Math.sin(t) * part(1)],
+      [x + Math.cos(t) * part(1), y + Math.sin(t) * part(1)]].map((p) => p.map(within))));
+  };
+  // two cameras that see one path from both sides, and the line that each begins with
+  const facing = () => {
+    const y = 0.45 + pick([0, 0.01, 0.05, 0.1, 0.2]), two = [[[0.3, 0.45], [0.7, 0.45]], [[0.7, y], [0.3, y]]];
+    return random() < 0.5 ? two : two.map(([a, b]) => [b, a]);
+  };
+  const sets = { one: () => [line()], pair: () => rows(2), more: () => rows(3 + Math.floor(random() * 2)),
+    cross, facing,
+    any: () => [...Array(2 + Math.floor(random() * 3))].map(line) };
+  const zone = () => {
+    const [x, y] = [r() * 0.7, r() * 0.7];
+    return [[x, y], [x + 0.3, y], [x + 0.3, y + 0.3], [x, y + 0.3]];
+  };
+  const kept = [mapLines, zoneDraft], bad = {};
+  const seen = { lines: 0, told: 0, out: 0, names: 0, whole: 0 };  // told: with its arrow and its "in"
+  const fault = (what, say) => { bad[what] = [(bad[what]?.[0] ?? 0) + 1, bad[what]?.[1] ?? say]; };
+  const shown = (n) => n.getAttribute("visibility") !== "hidden" && n.textContent;
+  const box = (n) => { const b = n.getBBox(); return [b.x, b.y, b.x + b.width, b.y + b.height]; };
+  const meet = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+  const off = (b, [x, y]) => Math.hypot(Math.max(b[0] - x, 0, x - b[2]), Math.max(b[1] - y, 0, y - b[3]));
+  const from = ([x, y], [a, b]) => {  // a point and a stretch
+    const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+    const t = within(((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy));
+    return Math.hypot(x - a[0] - dx * t, y - a[1] - dy * t);
+  };
+  for (let n = 0; n < count; n++) {
+    const lines = sets[kind]().map((points, i) => ({ node_id: "n", sensor_id: `cam${i}`,
+      line: names[(n + i) % names.length], points, ...(n % 7 ? {} : { uncertain: true }) }));
+    const zones = n % 3 ? [] : [{ zone: pick(names), polygon: zone() }];
+    if (editing) zoneDraft = { node: "n", sensor: "s", points: [], zones, lines, others: [], can: "yes" };
+    else mapLines = lines;
+    drawZones(zones);
+    const s = document.querySelector("#zones-map svg"), say = JSON.stringify([lines, zones]);
+    const words = [...s.querySelectorAll(".lineword")], named = [...s.querySelectorAll(".linename")];
+    const texts = [...words, ...named].filter(shown);
+    const label = [...s.querySelectorAll("svg > text")].filter(shown).map((t) => {
+      const [a, b, c, d] = box(t), down = new DOMMatrix(getComputedStyle(t).transform).f;
+      return [a, b + down, c, d + down];
+    });
+    const ends = lines.map((l) => l.points.map(([x, y]) => [x * 640, y * 360]));
+    const arrows = [...s.querySelectorAll(".arrow")].map((a) => {  // as points along it; the second place is its head
+      if (!a.getAttribute("d")) return null;
+      const all = [];
+      for (let at = 0, end = a.getTotalLength(); at <= end; at += 1) {
+        const p = a.getPointAtLength(at); all.push([p.x, p.y]);
+      }
+      return { all, head: a.getAttribute("d").split("L")[1].split("M")[0].split(",").map(Number) };
+    });
+    const boxes = words.map((w) => (shown(w) ? box(w) : null));
+    const below = document.querySelector("#linesnoroom"), told = below && !below.hidden ? below.textContent : "";
+    lines.forEach(({ line: name }, i) => {
+      const [[ax, ay], [bx, by]] = ends[i], arrow = arrows[i];
+      seen.lines++; seen.told += !!(arrow && boxes[2 * i]); seen.out += !!boxes[2 * i + 1];
+      seen.names += !!shown(named[i]); seen.whole += !!shown(named[i]) && named[i].textContent.startsWith(name);
+      [0, 1].filter((w) => boxes[2 * i + w]).forEach((w) => {
+        if (words[2 * i + w].textContent !== ["in", "out"][w]) fault("text", say);
+        const [l, t, r, d] = boxes[2 * i + w];
+        for (const [x, y] of [[l, t], [r, t], [l, d], [r, d]]) {
+          if (((bx - ax) * (y - ay) - (by - ay) * (x - ax)) * (w ? -1 : 1) <= 0) { fault("wrong side", say); break; }
+        }
+        const far = arrows.map((a) => (a ? Math.min(...a.all.map((p) => off(boxes[2 * i + w], p))) : Infinity));
+        if (far.some((f, k) => k !== i && f <= far[i])) fault("nearer to another arrow", say);
+      });
+      if (!!arrow !== !!boxes[2 * i]) fault("an arrow or an in without the other", say);
+      if (boxes[2 * i + 1] && !boxes[2 * i]) fault("out without in", say);
+      if ((!arrow || !boxes[2 * i]) !== told.includes(`${name}: in is towards`)) fault("nothing said below", say);
+      if (!arrow) return;
+      if (ends.some((e, k) => k !== i && arrow.all.some((p) => from(p, e) < 5))) fault("an arrow at another line", say);
+      const near = boxes.map((b) => (b ? off(b, arrow.head) : Infinity));
+      if (near.some((f, k) => k !== 2 * i && f <= near[2 * i])) fault("the head is nearer to another word", say);
+    });
+    texts.forEach((t, k) => {
+      const b = box(t);
+      if (b[0] < 0 || b[1] < 0 || b[2] > 640 || b[3] > 360) fault("outside", say);
+      texts.slice(0, k).forEach((o) => { if (meet(b, box(o))) fault("two texts", say); });
+      if (label.some((o) => meet(b, o))) fault("on the name of a zone", say);
+      if (arrows.some((a) => a?.all.some((p) => off(b, p) === 0))) fault("on an arrow", say);
+    });
+    const top = s.querySelector(".linetop");
+    if (s.lastElementChild !== top || top.querySelector(".linename")) fault("order", say);
+  }
+  [mapLines, zoneDraft] = kept;
+  return { bad, seen };
+}"""
+
+
+def line_words(page, tab) -> None:
+    """The arrows and words of all lines of the map together, measured in the browser: each word with its whole box on
+    its side of its line, inside the picture and over nothing; the word nearest to the head of an arrow is its own "in";
+    and what has no arrow is said below. The lines are made up; nothing is sent."""
+    least = {"one": 0.85, "any": 0.6, "cross": 0.6, "pair": 0.5, "more": 0.3, "facing": 0.25}
+    for width in (1100, 390):
+        page.set_viewport_size({"width": width, "height": 800})
+        tab("Overview")
+        page.evaluate("document.querySelector('#zonecard').hidden = false")
+        for kind, share in least.items():
+            for editing, count in ((False, 1000), (True, 150)):
+                got = page.evaluate(LINE_WORDS, {"kind": kind, "count": count, "editing": editing})
+                seen, where = got["seen"], "in the editor" if editing else "on the map"
+                check(f"line words: {kind}, {width} px, {where}: nothing says what is not so", not got["bad"],
+                      got["bad"] or seen)
+                check(f"line words: {kind}, {width} px, {where}: most have their arrow",
+                      seen["told"] >= share * seen["lines"], seen)
+    # what was drawn while the map was not shown, or had another width, is laid out anew, and not drawn anew
+    page.set_viewport_size({"width": 1100, "height": 900})
+    line = {**LINE, "points": [[0.5, 0.2], [0.5, 0.9]], "line": "Front garden gate by the road 12"}
+    page.route("**/api/lines", lambda r: r.fulfill(content_type="application/json", body=json.dumps([line])))
+    asked = """() => { const [a, b] = [...document.querySelectorAll('#zones-map .lineword')].map((t) => t.getBBox());
+      const now = document.querySelector('#zones-map').clientWidth;
+      return !!a?.width && mapDrawn.sizes.startsWith(`${now} `)
+        && [now, a.height, a.x + a.width < 320 && b.x > 320]; }"""
+    for _ in range(5):  # a refresh of the page can draw it anew in just that moment
+        same = page.evaluate("""async (line) => { const box = document.querySelector('#zones-map');
+          box.style.display = 'none'; mapLines = [line]; drawZones([]);
+          const first = box.firstChild, before = parseInt(mapDrawn.sizes);
+          const frames = async () => { for (let n = 0; n < 3; n++) await new Promise(requestAnimationFrame); };
+          await frames(); box.style.display = ''; await frames();
+          return [before, parseInt(mapDrawn.sizes) > 0, first.isConnected]; }""", line)
+        if same[2]:
+            break
+        page.wait_for_timeout(500)
+    wide = page.wait_for_function(asked).json_value()
+    check("line words: laid out once the map is shown", same == [0, True, True] and wide[2], (same, wide))
+    page.set_viewport_size({"width": 390, "height": 800})
+    page.wait_for_function("(was) => document.querySelector('#zones-map').clientWidth < was", arg=wide[0])
+    small = page.wait_for_function(asked).json_value()
+    check("line words: laid out again when the letters get another size", small[1] > wide[1] and small[2],
+          (wide, small))
+    sizes = []
+    for width in (650, 631):  # in one jump: the letters change at 640, while the map can stay as wide as it was
+        page.set_viewport_size({"width": width, "height": 800})
+        page.wait_for_timeout(300)
+        sizes.append(page.evaluate("[mapDrawn.sizes === mapSizes(), mapDrawn.sizes]"))
+    check("line words: laid out again where only the letters change", sizes[0][0] and sizes[1][0]
+          and sizes[0][1].split()[1] != sizes[1][1].split()[1], sizes)
+    page.unroute("**/api/lines")
+    page.set_viewport_size({"width": 1100, "height": 900})
+    tab("Radio")
+    tab("Overview")
+
+
+def line_editor(page, tab) -> None:
+    """A line is added, moved by mouse and by keyboard, turned round, taken away and sent, also on a phone. The answers
+    about lines and the push are made up here, so nothing is written to the server."""
+    tab("Overview")
+    node, sensor = page.evaluate("document.querySelector('#zonecam').value").split("/")
+    lines, can, sent, answer = [], ["older"], [], [200]
+
+    def on_push(route) -> None:
+        sent.append(json.loads(route.request.post_data))
+        n = 100 + len(sent)
+        body = {"seq": n, "state": "pending"} if answer[0] == 200 else {"detail": f"made up {n}"}
+        route.fulfill(status=answer[0], content_type="application/json", body=json.dumps(body))
+
+    def on_cameras(route) -> None:
+        body = [] if can[0] is None else [{"node_id": node, "sensor_id": sensor, "can": can[0]}]
+        route.fulfill(content_type="application/json", body=json.dumps(body))
+
+    page.route("**/api/nodes/*/settings", on_push)
+    page.route("**/api/lines", lambda r: r.fulfill(content_type="application/json", body=json.dumps(lines)))
+    page.route("**/api/lines/cameras", on_cameras)
+
+    def on_drawn(route) -> None:  # as the server puts it together
+        here = [x for x in lines if (x["node_id"], x["sensor_id"]) == (node, sensor)]
+        unknown = {} if can[0] == "yes" else {"lines": "unsaid"}
+        if why[0]:
+            unknown = dict.fromkeys(("zones", "lines"), why[0])
+        shape = {"name": "Yard", "polygon": [[0.1, 0.1], [0.4, 0.1], [0.4, 0.4]]}
+        body = {"zones": [] if bare[0] else [shape],
+                "lines": [{"name": x["line"], "points": x["points"]} for x in here],
+                "sent": [], "unknown": unknown, "stamps": {k: k for k in ("zones", "lines") if k not in unknown}}
+        route.fulfill(content_type="application/json", body=json.dumps(body))
+
+    why, bare = [""], [True]
+    page.route("**/api/zones/drawn*", on_drawn)
+    message, listed, said = page.locator("#zonemsg"), page.locator("#linelist li"), page.locator("#linesaid")
+    start, end = page.locator('[data-end="0/0"]'), page.locator('[data-end="0/1"]')
+
+    def edit() -> None:
+        page.select_option("#zonecam", f"{node}/{sensor}")
+        page.click("#zoneedit")
+        expect(page.locator("#zonedraft")).to_be_visible()
+
+    def send(status: int = 200) -> dict:
+        """What was sent; waits for the message with the number of this answer."""
+        answer[0] = status
+        n = len(sent)
+        page.click("#zonesend")
+        expect(message).to_contain_text(f"{'(command ' if status == 200 else 'made up '}{101 + n}")
+        return sent[-1]["lines"][sensor] if sent[-1].keys() == {"lines", "started_from"} else sent[-1]
+
+    # a simulated camera with neither a zone nor a line: the setup list does not name it, and it can still get its first
+    can[0] = "yes"
+    page.route("**/api/zones", lambda r: r.fulfill(content_type="application/json", body="[]"))
+    tab("Radio")
+    with page.expect_response("**/api/lines/cameras"):
+        tab("Overview")
+    expect(page.locator("#zonesnone")).to_be_visible()
+    edit()
+    check("lines: a camera with neither zones nor lines can get its first line", page.locator("#lineadd").is_visible())
+    page.click("#zonecancel")
+    page.unroute("**/api/zones")
+    bare[0] = False
+
+    for answered, words in (("older", "too old"), ("motion", "only sees motion"), (None, "too old")):
+        can[0] = answered
+        edit()
+        expect(page.locator("#linecannot")).to_contain_text(words)
+        check(f"lines: a camera that cannot ({answered}) says so and is offered none",
+              page.locator("#linetools").is_hidden() and page.locator("#lineadd").is_hidden())
+        page.click("#zonecancel")
+
+    can[0] = "yes"
+    edit()
+    check("lines: a camera that can has the tools", page.locator("#lineadd").is_visible()
+          and page.locator("#linecannot").is_hidden() and "experimental" in page.inner_text("#zonedraft"))
+    page.fill("#linename", "1 bad")
+    page.click("#lineadd")
+    expect(message).to_contain_text("A name:")
+    page.fill("#linename", "Gate")
+    page.click("#lineadd")
+    expect(listed).to_have_count(1)
+    expect(listed).to_contain_text("Gate: in is towards the bottom of the picture.")
+    focused = "n => n === document.activeElement"
+    check("lines: a new one is placed, with the keyboard on its start", start.evaluate(focused))
+    check("lines: without a picture it says that the place is a guess", "by guess" in page.inner_text("#lineguess"))
+    check("lines: its name and the words in and out are on the map",
+          page.locator("#zones-map .linenames text, #zones-map .linetop text").all_text_contents()
+          == ["Gate", "in", "out"])
+    page.fill("#linename", "Gate")
+    page.click("#lineadd")
+    expect(message).to_have_text("That name is already used.")
+
+    start.focus()
+    for key in ("ArrowRight", "Shift+ArrowUp"):
+        page.keyboard.press(key)
+    check("lines: the arrow keys move an end by 1 and by 5 percent, and the place is said",
+          start.get_attribute("aria-valuetext") == "31% from the left, 40% from the top"
+          and start.get_attribute("aria-label") == "Start of Gate"
+          and start.evaluate(focused), start.get_attribute("aria-valuetext"))
+    page.keyboard.press("Tab")
+    check("lines: Tab goes on to the other end", end.evaluate(focused))
+    for _ in range(4):
+        page.keyboard.press("Shift+ArrowDown")
+    page.click("#linelist button:text-is('Swap in and out')")
+    expect(said).to_contain_text("Gate: in is towards the top")
+    check("lines: turned round, and the keyboard's place is kept",
+          "towards the top" in listed.inner_text()
+          and page.evaluate("document.activeElement.textContent") == "Swap in and out",
+          listed.inner_text())
+    got = send(409)
+    check("lines: only the line is sent, turned round",
+          got == [{"name": "Gate", "points": [[0.7, 0.65], [0.31, 0.4]]}], got)
+    page.click("#zonesend")
+    expect(message).to_contain_text("press Cancel first")
+    check("lines: a refused draft is not sent again", len(sent) == 1, len(sent))
+    page.click("#zonecancel")
+
+    def drag(which, right: int, down: int, touch: bool = False) -> None:
+        page.evaluate("document.querySelector('#zones-map').scrollIntoView({block: 'center'})")
+        box = which.locator(".grip").bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        if touch:
+            cdp = page.context.new_cdp_session(page)
+            cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+            for n in range(1, 6):
+                cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [
+                    {"x": x + right * n / 5, "y": y + down * n / 5}]})
+            cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+            cdp.detach()
+            return
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x + right, y + down, steps=5)
+        page.mouse.up()
+
+    lines.append({**LINE, "node_id": node, "sensor_id": sensor})
+    lines.append({**LINE, "node_id": "other", "sensor_id": "cam"})
+    for width, touch in ((1100, False), (390, True)):
+        page.set_viewport_size({"width": width, "height": 800})
+        edit()
+        expect(listed).to_have_count(1)
+        check(f"lines: at {width} px nothing is left of the draft before", not said.text_content()
+              and page.input_value("#linename") == "", said.text_content())
+        size = page.locator("#zones-map svg").bounding_box()
+        before = page.locator("#zones-map circle:not(.grip, .dot)").count()
+        grip = end.locator(".grip").bounding_box()
+        check(f"lines: at {width} px an end is at least 44 px wide to a finger",
+              min(grip["width"], grip["height"]) >= 44, grip)
+        drag(end, round(-size["width"] / 4), round(size["height"] / 4), touch)
+        check(f"lines: at {width} px another camera's line of the same name is told", "added up" in listed.inner_text())
+        x, y = json.loads(page.evaluate("JSON.stringify(zoneDraft.lines[0].points[1])"))
+        by = "touch" if touch else "mouse"
+        check(f"lines: at {width} px an end is dragged by {by}, and no corner is placed",
+              abs(x - 0.55) < 0.02 and abs(y - 0.75) < 0.02 and before == 0
+              and page.locator("#zones-map circle:not(.grip, .dot)").count() == 0, (x, y))
+        over = page.evaluate("document.documentElement.scrollWidth - innerWidth")
+        check(f"lines: the editor fits {width} px", over <= 0, over)
+        snapshot(page, f"lines-{width}")
+        got = send()
+        check(f"lines: at {width} px it is sent, and what to do next is said",
+              got == [{"name": "Gate", "points": [[0.2, 0.5], [x, y]]}]
+              and "1 in and 1 out" in message.inner_text(), got)
+        expect(page.locator("#zonedraft")).to_be_hidden()
+    page.set_viewport_size({"width": 1100, "height": 900})
+
+    edit()
+    page.click("#linelist button:text-is('Remove')")
+    expect(listed).to_have_count(0)
+    got = send()
+    check("lines: the last one can be taken away, without a word about walking", got == []
+          and "Walk over" not in message.inner_text(), got)
+
+    lines.clear()  # nothing is shown of such a camera, and the editor must not take that for "it has none"
+    bare[0] = True
+    for reason, words in (("uncertain", "It is not certain which zones and lines"), ("silent", "it is not known which"),
+                          ("waiting", "Somebody else's change")):
+        why[0] = reason
+        page.click("#zoneedit")
+        expect(message).to_contain_text(words)
+        check(f"lines: a camera of which it is not known what it has ({reason}) is not edited",
+              page.locator("#zonedraft").is_hidden())
+    for pattern in ("**/api/nodes/*/settings", "**/api/lines", "**/api/lines/cameras", "**/api/zones/drawn*"):
+        page.unroute(pattern)
+
+
+def line_figures(page, tab, role: str) -> None:
+    """The tables of lines, from an answer made up of the server's own with lines added to it."""
+    ways = ["people_in", "people_out", "vehicles_in", "vehicles_out", "animals_in", "animals_out"]
+    share = {"state": "partly", "length_s": 7200, "watched_s": 3600, "some_s": 3600, "not_watched_s": 3600,
+             "unknown_s": 0}
+    shown_line, setup, kinds = [True], role != "viewer", [{"real": 0, "simulated": 0}]
+
+    def on_summary(route) -> None:
+        answer = route.fetch()
+        body = answer.json()
+        if shown_line[0]:
+            body["lines"] = {"Gate": {"total": dict(zip(ways, (7, 5, 0, 0, None, None), strict=True)),
+                                      "today": dict(zip(ways, (3, 2, 0, 1, None, None), strict=True)), "by_day": {},
+                                      **({"watched_today": share} if setup else {})}}
+            if setup:
+                body["coverage"]["lines"] = {"Gate": share}
+            body["provenance"] = {"real": 0, "simulated": 0, "passages": kinds[0], "mixed": all(kinds[0].values())}
+        else:
+            body.pop("lines", None)
+            body["coverage"].pop("lines", None)
+        route.fulfill(response=answer, json=body)
+
+    page.route("**/api/summary?**", on_summary)
+    for view, table, numbers in (("Overview", "linestoday", ["3 in, 2 out", "0 in, 1 out", "–"]),
+                                 ("Activity", "lines", ["7 in, 5 out", "0 in, 0 out", "–"])):
+        tab("Radio")
+        tab(view)
+        card = page.locator(f"#{table}card")
+        expect(card).to_be_visible(timeout=15000)
+        cells = page.locator(f"#{table} td").all_inner_texts()
+        check(f"lines: {role} reads each way in {view}, and what is not known is no 0", cells[1:4] == numbers, cells)
+        check(f"lines: {role} {'reads' if setup else 'is not told'} how long it was watched in {view}",
+              ("1 h of 2 h" in cells) == setup, cells)
+    check(f"lines: {role} reads that in minus out is not the number inside",
+          "not the number inside" in page.inner_text("#linescard"))
+    for kinds[0], words, badges in (({"real": 0, "simulated": 2}, "Lines today", 1),
+                                    ({"real": 2, "simulated": 2}, "Lines today (real only)", 0),
+                                    ({"real": 2, "simulated": 0}, "Lines today", 0)):
+        tab("Radio")
+        with page.expect_response("**/api/summary?days=1&source=real" if all(kinds[0].values())
+                                  else "**/api/summary?days=1"):
+            tab("Overview")
+        heading = page.locator("#linestodaycard h2")
+        expect(heading).to_have_text(words + (" SIMULATED" if badges else ""), timeout=15000)
+        check(f"lines: {role} is told of which kind the passages of today are {kinds[0]}",
+              heading.locator(".simbadge").count() == badges, heading.inner_text())
+    kinds[0] = {"real": 2, "simulated": 2}
+    tab("Activity")
+    expect(page.locator("#sourcebar")).to_be_visible(timeout=15000)
+    check(f"lines: {role} can choose between real and simulated passages, also without a visit",
+          "2 real and 2 simulated passages" in page.inner_text("#sourcenote"), page.inner_text("#sourcenote"))
+    shown_line[0] = False
+    for view, table in (("Overview", "linestoday"), ("Activity", "lines")):
+        tab("Radio")
+        tab(view)
+        expect(page.locator(f"#{table}card")).to_be_hidden(timeout=15000)
+    page.unroute("**/api/summary?**")
+
+
+def today_in_the_zone_shown(page) -> None:
+    """"Lines today" begins at midnight of the zone that the page shows."""
+    def on_me(route) -> None:
+        answer = route.fetch()
+        route.fulfill(response=answer, json={**answer.json(), "timezone": "America/New_York"})
+
+    page.route("**/api/me", on_me)
+    page.goto(URL)
+    page.reload()
+    page.wait_for_selector(TABS["Overview"])
+    with page.expect_request(lambda r: "/api/summary?days=1" in r.url) as asked:
+        page.select_option("#tzpick", "UTC")
+    check("lines: with the dashboard in UTC, today is asked for in UTC", "tz=UTC" in asked.value.url, asked.value.url)
+    with page.expect_request(lambda r: "/api/summary?days=1" in r.url) as asked:
+        page.select_option("#tzpick", "")
+    check("lines: else in the time of the site", "tz=" not in asked.value.url, asked.value.url)
+    page.unroute("**/api/me")
+    page.reload()
+    page.wait_for_selector(TABS["Overview"])
+
+
+def camera_says(db: str, py: str, camera: str, extra: str = "") -> None:
+    """The last report of this camera comes again, now (straight into core's database), with or without another zone."""
+    import subprocess
+
+    subprocess.run([py, "-c", """
+import json, sys
+from datetime import datetime, timezone
+from signalweave_core import CoreService
+from signalweave_events import make_event
+db, node, sensor, extra = sys.argv[1:]
+core, when = CoreService(db), datetime.now(timezone.utc)
+rows = [json.loads(b) for (b,) in core.db.execute("SELECT body FROM events WHERE node_id=? AND sensor_id=? AND "
+        "event_type IN ('sensor.adapter', 'sensor.zones', 'sensor.lines') ORDER BY rowid DESC LIMIT 200",
+        (node, sensor))]
+said = [(e["event_type"], e.get("zone"), e["metadata"]) for e in rows[::-1] if e["timestamp"] == rows[0]["timestamp"]
+        and e.get("zone") != "Just added"]
+if extra:
+    said.append(("sensor.zones", extra, {"polygon": [0.1, 0.1, 0.3, 0.1, 0.3, 0.3]}))
+for kind, zone, metadata in [*said, ("sensor.health", None, {"state": "ok"})]:
+    e = make_event(sensor_id=sensor, node_id=node, event_type=kind, when=when, adapter="synthetic", synthetic=True,
+                   zone=zone, retention_category="standard", metadata=metadata)
+    assert core.ingest(json.dumps(e.to_dict()), when) == "accepted", kind
+""", db, *camera.split("/"), extra], check=True)
+
+
+def stale_draft(page, tab) -> None:
+    """The server itself refuses a draft that was begun from other zones than the camera has. No command is written."""
+    db, py = os.environ.get("SW_CORE_DB"), os.environ.get("SW_CORE_PYTHON")
+    tab("Overview")
+    commands = len(page.request.get(URL + "/api/commands").json())
+
+    def draw(name: str) -> None:
+        page.click("#zoneedit")
+        expect(page.locator("#zonedraft")).to_be_visible()
+        for x, y in ((80, 80), (240, 80), (160, 200)):
+            page.locator("#zones-map svg.editing").click(position={"x": x, "y": y})
+        page.fill("#zonename", name)
+        page.click("#zoneadd")
+
+    def largest(route) -> None:  # to the server as it is, but for the stamp: so it is refused for that, or for its size
+        said = json.loads(route.request.post_data)
+        [zones] = said["zones"].values()
+        sizes.append((len(route.request.post_data), [len(z["polygon"]) for z in zones]))
+        said["started_from"]["zones"] = {s: "0" * len(v) for s, v in said["started_from"]["zones"].items()}
+        route.continue_(post_data=json.dumps(said, separators=(",", ":")))
+
+    sizes: list = []
+    page.route("**/api/nodes/*/settings", largest)
+    draw("my new zone")
+    page.evaluate("""() => {
+      const corners = (n) => [...Array(32).keys()].map(
+        (i) => [+(0.1234 + n / 100).toFixed(4), +(0.9876 - i / 100).toFixed(4)]);
+      zoneDraft.zones = [...Array(16).keys()].map((n) => ({ zone: `A long name of a zone ${n}`, polygon: corners(n) }));
+      showDraft(); }""")
+    page.click("#zonesend")
+    expect(page.locator("#zonemsg")).to_contain_text("were changed after you opened them")
+    check("editor: the largest zones that a camera can have are not too large to send",
+          len(sizes) == 1 and sizes[0][1] == [32] * 16, sizes)
+    page.unroute("**/api/nodes/*/settings")
+    page.click("#zonecancel")
+
+    if db and py:
+        camera = page.input_value("#zonecam")
+        draw("my new zone")
+        camera_says(db, py, camera, "Just added")
+        page.click("#zonesend")
+        expect(page.locator("#zonemsg")).to_contain_text("were changed after you opened them")
+        check("editor: a draft begun from older zones is refused, said in plain words, and stays on the page",
+              "nothing was sent" in page.inner_text("#zonemsg") and "my new zone" in page.inner_text("#zonelist")
+              and "Just added" not in page.inner_text("#zonelist"), page.inner_text("#zonemsg"))
+        page.click("#zonecancel")
+        page.click("#zoneedit")
+        expect(page.locator("#zonelist")).to_contain_text("Just added")
+        check("editor: opened again, it starts from what the camera has now",
+              "my new zone" not in page.inner_text("#zonelist"))
+        page.click("#zonecancel")
+        camera_says(db, py, camera)
+    else:
+        not_run("editor: a draft begun from older zones is refused", "SW_CORE_DB and SW_CORE_PYTHON are not set")
+    check("editor: no refused draft became a command",
+          len(page.request.get(URL + "/api/commands").json()) == commands)
 
 
 def preview_editor(page, tab, signed_out: list[bool]) -> None:
@@ -2921,6 +3447,13 @@ def node_versions(page, tab, role: str, bad_responses: list[tuple[int, str]]) ->
         else:
             route.fulfill(content_type="application/json", body=json.dumps({"seq": 9, "state": "pending"}))
     code_wanted = [False]
+    sent = {"node_id": "porch", "issued": "2026-12-01T12:00:00Z", "expires": "2026-12-01T12:15:00Z", "actor": "ann",
+            "state": "applied", "reason": None, "result": "applied", "result_text": "Applied", "reverts": None,
+            "revertable": False, "waiting_s": 0}
+    history = [{**sent, "seq": 8, "settings": {"release": {"from": third, "to": old}}, "no_previous": False},
+               {**sent, "seq": 7, "settings": {"lines": {"porch-cam": []}}, "no_previous": True}]
+    page.route("**/api/commands", lambda route: route.fulfill(content_type="application/json",
+                                                              body=json.dumps(history)))
     page.route("**/api/nodes/software", versions)
     page.route("**/api/nodes/porch/settings", push)
     page.set_viewport_size({"width": 390, "height": 844})
@@ -2932,6 +3465,12 @@ def node_versions(page, tab, role: str, bad_responses: list[tuple[int, str]]) ->
           old in text["porch"] and f"Switching to {new}" in text["yard"] and "waiting for the node" in text["gate"]
           and f"Not on {third}: the server got no event from it in time" in text["shed"]
           and "does not say" in text["barn"] and table.locator("b").count() == 0, text)
+    rows = page.locator("#commands tr")
+    switched = rows.filter(has_text=f"version {third} to {old}").inner_text()
+    drew = rows.filter(has_text="porch-cam: no lines").inner_text()
+    check(f"{role} versions: the history sends to Versions for the way back, and only for a switch",
+          ("under Versions" in switched, "No Revert" in switched, "under Versions" in drew, "No Revert" in drew)
+          == (role == "admin", False, False, role == "admin"), (switched, drew))
     buttons = table.locator("button")
     if role != "admin":
         check(f"{role} versions: no button", buttons.count() == 0, buttons.count())
@@ -3000,7 +3539,7 @@ def node_versions(page, tab, role: str, bad_responses: list[tuple[int, str]]) ->
         page.wait_for_timeout(4000)
         check("admin versions: and then nobody asks any more", len(asked) == before, (before, len(asked)))
         bad_responses[:] = [r for r in bad_responses if r != (403, "/api/nodes/porch/settings")]
-    for path in ("**/api/nodes/software", "**/api/nodes/porch/settings"):
+    for path in ("**/api/commands", "**/api/nodes/software", "**/api/nodes/porch/settings"):
         page.unroute(path)
     page.set_viewport_size({"width": 1100, "height": 900})
     page.click("#tabs button:text-is('Admin')")
@@ -3582,6 +4121,11 @@ def main() -> None:
         preview_editor(page, tab, signed_out)
         overlay_and_suggestions(page, tab, signed_out, bad_responses)
         zone_presets_and_walk_test(page, tab, "admin")
+        line_words(page, tab)
+        line_editor(page, tab)
+        line_figures(page, tab, "admin")
+        today_in_the_zone_shown(page)
+        stale_draft(page, tab)
         count_check(page, tab, "admin")
 
         tab("Activity")
@@ -3701,7 +4245,17 @@ def main() -> None:
             page.click("#zonesend")
             expect(page.locator("#zonemsg")).to_contain_text("Sent")
             sent = [c for c in page.request.get(URL + "/api/commands").json() if c["actor"] != "seed"]
+            # a line, to the server itself: what the camera of the simulator says must be enough to be offered one
+            page.click("#zoneedit")
+            expect(page.locator("#linetools")).to_be_visible()
+            page.fill("#linename", "smoke line")
+            page.click("#lineadd")
+            page.click("#zonesend")
+            expect(page.locator("#zonemsg")).to_contain_text("walk over the line once each way", ignore_case=True)
+            newest = max(page.request.get(URL + "/api/commands").json(), key=lambda c: c["seq"])
+            check("write: a line is sent on its own", newest["settings"].keys() == {"lines"}, newest["settings"])
             tab("Admin")
+            expect(page.locator("#commands")).to_contain_text("lines smoke line")
             expect(page.locator("#pushresults")).to_contain_text("No answer yet")
             check("write: the per-node result of an unanswered push says no answer yet",
                   "No answer yet" in page.inner_text("#pushresults") and "Revert" not in page.inner_text("#commands"),
@@ -3765,6 +4319,7 @@ def main() -> None:
             analytics_cards(page, tab, "viewer")
             reports(page, tab, "viewer", bad_responses)
             zone_presets_and_walk_test(page, tab, "viewer")
+            line_figures(page, tab, "viewer")
             node_care(page, tab, "viewer")
             event_history(page, tab, "viewer", bad_responses)
             signed_out[0] = True  # a refresh loading at sign-out gets a 401: not a fault, as at the other sign-outs
@@ -3784,6 +4339,7 @@ def main() -> None:
                     (403, "/api/account/second-step"), (403, "/api/account/second-step/confirm"),  # by second_step
                     (409, "/api/accounts/second-step-rule"), (500, "/api/account"),
                     (500, "/api/alerts"),  # made up by saved_alerts
+                    *(b for b in bad_responses if b[0] == 409 and b[1].endswith("/settings")),  # made up by line_editor
                     (422, "/api/alerts/delivery"),  # the address that delivery_settings sees refused
                     (500, "/api/attention/maintenance"), (409, "/api/privacy/forget"),
                     (404, "/api/preview/detections")}  # made up by the boxes check; a slow machine sees a late repeat

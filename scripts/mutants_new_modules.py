@@ -61,7 +61,9 @@ TARGETS: dict[str, Target] = {
     "cursors": Target("apps/api/signalweave_api/cursors.py", ("tests/test_event_history.py",)),
     "exporting": Target("apps/api/signalweave_api/exporting.py",
                         ("tests/test_event_history.py", "tests/test_event_export_large.py", "tests/test_reports.py")),
-    "reports": Target("apps/core/signalweave_core/arrivals.py", ("tests/test_reports.py",), ("periods", "totals")),
+    "reports": Target("apps/core/signalweave_core/arrivals.py",
+                      ("tests/test_reports.py", "tests/test_lines_api.py", "tests/test_lines.py"),
+                      ("periods", "totals", "_in_parts")),
     "report_counts": Target("packages/analytics/signalweave_analytics/metrics.py", ("tests/test_reports.py",),
                             ("visits_by_day", "week_of", "weekly", "counted_again")),
     "restart_guard": Target("apps/edge/signalweave_edge/restart_guard.py",
@@ -214,7 +216,8 @@ TARGETS: dict[str, Target] = {
     "lines_count": Target("packages/analytics/signalweave_analytics/metrics.py", ("tests/test_lines.py",),
                           ("crossing_of", "crossings_by_day")),
     "lines_core": Target("apps/core/signalweave_core/arrivals.py",
-                         ("tests/test_lines.py", "tests/test_arrivals.py", "tests/test_coverage_shown.py"),
+                         ("tests/test_lines.py", "tests/test_lines_api.py", "tests/test_arrivals.py",
+                          "tests/test_coverage_shown.py"),
                           ("lines_json", "coverage_json")),
 }
 
@@ -284,6 +287,9 @@ EQUIVALENT: dict[str, str] = {
     "software:<module>:const:60.0#1": "how often it is tried again, not a promise",
     "software:start_unit:const:10#1": "how long systemd may take, not a promise",
     "software:Software._usable:ret:return False#1": "None is as false for the caller",
+    **{f"{name}:CoreService.commanded_settings:swap:out['lines'].pop(sensor, None)#1":
+        "the two take from different lists, so their order changes nothing"
+       for name in ("push_results", "options_core")},
     "software_switch:journal:const:0#1":
         "a journal without a count is one that was only asked, and its count is set then",
     "software_switch:can_switch:ret:return False#1": "None is as false for the caller",
@@ -449,6 +455,10 @@ EQUIVALENT: dict[str, str] = {
         "the callers ask whether it is true, and None is not",
     "alertrules:check:const:7#1":
         "there are 7 days, and a day that is given twice is refused",
+    "reports:totals:const:1#3":
+        "it only asks whether there is any passage of that kind: two answer that as well as one",
+    "alertrules:AlertRules.scopes:cmp:r['type'] in CROSSED#1":
+        "the flag only keeps passages apart from visits, whichever of the two has which value",
     "alertrules:in_hours:ret:return False#1":
         "the only caller asks whether it is true, and None is not",
     "alertrules:site_clock.read:const:16#1":

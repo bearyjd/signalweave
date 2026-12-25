@@ -971,6 +971,7 @@ def test_offer_and_withdraw_later_and_what_status_and_rollback_say(installer):
 @pytest.mark.parametrize("remote, named", [
     ({"lines": {"sample-cam": [{"name": "Gate"}], "Yard.2": []}}, ["Yard.2", "sample-cam"]),
     ({"option_lines": {"sample-cam": {"front": {}}}, "lines": {"sample-cam": []}}, ["sample-cam"]),
+    ({"option_lines": {"sample-cam": {"front": {}}}}, ["sample-cam"]),
     ({"lines": {}, "zones": {"sample-cam": []}}, []), ({"lines": {"\x1b[2J": [], "ok": []}}, ["ok"]),
     (None, []), ("{", []), ([], []), ({"lines": ["sample-cam"]}, []), ({"lines": 5}, []), ("[" * 200_000, []),
     ("a directory", [])])

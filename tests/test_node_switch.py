@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import pi_install as pi
 from signalweave_core import CoreService
 from signalweave_core.mqtt_ingest import publish_commands
-from signalweave_core.service import StillWaiting
+from signalweave_core.service import StillWaiting, Unrevertable
 from signalweave_edge.node import EdgeNode
 from signalweave_edge.privacy import PrivacyFilter, PrivacyPolicy
 from signalweave_edge.remote import RemoteControl, RemoteState
@@ -1805,6 +1805,42 @@ def test_lines_and_a_switch_wait_side_by_side_and_an_off_ends_only_the_switch(co
     core.queue_command("porch", {"adapters": {"porch-gps": {"enabled": False}}}, now, "ann")
     assert not core.pending_touches("porch", {"release": {}})
     assert core.commanded_settings("porch", ("pending",))["lines"] == {"porch-cam": LINES}
+
+
+@pytest.mark.parametrize("state, code", [("pending", "not_applied"), ("applied", "version")])
+def test_a_switch_has_no_revert_and_the_history_does_not_say_that_nothing_was_known(core, state, code):
+    now = datetime.now(timezone.utc)
+    put(core, now)
+    seq = core.queue_command("porch", {"release": {"from": OLD, "to": NEW}}, now, "ann")
+    core.db.execute("UPDATE node_commands SET state=? WHERE seq=?", (state, seq))
+    core.db.commit()
+    (said,) = core.commands()
+    assert (said["revertable"], said["no_previous"]) == (False, False) and core.revert_blocker("porch", seq) == code
+    with pytest.raises(Unrevertable) as refused:
+        core.replaced_by("porch", seq)
+    assert refused.value.code == "version" and "under Versions" in str(refused.value)
+    other = core.queue_command("porch", {"adapters": {"porch-cam": {"enabled": True}}}, now, "ann")
+    assert next(c for c in core.commands() if c["seq"] == other)["no_previous"] is True
+
+
+def test_a_switch_that_waits_or_was_answered_leaves_no_zones_or_lines_waiting(core):
+    now = datetime.now(timezone.utc)
+    put(core, now)
+    drawn = {"zones": {"porch-cam": ZONES}, "lines": {"porch-cam": LINES}}
+    first = core.queue_command("porch", drawn, now, "ann")
+    switch = core.queue_command("porch", {"release": {"from": OLD, "to": NEW}}, now, "bob")
+    assert [(who, said) for who, said in core.unanswered_changes("porch", now, now) if said] == [("ann", drawn)]
+    for seq, state in ((first, "applied"), (switch, "applied")):
+        core.db.execute("UPDATE node_commands SET state=?, published_at=issued WHERE seq=?", (state, seq))
+        core.db.commit()
+    assert not core.unanswered_changes("porch", now, now)
+    # what is sent while the node switches waits like any other, and is settled by a report of whichever version
+    late = core.queue_command("porch", drawn, now, "ann", ttl_s=60)
+    core.db.execute("UPDATE node_commands SET published_at=issued WHERE seq=?", (late,))
+    core.db.commit()
+    after = now + timedelta(minutes=5)
+    assert core.unanswered_changes("porch", after, now) == [("ann", drawn)]
+    assert not core.unanswered_changes("porch", after, after)
 
 
 @pytest.fixture

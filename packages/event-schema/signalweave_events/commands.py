@@ -38,6 +38,7 @@ PUSH_RESULTS = {"applied": "Applied", "refused": "Refused by the node", "no_answ
 REVERT_REFUSALS = {"not_found": "No such settings change.",
                    "not_applied": "Only a change the node applied can be reverted.",
                    "no_previous": "The value before this change was not known, so it cannot be put back.",
+                   "version": "A switch of the version has no Revert. The way back is under Versions.",
                    "already_reverted": "This change was already reverted.",
                    "superseded": "A newer change touches the same sensors; revert that one first.",
                    "other_choice": "The sensor is something else now than what these zones were drawn for."}

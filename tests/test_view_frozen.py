@@ -23,6 +23,7 @@ from signalweave_edge.node import EdgeNode
 from signalweave_edge.privacy import PrivacyFilter, PrivacyPolicy
 from signalweave_edge.spool import Spool
 from signalweave_edge.transport import MemoryTransport
+from signalweave_events.privacy import EVENT_TYPES
 from view_scenes import Show, noisy, scene
 
 ALL = ((0, 0), (1, 0), (1, 1), (0, 1))
@@ -498,11 +499,18 @@ def test_it_needs_attention_and_says_what_to_do(cam, show, site):
     assert listed(T0 + 5 * M) == [("picture_frozen", *TEXT["picture_frozen"])]
 
 
-def test_an_older_core_takes_the_reports(cam, show):
+def test_an_older_core_takes_the_reports(cam, show, site, monkeypatch):
     """The rules of `sensor.health` as they were before ADR-0032, written out: a key, a state or a kind of name
-    that they do not have would make such a core refuse the report, and the camera would look silent."""
+    that they do not have would make such a core refuse the report, and the camera would look silent. It does refuse
+    `sensor.lines`, which it does not know (ADR-0038), but that event alone, and for good: a "deferred" one would be
+    offered again and again."""
     reported = [e for e in frozen_hour(cam, show).sent if e["event_type"].startswith("sensor.")]
-    assert {e["event_type"] for e in reported} == {"sensor.health", "sensor.adapter", "sensor.zones"}
+    assert {e["event_type"] for e in reported} == {
+        "sensor.health", "sensor.adapter", "sensor.zones", "sensor.lines"}
+    monkeypatch.delitem(EVENT_TYPES, "sensor.lines")
+    for e in reported:
+        got = site.core.ingest(json.dumps(e), made_at(e) + timedelta(seconds=2))
+        assert got == ("rejected" if e["event_type"] == "sensor.lines" else "accepted")
     faults = [e for e in reported if e["metadata"].get("error")]
     assert len(faults) == 3
     for e in reported:
