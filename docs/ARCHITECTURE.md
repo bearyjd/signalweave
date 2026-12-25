@@ -2241,7 +2241,8 @@ Tried with podman 5.7.0 in empty stores; a layer swapped under an unchanged conf
    looked at before the switch, and the id of what runs is compared afterwards. That holds for servers without a bundle too: only a clear "not there" leads to a build, and compose gets `--no-build`.
    Otherwise those servers are told of a name that does not fit, as before, and not refused; only an image given with `--image` has to fit its name everywhere.
 6. *First install only.* A project with containers or data, or a settings file that names another image, is refused. The same bundle again is not: that completes a cut and brings
-   back a lost image.
+   back a lost image. A server that was upgraded since gets only the broker's image back. Its own comes back as itself, from a copy or built from its commit (`offline_bundle.py image`): no
+   message leads to another version, because an older server must not get newer data.
 7. *`--online` is the only way back.* It fetches the broker first and only then takes the two lines out, so that a failed download leaves the server as it was.
 
 **Owner to confirm** (the recommended answers were taken): git, openssl, podman and podman-compose are a condition, and the server is amd64 only; the guide offers bundles before there is a
@@ -2254,6 +2255,6 @@ the pin names. *Going online by itself when an image is missing:* that is the si
 **Limits.** amd64 and podman only; no arm64 broker id is recorded. No update or restore from a bundle yet. For a first install the source that checks the bundle comes out of the bundle, so everything
 hangs on the fingerprint. `source.bundle` is
 the history of the source, with the names and addresses of those who committed: what ADR-0039 says, that a bundle tells nothing about who made it, holds for the rest of it. `podman-compose up` by hand without `--no-build` would still build a missing server image, and a checkout from before this decision does not know the two
-settings. podman keeps the archive and a copy of its layers in `/var/tmp` while it loads, and can leave them there if it is killed. Ctrl-C ends it in the same way.
+settings. podman keeps the archive and a copy of its layers in `/var/tmp` while it loads, and can leave them there if it is killed. Ctrl-C ends it in the same way. Two in a row while an image is built can leave the folder with the exported source in the temporary folder.
 
 **Cost of reversing.** Low for servers with internet: the compose file has two variables more. A server from a bundle goes back with `--online`.
