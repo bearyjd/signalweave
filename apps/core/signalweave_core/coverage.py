@@ -61,7 +61,8 @@ BEGUN = "begun"  # and here it was started
 MOVED_AGO = timedelta(days=7)  # so long before a view was taken as right the camera may have been moved
 DUE = timedelta(hours=1)  # a sensor describes itself this often
 STRONG = ("expired", "deleted", "refused", "clock")  # these come before every other reason
-FOR_VIEWERS = ("failed", "off", "restarted", "silent", "not_heard", "expired", "motion_only", "no_camera", "not_shown")
+FOR_VIEWERS = ("failed", "off", "restarted", "silent", "not_heard", "expired", "motion_only", "no_camera", "not_shown",
+               "place_not_shown")
 # what the figures count: vehicles, and the visits to each zone. A passage at a line is none (see `counts`)
 COUNTED = ("vision.vehicle.", "vision.person.", "vision.animal.", "vision.package.")
 CROSSED = tuple(t for t in sorted(EVENT_TYPES) if crossing_of(t))
@@ -611,7 +612,11 @@ class _Reader:
         """Every other sensor is as if it had never been there. The list of cameras counts as full only for one of these
         that is missing from it. Whether a sensor that never described itself is on the list goes by all that it sent,
         so it is not looked up there."""
-        mine = {place[:2] for place in places}
+        if self.what == "zone":  # a visit is never at a line, so a camera with only lines among these cannot miss one
+            lines = self._lines_shown()
+            mine = {place[:2] for place in places if place not in lines}
+        else:
+            mine = {place[:2] for place in places}
         self.names = {key: pair for key, pair in self.names.items() if pair in mine}
         if self.listed:
             listed = [e for e in self.listed["cameras"] if (e["node"], e["sensor"]) in {named(*pair) for pair in mine}]
@@ -1044,11 +1049,15 @@ class _Reader:
                 parts[key] = _within(parts[key], _rest(away))
         parts = {key: stretches for key, stretches in parts.items() if stretches}
         layers: dict[Key | None, Sequence[Stretch]] = dict(parts)
-        if self._some_not_shown(zone) or self.of_cameras and (self.listed is None or self.listed["full"]):
-            why = "other" if self.viewer else "not_recorded"  # there may be cameras that are not on the list
+        unseen = self._some_not_shown(zone)
+        if unseen or self.of_cameras and (self.listed is None or self.listed["full"]):
+            # there may be cameras that are not on the list
+            why = "place_not_shown" if unseen else "other" if self.viewer else "not_recorded"
             layers[None] = lay_over([Stretch(self.since, self.until, UNKNOWN, why)], Spans([(FIRST, self.known_from)]),
                                     "expired") if self.since < self.until else []
         site = combine(layers, self.since, self.until)
+        if unseen:  # whatever the others watched, a count of 0 says nothing
+            site = joined(s._replace(some=False) for s in site)
         # without a camera, what expired is no less gone
         site = [part for s in site for part in ([
             s._replace(start=a, end=b, missing=((None, UNKNOWN, why),))
@@ -1087,7 +1096,12 @@ class _Reader:
         names = None if self.viewer else tuple(sorted({z for setup in setups for z in setup["zones"]}))
         shown = {place for place in self.scope.viewer_zones or () if named(*place[:2]) in there}
         lines = self._lines_shown() if self.viewer else set()
-        lined = {z for *_, z in shown & lines} if self.viewer else {z for x in setups for z in x.get(cameras.LINES, {})}
+        if self.limited:  # `there` is without a camera of which it has only lines
+            lined = {z for *where, z in set(self.scope.viewer_zones) & lines if self._named_by_filter(named(*where))}
+        elif self.viewer:
+            lined = {z for *_, z in shown & lines}
+        else:
+            lined = {z for x in setups for z in x.get(cameras.LINES, {})}
         cut = [s for s in there.values() if any(
             a < b for a, b in s.expected.clipped(self.since, min(s.known_from, self.until)))]
         known = max([self.known_from, *(s.known_from for s in cut)])

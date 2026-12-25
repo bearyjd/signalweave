@@ -61,7 +61,8 @@ before the capability is enabled.
   "something is hidden here" would itself say when there was activity. Which zones may be shown is decided as for the saved
   alerts (next item), at each request. A list that is open while that changes has to be loaded again.
 - An account can be limited to some zones and lines (ADR-0041, experimental). It is told only of what was seen in those, and of the
-  gaps of their cameras: no radio, weather, position, health, presence or alerts, and no name of anything else. It never says whether there is more.
+  gaps of their cameras: no radio, weather, position, health, presence or alerts, and no name of anything else. It never says whether there is more. The same holds for every total,
+  comparison and file that it gets: they are counted from that alone.
   This is a limit of what the server answers, not of what somebody can conclude: whoever enters the yard came through the gate.
 - A camera that has been off for over 7 days has no valid report of its zones, so a viewer sees none of its earlier events
   in zones. The server cannot tell it from a camera that was masked and has not said so yet. They come back when it reports

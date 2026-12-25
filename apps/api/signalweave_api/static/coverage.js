@@ -4,6 +4,8 @@
 // is known; whatever is not clear is "not known".
 
 const VIEWERS_READ = "The figures cover what this account may see. Changes to zones are shown to operators only.";
+const PLACES_READ = "The figures are for all your places together.";  // an account that sees only some (ADR-0041)
+const HIDDEN_PLACE = "Not known: a place that you were given cannot be shown now.";
 const NOBODY = "Not known: no camera was watching.";
 const HIGHER = "The real number may be higher.";
 const NOT_EMPTY = "That does not mean that nothing happened.";
@@ -69,7 +71,8 @@ const REASONS = {
   zone_not_reported: ({ who, when }) => `Not known ${when}: ${who} did not report this zone.`,
   not_recorded: ({ who, when, before }) => `Not known ${before ?? when}: it was not recorded yet ${who ? `what ${who} could detect` : "which cameras there were"}.`,
   not_shown: ({ who }) => `Not known: nothing was heard from ${who} for days, and what it saw before is not shown.`,
-  no_camera: ({ when, before, cameras }) => `${cameras ? "No camera was set up" : "No sensor for this was known"} ${before ?? when}.`,
+  no_camera: ({ when, before, cameras, mine }) => `${mine ? "No camera was known for a zone of yours" : cameras ? "No camera was set up" : "No sensor for this was known"} ${before ?? when}.`,
+  place_not_shown: () => "A place that you were given cannot be shown now, so nothing here is complete.",
 };
 
 // One sentence for each reason, the newest first; for a silence that still lasts one for each stretch, and one of its own
@@ -92,7 +95,7 @@ function reasonsOf(c, at, cameras = true) {
     const when = whole ? "in all this time" : gaps.length === 1 ? span(newest)
       : `${c.gaps_more ? "at least " : ""}${gaps.length} times, the last time ${span(newest)}`;
     const say = Object.hasOwn(REASONS, reason) ? REASONS[reason] : (x) => `Not certain ${x.when}.`;
-    out.push(say({ who: sensorsSaid(sensors, name), were: sensors.length > 1 ? "were" : "was", when, mixed: at.mixed, cameras,
+    out.push(say({ who: sensorsSaid(sensors, name), were: sensors.length > 1 ? "were" : "was", when, mixed: at.mixed, mine: at.mine, cameras,
       nodes: listed([...new Set(sensors.map((s) => s.node_id))]),
       before: !whole && gaps.length === 1 && newest.from === c.since ? `before ${moment(newest.to)}` : undefined }));
   }
@@ -104,9 +107,10 @@ const lossesOf = (c) => (c.losses.length ? listed(c.losses.map((x) => (x.lost ? 
   : `the store of ${x.node_id} was damaged`))) : "");
 // Nobody watched at any time of the period: a count of 0 says nothing.
 const nobody = (c) => !!c && c.some_s === 0 && c.length_s > 0;
+const hidesPlace = (c) => c.gaps.some((g) => g.reason === "place_not_shown");
 const onlyMotion = (c) => c.gaps.some((g) => g.reason === "motion_only");
 // Why a count is "–". That no camera was watching is said only if that is known of every one.
-const whyNothing = (c) => (onlyMotion(c) ? "Not measured: the camera could only see motion, not vehicles."
+const whyNothing = (c) => (hidesPlace(c) ? HIDDEN_PLACE : onlyMotion(c) ? "Not measured: the camera could only see motion, not vehicles."
   : c.sensors.length && c.sensors.every((s) => s.state === "not_watched") ? NOBODY : "Not known whether a camera was watching.");
 
 const length = (g) => (Date.parse(g.to) - Date.parse(g.from)) / 1000;

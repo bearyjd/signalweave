@@ -130,6 +130,18 @@ def _in_zones(zones: Zones | None) -> tuple[str, list[str]]:
     return f" AND (zone IS NULL OR (node_id||'', sensor_id||'', zone) IN (VALUES {rows}))", names
 
 
+def _with_health(zones: Zones | None) -> tuple[str, list[str]]:
+    """`_in_zones`, and with `Places` also the health reports of the sensors of those: whether one works tells what may
+    be made of what it saw. Other `Zones` let them pass anyway."""
+    only, names = _in_zones(zones)
+    pairs = sorted({place[:2] for place in zones}) if isinstance(zones, Places) else []
+    if not pairs:
+        return only, names
+    rows = ", ".join(["(CAST(? AS TEXT), CAST(? AS TEXT))"] * len(pairs))
+    return (f" AND (event_type='sensor.health' AND zone IS NULL AND (node_id||'', sensor_id||'') IN (VALUES {rows}) "
+            f"OR {only.removeprefix(' AND ')})"), [*(name for pair in pairs for name in pair), *names]
+
+
 def _without(exclude: tuple[str, ...], zones: Zones | None) -> tuple[str, list[Any]]:
     """The same for what a role may read: no event type that begins with one of `exclude`, and `_in_zones`."""
     only, names = _in_zones(zones)
@@ -1459,11 +1471,14 @@ class CoreService:
         """Last-seen and latest reported state per sensor. Silence is not the same as no activity. `exclude`, `zones`:
         as for `events`, so that "last seen" is not the time of an event that a viewer is not told of."""
         only, hide = _without(exclude, zones)
+        own = None
+        if isinstance(zones, Places):  # then all of `exclude` is out already
+            (only, hide), own = _with_health(zones), {place[:2] for place in zones}
         # descriptions are sent by the supervisor even when a sensor is dead, so they prove nothing
         lasts = {}
         forgotten = self.forgotten_nodes()
         for node, sid in self._sensors():
-            if node in forgotten:
+            if node in forgotten or own is not None and (node, sid) not in own:
                 continue
             (last,) = self.db.execute(
                 "SELECT MAX(ts) FROM events WHERE node_id=? AND sensor_id=? AND stage!='audit' "
@@ -1556,8 +1571,8 @@ class CoreService:
                          synthetic: bool | None = None, zones: Zones | None = None) -> int:
         """Entries with no matching exit. A failed camera's vehicles are unknown until it recovers;
         after a node restart earlier entries are dropped for good (their exits will never come), as
-        are entries older than `max_age`. `zones`: see `_in_zones`."""
-        only, names = _in_zones(zones)
+        are entries older than `max_age`. `zones`: see `_with_health`."""
+        only, names = _with_health(zones)
         rows = self.db.execute(
             f"SELECT node_id, sensor_id, event_type, {self.storage.jval('body', 'metadata.track_id')},"
             f" {self.storage.jval('body', 'metadata.state')}, {self.storage.jval('body', 'metadata.started')} "

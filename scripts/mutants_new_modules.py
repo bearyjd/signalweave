@@ -172,6 +172,7 @@ TARGETS: dict[str, Target] = {
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
     "tokens": Target("apps/api/signalweave_api/tokens.py", ("tests/test_api_tokens.py",)),
     "places": Target("apps/api/signalweave_api/places.py", ("tests/test_place_limits.py",)),
+    "known_only": Target("apps/core/signalweave_core/arrivals.py", ("tests/test_place_limits.py",), ("known_only",)),
     "accounts": Target("apps/api/signalweave_api/auth.py", ("tests/test_second_step.py", "tests/test_api_tokens.py",
                                                             "tests/test_api.py", "tests/test_review_security.py",
                                                             "tests/test_place_limits.py"),

@@ -1341,7 +1341,8 @@ def gaps_for_a_viewer(page) -> None:
 
 
 def limited_accounts(browser, url: str) -> None:
-    """They have the History and a line that says why there is no more. Nothing else is asked of the server."""
+    """They have three views of what they were given, and a line that says why there is no more. Nothing else is asked
+    of the server."""
     for name, says in (("guest", "You see 1 place: Drive. Other parts of this site are not shown."),
                        ("guest-two", "You see 1 place: Drive. Other parts of this site are not shown. You were given "
                                      "2 places; 1 cannot be shown now. Ask an admin."),
@@ -1351,14 +1352,58 @@ def limited_accounts(browser, url: str) -> None:
         page.on("response", lambda r, refused=refused: r.status == 403 and refused.append(f"{r.status} {r.url}"))
         page.on("pageerror", lambda e, refused=refused: refused.append(str(e)))
         sign_in(page, url, name)
-        page.wait_for_selector("#histstatus:not(:empty)")
+        page.wait_for_selector("#stats .card")
         check(f"{name}: is told what it sees", text(page, "#placesnote") == says, text(page, "#placesnote"))
         shown = page.locator("#tabs button:visible").all_inner_texts()
-        check(f"{name}: has the History and nothing else", shown == ["History"], shown)
-        page.evaluate("location.hash = '#/overview'")
+        check(f"{name}: has the three views and nothing else", shown == ["Overview", "Activity", "History"], shown)
+        page.evaluate("location.hash = '#/radio'")
         page.wait_for_timeout(300)
-        check(f"{name}: the address of another view shows the History",
-              page.locator("section[data-tab]:visible").evaluate_all("s => s.map((x) => x.dataset.tab)") == ["History"])
+        views = page.locator("section[data-tab]:visible").evaluate_all("s => s.map((x) => x.dataset.tab)")
+        check(f"{name}: the address of another view shows the Overview", views == ["Overview"], views)
+        banner = page.locator("#simbanner")
+        check(f"{name}: a banner says something about its places, or is not there", not banner.is_visible()
+              or "your places" in banner.inner_text() and name != "guest-none", banner.inner_text())
+        heads = [h.split("\n")[0] for h in page.locator("section[data-tab=Overview] h2:visible").all_inner_texts()]
+        check(f"{name}: no card about the site on the Overview",
+              [h for h in heads if h != "Lines today"] == ["Was it watching? Last 24 hours", "Recent events"], heads)
+        stats = page.inner_text("#stats")
+        check(f"{name}: the figures of its places, and no count of sensors", "Arrivals, last 24 h" in stats
+              and "Sensors" not in stats, stats)
+        rows = page.locator("#feed td[data-label=Zone], #feed tr td:nth-child(3)").all_inner_texts()
+        check(f"{name}: the events of its places", set(rows) == (set() if name == "guest-none" else {"Drive"}), rows)
+        told = {"Overview": page.inner_text("main")}
+        over = page.evaluate("document.documentElement.scrollWidth - innerWidth")
+        check(f"{name}: the Overview fits a phone", over <= 0, over)
+        if os.environ.get("SW_SHOTS"):
+            page.screenshot(path=f"{os.environ['SW_SHOTS']}/state-{name}-overview.png", full_page=True)
+        tab(page, "Activity", "#digest li")
+        heads = [h.split("\n")[0] for h in page.locator("section[data-tab=Activity] h2:visible").all_inner_texts()]
+        check(f"{name}: no weather among the figures", "Report" in heads and "Rain and arrivals" not in heads, heads)
+        told["Activity"] = page.inner_text("main")
+        for view, words in told.items():
+            words = words.replace("Other parts of this site are not shown.", "")
+            check(f"{name}: {view}: nothing is called the site's", not re.search(r"\bsite\b|whole server", words),
+                  re.findall(r".*\bsite\b.*", words))
+            check(f"{name}: {view}: no name that it was not given", not any(
+                word in words for word in ("Side", "old-cam", "roof-sdr", "shed", "null", "undefined", "NaN")), words)
+        if name != "guest":
+            why = "a place that you were given cannot be shown now" if name == "guest-two" else "Not known whether"
+            whole = " ".join(told.values())
+            check(f"{name}: what is not known is not called 0 or complete", why in whole
+                  and "No gap over 15 minutes" not in whole and not re.search(r"\n0\b", stats), stats)
+            days = page.locator("#arrivals .day").evaluate_all("d => d.map((x) => [x.dataset.count, x.ariaLabel])")
+            check(f"{name}: a day without an arrival is not known", all(
+                count != "0" and (count != "null" or "not known" in label) for count, label in days), days[:3])
+        over = page.evaluate("document.documentElement.scrollWidth - innerWidth")
+        check(f"{name}: the Activity fits a phone", over <= 0, over)
+        if os.environ.get("SW_SHOTS"):
+            page.screenshot(path=f"{os.environ['SW_SHOTS']}/state-{name}-activity.png", full_page=True)
+        with page.expect_download() as file:
+            page.click("#reportform button")
+        report = Path(file.value.path()).read_text()
+        check(f"{name}: the report is about its places", ",places," in report and "Side" not in report
+              and ",limited," not in report, report[:300])
+        tab(page, "History", "#histstatus:not(:empty)")
         page.click("#histprev")
         page.wait_for_function("() => !document.querySelector('#histprev').disabled")
         page.wait_for_selector("#histstatus:not(:empty)")
@@ -1379,6 +1424,7 @@ def limited_accounts(browser, url: str) -> None:
         check(f"{name}: asks for nothing that is refused", not refused, refused or "")
         if os.environ.get("SW_SHOTS"):
             page.screenshot(path=f"{os.environ['SW_SHOTS']}/state-{name}.png")
+        tab(page, "Overview", "#stats .card")
         page.click("#logout")
         page.wait_for_selector("#login:visible")
         check(f"{name}: the line goes with the sign-out", text(page, "#placesnote") == "")
@@ -1386,11 +1432,15 @@ def limited_accounts(browser, url: str) -> None:
             sign_in_again(page, "viewer")
             check("limited: the next account has all its views and no such line",
                   page.locator("#placesnote").is_hidden() and page.locator("#tabs button:visible").count() == 4)
+            page.wait_for_selector("#sensors td")
+            check("limited: and the cards about the site",
+                  page.locator("#attentioncard").is_visible() and "whole site" in page.evaluate(
+                      "document.querySelector('#reportcard').textContent"))
         page.context.close()
     context = browser.new_context()  # two tabs, and somebody else signs in in the second
     page, other = context.new_page(), context.new_page()
     sign_in(page, url, "guest")
-    page.wait_for_selector("#histstatus:not(:empty)")
+    page.wait_for_selector("#stats .card")
     context.clear_cookies()
     sign_in(other, url, "admin")
     page.evaluate("refreshFirstRun()")
