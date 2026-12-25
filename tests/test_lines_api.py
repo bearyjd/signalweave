@@ -718,6 +718,53 @@ def test_the_answer_to_what_was_left_settles_the_first_one_too(bare, tmp_path, h
     assert told() == []
 
 
+@pytest.mark.parametrize("copy", [False, True])
+@pytest.mark.parametrize("reason", ["no_key", "too_large"])
+def test_core_giving_up_is_no_answer_of_the_node(bare, tmp_path, reason, copy):
+    """The key of the node was taken away after the change was sent: the node may have carried it out."""
+    core = bare.core
+    seq = core.queue_command("pi", {"lines": {"a-cam": [SIDE]}}, bare.ago(minutes=80), "second")
+    running(bare, tmp_path, 80, 78)
+    if copy:  # what was left of it was sent under a new number too
+        off = core.queue_command("pi", {"adapters": {"b-cam": {"enabled": False}}}, bare.ago(minutes=77), "admin")
+        running(bare, tmp_path, 77, 76)
+        answered(bare, off)
+        running(bare, tmp_path, 75, 74)
+        seq = max(c["seq"] for c in core.commands())
+        assert seq > off and core.db.execute("SELECT published_at FROM node_commands WHERE seq=?", (seq,)).fetchone()[0]
+    core.fail_command("pi", seq, reason, bare.ago(minutes=70))
+
+    def told(since):
+        return [who for who, said in core.unanswered_changes("pi", bare.now, bare.ago(minutes=since))]
+    assert told(60) == ["second"] * (1 + copy)
+    assert told(0) == []  # a report made after it ran out
+    core.db.execute("UPDATE node_commands SET published_at=NULL WHERE seq=?", (seq,))
+    core.db.commit()
+    assert told(60) == ["second"] * copy  # never sent: not carried out
+
+
+@pytest.mark.parametrize("behind,waits", [(1, True), (24, True), (26, True), (28, False), (72, False)])
+def test_a_node_far_behind_is_not_waited_for_longer_than_it_takes_a_change(bare, tmp_path, behind, waits):
+    """By its clock the change ends more than 25 hours ahead, so it refuses it. Two hours more for the report's age."""
+    core = bare.core
+    core.queue_command("pi", {"lines": {"a-cam": [SIDE]}}, bare.ago(minutes=70), "second")
+    running(bare, tmp_path, 70, 65)
+    since = bare.ago(minutes=30) - timedelta(hours=behind)
+    assert bool(core.unanswered_changes("pi", bare.now, since)) == waits
+    # as long as it is good it is waited for all the same: the clock may be put right meanwhile
+    assert core.unanswered_changes("pi", bare.ago(minutes=20), since)
+
+
+def test_to_the_second_which_changes_a_node_behind_would_take(bare):
+    core = bare.core
+    seq = core.queue_command("pi", {"lines": {"a-cam": [SIDE]}}, bare.ago(minutes=90), "second")
+    core.db.execute("UPDATE node_commands SET published_at=issued WHERE seq=?", (seq,))
+    core.db.commit()
+    last = bare.ago(minutes=30) - timedelta(hours=27)
+    assert core.unanswered_changes("pi", bare.now, last)
+    assert not core.unanswered_changes("pi", bare.now, last - timedelta(seconds=1))
+
+
 def test_what_a_later_change_did_to_a_camera_settles_the_older_ones(bare, tmp_path):
     core = bare.core
     core.queue_command("pi", {"lines": {"a-cam": [SIDE]}, "zones": {"a-cam": [YARD]}}, bare.ago(minutes=80), "second")

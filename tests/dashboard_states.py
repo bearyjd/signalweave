@@ -586,6 +586,76 @@ def zone_editor(page) -> None:
         page.unroute(pattern)
 
 
+def map_camera(page) -> None:
+    """Three cameras (made up): the map shows one at a time, and which one stays as chosen."""
+    shape = [[0.1, 0.1], [0.5, 0.1], [0.5, 0.5]]
+    zones = [{"node_id": n, "sensor_id": "cam", "zone": z, "polygon": shape} for n, z in (("one", "A"), ("two", "B"))]
+    lines = [{"node_id": n, "sensor_id": "cam", "line": "Gate", "points": [[0.3, y], [0.7, y]]}
+             for n, y in (("two", 0.45), ("three", 0.8))]
+    now = [zones, lines]
+    page.route("**/api/zones", lambda r: answer(r, now[0]))
+    page.route("**/api/lines", lambda r: answer(r, now[1]))
+    pick, said, on_map = page.locator("#zonecam"), page.locator("#zonecamsaid"), page.locator("#zones-map svg")
+
+    def again(until: str) -> None:
+        page.click("#reload")
+        page.wait_for_function(until)
+
+    def shown() -> list:
+        return [pick.input_value(), page.locator("#zones-map polygon").count(),
+                page.locator("#zones-map .countline").count()]
+    again("() => mapZones.length === 2 && mapLines.length === 2")
+    pick.select_option("one/cam")
+    check("map: the zones and lines of one camera", shown() == ["one/cam", 1, 0], shown())
+    check("map: it says whose picture it is", "of one/cam" in on_map.get_attribute("aria-label"))
+    pick.focus()
+    page.keyboard.press("ArrowDown")
+    check("map: another camera by keyboard", shown() == ["two/cam", 1, 1] and page.evaluate(
+        "document.activeElement.id === 'zonecam'"), shown())
+    check("map: the choice has a name for a screen reader",
+          page.get_by_role("combobox", name="Camera", exact=True).count() == 1)
+    now[1] = [lines[0], {**lines[1], "line": "Side"}]
+    again("() => mapLines.some((l) => l.line === 'Side')")
+    check("map: a refresh keeps the choice", shown() == ["two/cam", 1, 1] and said.text_content() == "", shown())
+    now[0], now[1] = zones[:1], lines[1:]
+    again("() => mapZones.length === 1")
+    check("map: a camera that went away is said, and whose picture is there instead",
+          shown() == ["one/cam", 1, 0] and said.text_content()
+          == "two/cam reports no zones or lines now. This is one/cam.", (shown(), said.text_content()))
+    now[0], now[1] = zones, lines
+    again("() => mapZones.length === 2")
+    check("map: it is shown again when it is back", shown() == ["two/cam", 1, 1] and said.text_content() == "", shown())
+    offered = page.evaluate("""() => {
+      const was = [me, mapZones, mapLines, lineCameras], row = document.querySelector("#zonecamrow");
+      const pick = document.querySelector("#zonecam");
+      const look = () => { drawMap(); return [row.hidden, ...[...pick.options].map((o) => o.value)]; };
+      lineCameras = [{ node_id: "four", sensor_id: "cam", can: "yes" }];
+      const admin = look();
+      me = { ...me, role: "operator" };
+      const operator = look();
+      [mapZones, mapLines] = [mapZones.slice(1), mapLines.slice(0, 1)];
+      const single = look();
+      [mapZones, mapLines] = [[], []];
+      look();
+      const none = document.querySelector("#zonecard").hidden;
+      [me, mapZones, mapLines, lineCameras] = was;
+      drawMap();
+      return { admin, operator, single, none };
+    }""")
+    check("map: an operator is offered the cameras with zones or lines, and no choice where there is one",
+          offered["operator"] == [False, "one/cam", "two/cam", "three/cam"] and offered["single"] == [True, "two/cam"]
+          and offered["none"] and "four/cam" in offered["admin"], offered)
+    gone = page.evaluate("""() => { const was = mapCamera;
+      forget(true);
+      return [was, mapZones.length, mapLines.length, mapCamera,
+        document.querySelector("#zonecam").options.length]; }""")
+    check("map: a sign-out forgets the choice", gone == ["two/cam", 0, 0, None, 0], gone)
+    for pattern in ("**/api/zones", "**/api/lines"):
+        page.unroute(pattern)
+    page.reload()
+    page.wait_for_function("() => document.querySelector('#stats').children.length > 0")
+
+
 def admin_forms(page) -> None:
     """What is confirmed is what the form held at the click, by name, whatever happens to the form meanwhile."""
     tab(page, "Admin", "#audit td")
@@ -871,6 +941,7 @@ def simulated(page, shot) -> None:
     alert_form(page)
     old_report(page)
     zone_editor(page)
+    map_camera(page)
     admin_forms(page)
     late_answers(page)
     server_time(page)

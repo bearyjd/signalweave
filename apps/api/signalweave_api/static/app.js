@@ -114,6 +114,7 @@ const kindCell = (e) => { const td = el("td", eventName(e.event_type)); td.title
 
 let previewUrl = null, previewAspect = 9 / 16, previewGen = 0;  // own copy of the masked preview frame, drawn behind the zone editor
 let zoneDraft = null;  // {node, sensor, zones: [{zone, polygon}], points: [], lines: [{line, points}], was, others} while an admin edits
+let mapZones = [], mapCamera = null;  // the zones as reported; the camera whose zones and lines are on the map, as chosen
 let mapLines = [], lineCameras = [], lineHeld = false;  // lines as reported; which cameras can have one; an end is being dragged
 // Experimental (W10): boxes of the latest detections over the preview frame, and suggested zones. Both are numbers and
 // fixed words from the server; nothing of them is kept once the editor closes, the frame goes or the user signs out.
@@ -155,7 +156,7 @@ function layMap() {
     put(l.name, l.names[named?.which ?? 0], named?.at);
   });
   if (lines.length) labels.forEach((l, i) => put(l.node, l.box, laid.zones[i]));
-  const without = sayNoRoom(lines.filter((_, i) => !laid.arrows[i]).map((l) => l.line), W, H), said = $("#linesnoroom");
+  const without = sayNoRoom(lines.filter((_, i) => !laid.arrows[i]).map((l) => l.line), lines.map((l) => l.line), W, H), said = $("#linesnoroom");
   if (said.textContent !== without) said.textContent = without;
   said.hidden = !without;
 }
@@ -224,16 +225,19 @@ function drawLine(s, names, top, line, i, W, H) {
   return { line, name, words, forms: nameForms(line.line, line.uncertain), place };
 }
 
-function drawZones(zones) {
+const cameraOf = (x) => `${x.node_id}/${x.sensor_id}`;
+// The map is the picture of one camera: two have no place in common.
+function drawZones() {
   if (lineHeld && zoneDraft) return;  // it is drawn anew when the end is let go
-  const lines = zoneDraft ? zoneDraft.lines : mapLines, held = document.activeElement?.closest?.(".lineend")?.dataset.end;
-  $("#zonecard").hidden = !zones.length && !lines.length && !zoneDraft && !bareCameras().length
-    && !(me?.role === "admin" && lineCameras.some((c) => c.can === "yes"));  // the first line has to be drawn somewhere
+  const camera = zoneDraft ? cameraOf({ node_id: zoneDraft.node, sensor_id: zoneDraft.sensor }) : $("#zonecam").value;
+  const [zones, lines] = zoneDraft ? [zoneDraft.zones, zoneDraft.lines] : [mapZones, mapLines].map((all) => all.filter((x) => cameraOf(x) === camera));
+  const held = document.activeElement?.closest?.(".lineend")?.dataset.end;
+  $("#zonecard").hidden = !camera;
   $("#zonesnone").hidden = zones.length > 0;
   const backdrop = !!(zoneDraft && previewUrl && $("#zoneoverlay").checked && !$("#zoneoverlayrow").hidden);
   const box = $("#zones-map"), W = 640, H = backdrop ? Math.round(W * previewAspect) : 360;
   const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: zoneDraft ? "group" : "img",
-    "aria-label": ["Property zones and lines", ...lines.map((l) => sayLine(l, W, H))].join(". "), class: "zonemap" });
+    "aria-label": [`Property zones and lines of ${camera}`, ...lines.map((l) => sayLine(l, W, H))].join(". "), class: "zonemap" });
   s.append(svg("rect", { x: 0, y: 0, width: W, height: H, class: "frame" }));
   if (backdrop) s.append(svg("image", { href: previewUrl, x: 0, y: 0, width: W, height: H, preserveAspectRatio: "none", class: "backdrop" }));
   const unit = (v) => typeof v === "number" && v >= 0 && v <= 1, labels = [];
@@ -321,7 +325,7 @@ function showDraft() {
   $("#zoneboxrow").hidden = $("#zoneoverlayrow").hidden || !$("#zoneoverlay").checked;
   $("#zonesuggestrow").hidden = $("#zoneoverlayrow").hidden;
   if ($("#zoneboxrow").hidden) $("#zoneboxes").checked = false;
-  drawZones(zoneDraft.zones);
+  drawZones();
   drawSuggestions();
   const can = zoneDraft.can === "yes";
   $("#linetools").hidden = !can; $("#linecannot").hidden = can; $("#linecannot").textContent = can ? "" : LINE_CANNOT[zoneDraft.can];
@@ -416,14 +420,27 @@ $("#walkstart").onclick = () => {
   walkCall("/api/walktests", node, sensor);
 };
 
-function zoneTools(zones) {
-  const cams = [...new Set([...[...zones, ...mapLines, ...lineCameras.filter((c) => c.can === "yes")].map((z) => `${z.node_id}/${z.sensor_id}`), ...bareCameras()])];
-  $("#zonetools").hidden = me.role !== "admin" || !cams.length;
-  const pick = $("#zonecam");
-  if (!zoneDraft && [...pick.options].map((o) => o.value).join() !== cams.join()) {
+// The choice of camera, and the map of the one that is chosen. Offered are those that this user was sent zones or lines of,
+// and to an admin also those that can get their first one. The same choice is for the map, the editor and the walk test.
+function drawMap() {
+  if (zoneDraft) return;  // not while an admin is drawing
+  const admin = me?.role === "admin", drawn = [...mapZones, ...mapLines].map(cameraOf);
+  const cams = [...new Set([...drawn, ...(admin ? [...lineCameras.filter((c) => c.can === "yes").map(cameraOf), ...bareCameras()] : [])])];
+  const pick = $("#zonecam"), said = $("#zonecamsaid");
+  if ([...pick.options].map((o) => o.value).join() !== cams.join()) {
     pick.replaceChildren(...cams.map((c) => Object.assign(el("option", c), { value: c })));
   }
+  mapCamera ??= cams[0] ?? null;
+  const there = cams.includes(mapCamera), shown = there ? mapCamera : cams[0] ?? "";
+  if (pick.value !== shown) pick.value = shown;
+  // the choice stays for when it is back; until then it is said, or another picture would be taken for that one
+  const gone = there || !shown ? "" : `${mapCamera} reports no zones or lines now. This is ${shown}.`;
+  if (said.textContent !== gone) said.textContent = gone;
+  $("#zonecamrow").hidden = !admin && cams.length < 2 && !gone;
+  $("#zonetools").hidden = !admin || !cams.length;
+  drawZones();
 }
+$("#zonecam").onchange = () => { mapCamera = $("#zonecam").value; drawMap(); };
 
 // Real cameras that report no zone yet: known from the setup checklist, so only to an admin, who can draw the first one.
 const bareCameras = () => (setupList?.cameras || []).filter((c) => !c.zones).map((c) => `${c.node_id}/${c.sensor_id}`);
@@ -436,7 +453,7 @@ $("#zoneedit").onclick = () => {
   Promise.all([api(`/api/zones/drawn?${new URLSearchParams({ node, sensor })}`), zonePresets.length ? zonePresets : api("/api/zones/presets"),
     api("/api/lines"), api("/api/lines/cameras")]).then(([now, presets, allLines, able]) => {
     if (n !== zoneOpening) return;  // another camera was chosen, or the editor closed
-    zonePresets = presets; fillPresets(); $("#zonecam").value = camera;
+    zonePresets = presets; fillPresets(); mapCamera = $("#zonecam").value = camera; $("#zonecamsaid").textContent = "";
     const here = (l) => l.node_id === node && l.sensor_id === sensor, closed = whyClosed(now.unknown, camera);
     if (closed) { $("#zonemsg").textContent = closed; return; }  // what is sent replaces every zone, so it must start from what is there
     zoneDraft = { node, sensor, points: [], zones: now.zones.map((z) => ({ zone: z.name, polygon: z.polygon })),
@@ -971,9 +988,8 @@ async function overview() {
   if (me.role !== "viewer") {
     const [zones, lines, able] = await Promise.all([api("/api/zones"), api("/api/lines"), api("/api/lines/cameras")]);
     if (newest("zones", n)) {
-      mapLines = lines; lineCameras = able;
-      if (!zoneDraft) drawZones(zones);  // not while an admin is drawing
-      zoneTools(zones);
+      mapZones = zones; mapLines = lines; lineCameras = able;
+      drawMap();
     }
     const walk = await api("/api/walktests");
     if (newest("walk", n)) drawWalk(walk);
@@ -1832,7 +1848,7 @@ function forget(keepAddress) {
   resetTokens();
   resetSecondStep();
   $("#reportform").reset(); $("#reportform button").disabled = false; reportPicked = false; $("#reportmsg").textContent = "";
-  ["#whoname", "#stats", "#presence", "#zones-map", "#linesnoroom", "#zonecam", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
+  ["#whoname", "#stats", "#presence", "#zones-map", "#linesnoroom", "#zonecam", "#zonecamsaid", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#baseline", "#baselinenote", "#digest", "#digestunusual", "#digestrule", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#commands", "#pushresults", "#retention", "#retentionmsg", "#datamsg",
     "#watchday", "#watchgone", "#watchmsg", "#watchperiod", "#rfwatched", "#histwatched",
@@ -1858,7 +1874,7 @@ function forget(keepAddress) {
   $("#forgetform").reset(); forgetReset();
   $("#privacycard").hidden = true;
   zoneDraft = null; $("#zonecam").disabled = false;
-  mapLines = []; lineCameras = []; lineHeld = false;
+  mapZones = []; mapCamera = null; mapLines = []; lineCameras = []; lineHeld = false;
 }
 
 // keepAddress: nobody has signed out as far as this page knows. The address and the number of its sign-in stay, so that

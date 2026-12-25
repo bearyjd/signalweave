@@ -1771,7 +1771,8 @@ LINE_WORDS = """({kind, count, editing}) => {
     const [x, y] = [r() * 0.7, r() * 0.7];
     return [[x, y], [x + 0.3, y], [x + 0.3, y + 0.3], [x, y + 0.3]];
   };
-  const kept = [mapLines, zoneDraft], bad = {};
+  const kept = [mapLines, zoneDraft, mapZones, mapCamera], bad = {};
+  mapCamera = "n/s";
   const seen = { lines: 0, told: 0, out: 0, names: 0, whole: 0 };  // told: with its arrow and its "in"
   const fault = (what, say) => { bad[what] = [(bad[what]?.[0] ?? 0) + 1, bad[what]?.[1] ?? say]; };
   const shown = (n) => n.getAttribute("visibility") !== "hidden" && n.textContent;
@@ -1784,12 +1785,12 @@ LINE_WORDS = """({kind, count, editing}) => {
     return Math.hypot(x - a[0] - dx * t, y - a[1] - dy * t);
   };
   for (let n = 0; n < count; n++) {
-    const lines = sets[kind]().map((points, i) => ({ node_id: "n", sensor_id: `cam${i}`,
+    const lines = sets[kind]().map((points, i) => ({ node_id: "n", sensor_id: "s",
       line: names[(n + i) % names.length], points, ...(n % 7 ? {} : { uncertain: true }) }));
     const zones = n % 3 ? [] : [{ zone: pick(names), polygon: zone() }];
     if (editing) zoneDraft = { node: "n", sensor: "s", points: [], zones, lines, others: [], can: "yes" };
-    else mapLines = lines;
-    drawZones(zones);
+    else { [mapLines, mapZones] = [lines, zones]; drawMap(); }
+    if (editing) drawZones();
     const s = document.querySelector("#zones-map svg"), say = JSON.stringify([lines, zones]);
     const words = [...s.querySelectorAll(".lineword")], named = [...s.querySelectorAll(".linename")];
     const texts = [...words, ...named].filter(shown);
@@ -1823,7 +1824,8 @@ LINE_WORDS = """({kind, count, editing}) => {
       });
       if (!!arrow !== !!boxes[2 * i]) fault("an arrow or an in without the other", say);
       if (boxes[2 * i + 1] && !boxes[2 * i]) fault("out without in", say);
-      if ((!arrow || !boxes[2 * i]) !== told.includes(`${name}: in is towards`)) fault("nothing said below", say);
+      const silent = `${name}${n % 7 ? "" : " (not certain)"}: in is towards`;
+      if ((!arrow || !boxes[2 * i]) !== told.includes(silent)) fault("nothing said below", say);
       if (!arrow) return;
       if (ends.some((e, k) => k !== i && arrow.all.some((p) => from(p, e) < 5))) fault("an arrow at another line", say);
       const near = boxes.map((b) => (b ? off(b, arrow.head) : Infinity));
@@ -1839,7 +1841,8 @@ LINE_WORDS = """({kind, count, editing}) => {
     const top = s.querySelector(".linetop");
     if (s.lastElementChild !== top || top.querySelector(".linename")) fault("order", say);
   }
-  [mapLines, zoneDraft] = kept;
+  [mapLines, zoneDraft, mapZones, mapCamera] = kept;
+  drawMap();
   return { bad, seen };
 }"""
 
@@ -1863,7 +1866,9 @@ def line_words(page, tab) -> None:
                       seen["told"] >= share * seen["lines"], seen)
     # what was drawn while the map was not shown, or had another width, is laid out anew, and not drawn anew
     page.set_viewport_size({"width": 1100, "height": 900})
-    line = {**LINE, "points": [[0.5, 0.2], [0.5, 0.9]], "line": "Front garden gate by the road 12"}
+    node, sensor = page.input_value("#zonecam").split("/")  # the map shows only what this one has
+    line = {**LINE, "node_id": node, "sensor_id": sensor, "points": [[0.5, 0.2], [0.5, 0.9]],
+            "line": "Front garden gate by the road 12"}
     page.route("**/api/lines", lambda r: r.fulfill(content_type="application/json", body=json.dumps([line])))
     asked = """() => { const [a, b] = [...document.querySelectorAll('#zones-map .lineword')].map((t) => t.getBBox());
       const now = document.querySelector('#zones-map').clientWidth;
@@ -1871,7 +1876,7 @@ def line_words(page, tab) -> None:
         && [now, a.height, a.x + a.width < 320 && b.x > 320]; }"""
     for _ in range(5):  # a refresh of the page can draw it anew in just that moment
         same = page.evaluate("""async (line) => { const box = document.querySelector('#zones-map');
-          box.style.display = 'none'; mapLines = [line]; drawZones([]);
+          box.style.display = 'none'; mapLines = [line]; mapZones = []; drawMap();
           const first = box.firstChild, before = parseInt(mapDrawn.sizes);
           const frames = async () => { for (let n = 0; n < 3; n++) await new Promise(requestAnimationFrame); };
           await frames(); box.style.display = ''; await frames();
