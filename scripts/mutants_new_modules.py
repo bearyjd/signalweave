@@ -246,6 +246,10 @@ EQUIVALENT: dict[str, str] = {
         "the order of two steps while the node is stopped; after a cut between them both are done again",
     "software_switch:refuse_switch:swap:runtime(root, s['from'], root.name)#1":
         "the order of two checks that change nothing",
+    "software_switch:go_back:swap:with contextlib.suppress(OSError):     end_trial(root, why)#1":
+        "the order of two notes before the node is touched; each of them ends the trial",
+    "software_core:CoreService._software_said:cmp:first.fetchone()[0] > then.fetchone()[0]#1":
+        "two events never have the same number",
     "software_node:EdgeNode._versions:guard:if not self.software:     return []#1":
         "without it the fault that follows is caught, and the answer is the same",
     "options_core:CoreService.due_commands:drop:self.storage.begin_write('commands')#1":
