@@ -2,11 +2,19 @@
 name and those of its node and sensor. Whether a sign-in counts is decided in auth.py, what is shown in app.py."""
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Iterable
 
-from .auth import EVERYWHERE, AuthStore, forget_limit, seal
+from .auth import EVERYWHERE, LOST, AuthStore, forget_limit, seal
 
 Place = tuple[str, str, str]  # (node, sensor, zone or line), as `AlertRules.zones_shown` has them
+
+
+def _whole(db: sqlite3.Connection, name: str) -> None:
+    if db.execute(f"SELECT 1 FROM users u WHERE name=? AND {LOST}", (name,)).fetchone():
+        raise ValueError(f"The accounts file is damaged: {name} has places, but the row which says that it is limited "
+                         f"is lost. Set a new password first, with `add {name} --role viewer`: that repairs it, and "
+                         "the account stays limited")
 
 
 class Limits:
@@ -27,6 +35,7 @@ class Limits:
             role, salt, stored = user
             if role != "viewer":
                 raise ValueError(f"only a viewer can be limited to places, and {name} is {role}")
+            _whole(db, name)
             had = self.auth.places_of(name, db)
             first, had = had == EVERYWHERE, set() if had == EVERYWHERE else had
             if first and remove:
@@ -47,9 +56,11 @@ class Limits:
         return first, new, remove
 
     def lift(self, name: str) -> bool:
-        """The account sees all that viewers see again, with the password it has. False if it was not limited."""
+        """The account sees all that viewers see again, with the password it has. False if it was not limited.
+        ValueError: the file is damaged."""
         with self.auth._db() as db:
             db.execute("BEGIN IMMEDIATE")
+            _whole(db, name)
             row = db.execute("SELECT u.hash, u.salt=l.salt FROM limited l JOIN users u ON u.name=l.name "
                              "WHERE l.name=?", (name,)).fetchone()
             if not row:

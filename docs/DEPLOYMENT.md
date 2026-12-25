@@ -588,7 +588,7 @@ podman exec signalweave_api_1 python -m signalweave_api.users places guest --unl
   admin's account, the server or a backup sees everything. Alerts on a phone, Home Assistant and `/metrics` are for the whole server.
 - **While a version from before this runs, such an account cannot sign in.** `rollback` says so. After the next upgrade it works again, **if that version did not touch the account.** Do not give
   it a new password there, and do not delete it and make it anew: with that password it sees everything there, and after the upgrade **nobody can sign in as it** until you decide. `places NAME`, `second-steps` and the list under
-  Admin say so, and the audit log records each try as `auth.shut`. For the same person, `add NAME` sets a new password and keeps the places, which it prints: take away what a new person of that name is not to see. `places NAME --unlimited`
+  Admin say so, and the audit log records each try as `auth.shut`. The same holds if the accounts file is damaged, so that places are left but not the row that says "limited". For the same person, `add NAME` sets a new password and keeps the places, which it prints: take away what a new person of that name is not to see. `places NAME --unlimited`
   lets the account in with the password it has, and everything that its role sees.
 
 ## API tokens for your own tools (experimental)

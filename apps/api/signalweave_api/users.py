@@ -23,8 +23,8 @@ from .secondstep import RULES, SecondStep
 from .tokens import Tokens
 
 
-def recorded(core: str, kind: str, detail: dict) -> str:
-    """Writes an audit record from here, if the events database is there. What was done stands either way: this command
+def recorded(core: str, *records: tuple[str, dict]) -> str:
+    """Writes audit records from here, if the events database is there. What was done stands either way: this command
     is for the day on which nothing else works."""
     try:
         if "://" not in core and not os.path.isfile(core):
@@ -32,12 +32,13 @@ def recorded(core: str, kind: str, detail: dict) -> str:
         from signalweave_core import CoreService
         c = CoreService(core, backfill=False)
         try:
-            c.audit(datetime.now(timezone.utc), kind, {**detail, "by": "a command on the server"})
+            for kind, detail in records:
+                c.audit(datetime.now(timezone.utc), kind, {**detail, "by": "a command on the server"})
         finally:
             c.close()
     except Exception as exc:  # noqa: BLE001 - whatever is wrong with it, the change is made
         return f"This is not in the audit log ({type(exc).__name__})."
-    return "The audit log has a record of it."
+    return f"The audit log has {'a record' if len(records) == 1 else f'{len(records)} records'} of it."
 
 
 def shown_now(core: str) -> set[Place]:
@@ -63,10 +64,11 @@ def user_of(store: AuthStore, name: str) -> dict | None:
 
 
 def remedy(name: str, role: str) -> str:
+    again = f"add {name}{'' if role == 'viewer' else ' --role viewer'}"
     return (f"Nobody can sign in as {name}: an older version, which knows no limits, set its password, or deleted the "
-            "account and made it anew. If this is still the person that the places were given to, set a new password "
-            f"with `add {name}{'' if role == 'viewer' else ' --role viewer'}`. If the account may see all that a "
-            f"{role} sees, `places {name} --unlimited` lets it in with the password it has now.")
+            "account and made it anew, or the accounts file is damaged. If this is still the person that the places "
+            f"were given to, set a new password with `{again}`. If the account may see all that a {role} sees, "
+            f"`places {name} --unlimited` lets it in with the password it has now.")
 
 
 def change_places(store: AuthStore, a: argparse.Namespace) -> None:
@@ -76,11 +78,14 @@ def change_places(store: AuthStore, a: argparse.Namespace) -> None:
     if a.unlimited:
         if add or remove or a.limited:
             sys.exit("--unlimited goes alone")
-        if not limits.lift(a.name):
-            sys.exit(f"{a.name} is not limited")
+        try:
+            if not limits.lift(a.name):
+                sys.exit(f"{a.name} is not limited")
+        except ValueError as exc:
+            sys.exit(str(exc))
         sees = "viewers see again" if user["role"] == "viewer" else f"an {user['role']} sees"
         print(f"{a.name} sees all that {sees}, and is signed out.",
-              recorded(a.core_db, "account.unlimited", {"user": a.name}))
+              recorded(a.core_db, ("account.unlimited", {"user": a.name})))
         return
     try:
         shown = shown_now(a.core_db)
@@ -97,12 +102,13 @@ def change_places(store: AuthStore, a: argparse.Namespace) -> None:
             first, new, gone = limits.change(a.name, add, remove)
         except ValueError as exc:
             sys.exit(str(exc))
-        said = [recorded(a.core_db, kind, {"user": a.name, **detail}) for kind, detail in (
+        records = [(kind, {"user": a.name, **detail}) for kind, detail in (
             ("account.limited", {}), ("account.places", {
                 key: ["/".join(map(redact, place)) for place in sorted(places)]
                 for key, places in (("added", new), ("taken", gone)) if places}))
                 if (first if kind == "account.limited" else new or gone)]
-        print(f"{a.name} is signed out." if said else "It is so already. Nothing was changed.", *said[-1:])
+        print(f"{a.name} is signed out. {recorded(a.core_db, *records)}" if records else
+              "It is so already. Nothing was changed.")
     given = store.places_of(a.name)
     if user.get("shut"):
         print(remedy(a.name, user["role"]))
@@ -118,6 +124,8 @@ def change_places(store: AuthStore, a: argparse.Namespace) -> None:
         print("What viewers are shown now could not be read, so it was not checked.", file=sys.stderr)
         if not (add or remove or a.limited):  # else what was asked for is done
             sys.exit(1)
+    elif user["role"] != "viewer":
+        print("Only a viewer can be limited to places.")
     elif rest := shown - (set() if given == EVERYWHERE else given):
         print("These can be given:" if given == EVERYWHERE else "Not given:", *lines(rest), sep="\n")
 
@@ -176,19 +184,20 @@ def run() -> None:
         if not SecondStep(store).reset(a.name):
             sys.exit("no account of this name has a second step")
         print("The second step is off, and the account is signed out.",
-              recorded(a.core_db, "auth.second_step_reset", {"user": a.name}))
+              recorded(a.core_db, ("auth.second_step_reset", {"user": a.name})))
         return
     if a.action == "second-step-rule":
         if a.name not in RULES:
             ap.error(f"second-step-rule needs one of {', '.join(RULES)}")
         SecondStep(store).set_rule(a.name)
-        print(f"A second step is needed by: {a.name}.", recorded(a.core_db, "auth.second_step_rule", {"rule": a.name}))
+        print(f"A second step is needed by: {a.name}.",
+              recorded(a.core_db, ("auth.second_step_rule", {"rule": a.name})))
         return
     if a.action == "delete":
         if store.password_of(a.name) is None:
             sys.exit("there is no account of this name")
         store.delete_user(a.name)
-        print(f"{a.name} is deleted.", recorded(a.core_db, "account.deleted", {"user": a.name}))
+        print(f"{a.name} is deleted.", recorded(a.core_db, ("account.deleted", {"user": a.name})))
         return
     password = getpass.getpass() if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
     before = user_of(store, a.name) or {}
@@ -199,14 +208,14 @@ def run() -> None:
     except ValueError as exc:
         sys.exit(str(exc))
     given, changed = store.places_of(a.name), was not in (None, role)
-    said = recorded(a.core_db, "account.role" if changed else "account.password" if was else "account.added", {
+    records = [("account.role" if changed else "account.password" if was else "account.added", {
         "user": a.name, "role": role, **({"was": was} if changed else {}),
-        **({"limited": True} if a.limited and not was else {})})
+        **({"limited": True} if a.limited and not was else {})})]
     if a.limited and was and "places" not in before:
-        said = recorded(a.core_db, "account.limited", {"user": a.name})
+        records.append(("account.limited", {"user": a.name}))
     print(f"{'New password for' if was else 'New account'} {a.name}, role {role}"
           f"{f' (was {was})' if changed else ''}"
-          f"{'' if given == EVERYWHERE else ', sees only the places it is given'}.", said)
+          f"{'' if given == EVERYWHERE else ', sees only the places it is given'}.", recorded(a.core_db, *records))
     if given and given != EVERYWHERE:
         print("It has these, from before. Take away what this person is not to see:", *lines(given), sep="\n")
 

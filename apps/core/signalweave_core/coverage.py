@@ -678,14 +678,25 @@ class _Reader:
     def _types_of(self, s: _Sensor, *, maybe: bool) -> tuple[str, ...]:
         """What is counted of this one. `maybe`: also what it may have sent, if nothing tells what it sends."""
         if self.limited:  # a deletion of what it does not send is about something else, and not to be told
-            sends = {"vision" if s.entry else "contact", *(self._sends(s.key) or ())}
-            return tuple(t for t in self.scope.types if t.split(".")[0] in sends)
+            both = self._sends_both(self.names.get(s.key, s.key), camera=s.entry is not None)
+            return tuple(t for t in self.scope.types if both or t.startswith("vision." if s.entry else "contact."))
         if not self.whole:
             return self.scope.types
         sends = self._sends(s.key)
         if sends is None:
             sends = {t[:-1] for t in SOON_GONE} if maybe and not (s.entry and s.entry["kind"] == "camera") else set()
         return tuple(t for t in self.scope.types if t in LISTED or t[:-1] in sends)
+
+    def _sends_both(self, pair: tuple[str, str], *, camera: bool) -> bool:
+        """Whether a camera also reports contacts in the places that are given, or what is on the list as none has one
+        of them as a zone. That lasts longer than what it saw there, which may be all gone. For a contact there is no
+        such sign, but its place is not shown any more without one (`AlertRules.zones_shown`)."""
+        places = [place for *where, place in self.scope.viewer_zones if (*where,) == pair]
+        kinds = ("event_type>='contact.' AND event_type<'contact/'" if camera else
+                 "event_type IN ('sensor.zones', 'sensor.lines')")
+        return bool(places) and self.core.db.execute(
+            f"SELECT 1 FROM events WHERE {kinds} AND node_id||''=? AND sensor_id||''=? "
+            f"AND zone IN ({', '.join('?' * len(places))}) LIMIT 1", (*pair, *places)).fetchone() is not None
 
     def _log_of(self, types: tuple[str, ...]) -> _Log:
         rows = self._once(("audit",), lambda: _audit(self.core))

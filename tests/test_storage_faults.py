@@ -1611,7 +1611,7 @@ def test_who_is_not_signed_in_is_not_told_about_the_store(api, monkeypatch):
 
         with monkeypatch.context() as m:
             m.setattr(AuthStore, "attempt", fails)
-            m.setattr(AuthStore, "session", fails)
+            m.setattr(AuthStore, "who", fails)  # `session` asks it too
             client = api.new()
             for r in (client.post("/api/login", json={"username": "nobody", "password": "x"}, headers=H),
                       client.get("/api/me"), client.post("/api/logout", headers=H)):

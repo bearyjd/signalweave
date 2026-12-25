@@ -891,34 +891,34 @@ def test_a_report_for_operators_only_changes_no_answer_about_a_simulated_camera(
     AlertRules(site.core).save({**RULE, "zone": "Gate"}, at(5), at(5), "ann")
 
     def seen():
-        site.look(5)
+        site.look(1.9)  # an hour after its description that counts without a report
         told = AlertRules(site.core).past(at(0), at(5), ZoneInfo("UTC"), viewer=True, hidden=("presence.",))["coverage"]
         return alerts(site, 5, viewer=True)["cameras_now"], told
     before = seen()
-    site.put("node.status", 2, {"remote_settings": True, "commands_refused": 0}, sensor="supervisor", node="n2",
+    site.put("node.status", 1.2, {"remote_settings": True, "commands_refused": 0}, sensor="supervisor", node="n2",
              synthetic=True)
-    site.describe(2, sensor="other", node="n2", synthetic=True)
+    site.describe(1.2, sensor="other", node="n2", synthetic=True)
     assert seen() == before
     [entry] = [e for e in cameras.load(site.core)["cameras"] if e["node"] == "n2"]
     assert not entry["described"]
     # a viewer may read this one, but not every viewer: one may see only some places (ADR-0041)
-    site.beats(3, 3, sensor="other", node="n2", synthetic=True)
+    site.beats(1.4, 1.4, sensor="other", node="n2", synthetic=True)
     assert seen() == before
-    site.beats(3, 3, sensor="sim", node="n2", synthetic=True)
-    site.look(5)
+    site.beats(1.4, 1.4, sensor="sim", node="n2", synthetic=True)
+    site.look(1.9)
     assert next(e for e in cameras.load(site.core)["cameras"] if e["sensor"] == "sim")["described"]
 
 
 @pytest.mark.parametrize("simulated", [False, True])
 def test_a_viewer_does_not_learn_from_an_answer_that_a_node_reported_its_state(site, simulated):
-    site.beats(0, 11 / 12, synthetic=simulated)
-    site.describe(1, "Gate", synthetic=simulated)
+    site.beats(0, 2 + 1 / 12, synthetic=simulated)
+    site.describe(2.2, "Gate", synthetic=simulated)
 
     def seen():
         site.look(3)
         return site.ask(0, 3, viewer_zones=(("n1", "porch", "Gate"),), synthetic=simulated).site
     before = seen()
-    site.put("node.status", 2, {"remote_settings": True, "commands_refused": 0}, sensor="n1-supervisor",
+    site.put("node.status", 2.3, {"remote_settings": True, "commands_refused": 0}, sensor="n1-supervisor",
              synthetic=simulated)
     assert seen() == before
     site.beats(2.5, 2.5, synthetic=simulated)
@@ -940,6 +940,23 @@ def test_zones_that_change_while_a_camera_fails_are_taken_with_its_next_descript
     assert [(s.state, s.reason) for s in got.sensors["n1", "porch"]][-1] == ("not_watched", "failed")
     assert [e for e in cameras.load(site.core)["cameras"] if e["sensor"] == "porch"][0]["setup"]["zones"].keys() == {
         "Drive", "Gate"}
+
+
+def test_the_last_change_of_a_camera_that_fell_silent(site):
+    """Nothing of it comes after its description, and only another camera of the node goes on."""
+    site.beats(0, 3)
+    site.beats(0, 8, sensor="yard")
+    for hour in range(3):
+        site.describe(hour, "Drive")
+    site.describe(3.01, "Drive", "Gate", version="2.0", vehicles=False)
+    site.look(3.5)
+    [entry] = [e for e in cameras.load(site.core)["cameras"] if e["sensor"] == "porch"]
+    assert entry["setup"]["version"] == "1.0", "its connection may have dropped in the middle of one"
+    site.look(4.2)
+    got = site.ask(0, 8)
+    assert {(c["sensor_id"], c["at"], c["what"]) for c in got.changes if c["after"]} == {
+        ("porch", stamp(3.01), what) for what in ("zone_added", "software", "detector")}
+    assert got.as_json()["not_watched_s"] > 0
 
 
 def test_a_camera_that_was_failing_long_before_the_list_was_made_is_described(site):

@@ -443,14 +443,30 @@ def test_a_connection_that_drops_within_a_description_is_no_change(core, first):
         health(core, 300)
         look(core, 400)
     describe(core, HOUR, {"Porch": SQUARE}, cut=True)
-    for s in (HOUR + 300, 3 * HOUR):
+    back = 2 * HOUR - 300
+    for s in (HOUR + 300, back):
         assert camera(core, s)["taken"] == (None if first else stamp(0))
-    put(core, "sensor.zones", HOUR, {"polygon": SQUARE}, zone="Drive", came=3 * HOUR)
-    look(core, 3 * HOUR + 1)
-    for s in range(HOUR + 300, 3 * HOUR, 300):
-        health(core, s, came=3 * HOUR + 1)
-    entry = camera(core, 3 * HOUR + 120)
+    put(core, "sensor.zones", HOUR, {"polygon": SQUARE}, zone="Drive", came=back)
+    look(core, back + 1)
+    for s in range(HOUR + 300, back, 300):
+        health(core, s, came=back + 1)
+    entry = camera(core, back + 120)
     assert entry["taken"] == stamp(HOUR) and set(entry["setup"]["zones"]) == set(both) and records(core) == []
+
+
+def test_a_connection_that_drops_within_a_description_for_over_an_hour_is_two_changes(core):
+    """The price of not asking other sensors (ADR-0041): core takes what it has, and the next description mends it."""
+    both = {"Porch": SQUARE, "Drive": SQUARE}
+    health(core, 0)
+    describe(core, 0, both)
+    health(core, 300)
+    describe(core, HOUR, {"Porch": SQUARE}, cut=True)
+    assert camera(core, 2 * HOUR - 1)["taken"] == stamp(0)
+    assert set(camera(core, 2 * HOUR + 60)["setup"]["zones"]) == {"Porch"}
+    put(core, "sensor.zones", HOUR, {"polygon": SQUARE}, zone="Drive", came=3 * HOUR)
+    describe(core, 2 * HOUR, both, came=3 * HOUR)
+    health(core, 2 * HOUR + 300, came=3 * HOUR)
+    assert set(camera(core, 3 * HOUR + 120)["setup"]["zones"]) == set(both) and len(records(core)) == 2
 
 
 def test_descriptions_with_a_wrong_clock_or_from_before_the_last_are_not_read(core):

@@ -469,7 +469,7 @@ def test_a_rule_holds_for_a_role_that_was_changed_in_the_file_alone(site):
 
 
 def test_no_route_answers_a_session_without_the_second_step(site):
-    """Every route the app has, also one that is added later: they all ask `AuthStore.session`."""
+    """Every route the app has, also one that is added later: they all ask `AuthStore.who`."""
     page, _, _ = site.turn_on()
     weak = older_session(site)
     seen = 0

@@ -28,6 +28,7 @@ KEY = "cameras"  # row of `settings`: {"full": bool, "cameras": [entry, ...]}, s
 MAX_CAMERAS = 500
 LIVE = timedelta(minutes=5)  # a report that core received this close to its stamp was not kept back, unless by chance
 SETTLED_S = 60  # a description is several events: this long after the last one, no more are expected
+ALONE_S = 3600  # and with nothing later from the camera, this long: it describes itself each hour, so it is silent now
 HEARD_S = 900  # heard this recently, a camera is still there (as `Thresholds.stale_after_s`)
 ZONES_DAYS = 7  # what a sensor last said of its zones counts for this long, or as long as short-term data is kept
 # what is said of a sensor or a node, and is no reading (which of these outlive a consent: `service.OPERATING_TYPES`)
@@ -216,10 +217,10 @@ def _descriptions(core: Any, entry: dict, node: str, sensor: str, now: datetime,
 
     A description is every event with one stamp. The node sends in order, so it is complete once a health report that
     this camera made later has come, or its next description: while it fails it sends no health. No other
-    report counts: what is on the list shows in the answers to who may know of this camera and of no other. `SETTLED_S`
-    is for a part that core put off. One that is stamped before the last, or ahead of its receipt, is not read; nor is
-    one that may have lost a part to a deletion, up to arrival number `gone`: it would name fewer zones. Nor is one that
-    names fewer lines than it says there are."""
+    report counts: what is on the list shows in the answers to who may know of this camera and of no other. If it says
+    nothing more, core's clock alone decides, after `ALONE_S`. `SETTLED_S` is for a part that core put off. One that is
+    stamped before the last, or ahead of its receipt, is not read; nor is one that may have lost a part to a deletion,
+    up to arrival number `gone`: it would name fewer zones. Nor is one that names fewer lines than it says there are."""
     simulated, since = entry["simulated"], entry["taken"] or ""
     if since and not simulated and parse_ts(since) > now:  # core's clock was ahead: do not wait until it catches up
         since = format_ts(now)
@@ -236,7 +237,8 @@ def _descriptions(core: Any, entry: dict, node: str, sensor: str, now: datetime,
             continue
         if rows[0][1] <= gone or not simulated and stamp > min(parse_ts(rows[0][2]), now) + LIVE:
             continue
-        if seconds_since(now, parse_ts(rows[-1][2])) < SETTLED_S or not core.db.execute(
+        waited = seconds_since(now, parse_ts(rows[-1][2]))
+        if waited < SETTLED_S or waited < ALONE_S and not core.db.execute(
                 "SELECT 1 FROM events WHERE event_type IN ('sensor.health', 'sensor.adapter') AND ts>? "
                 "AND node_id=? AND sensor_id=? AND synthetic=? "
                 "AND substr(received_at, 1, 19)>=? LIMIT 1",

@@ -23,11 +23,14 @@ RULE = "COALESCE((SELECT value FROM sign_in_rules WHERE key='second_step'), 'nob
 MUST_STEP = f"(CASE {RULE} WHEN 'nobody' THEN 0 WHEN 'admins' THEN u.role='admin' ELSE 1 END)"
 # places.py: whether the account sees only the places it was given (ADR-0041). An older version knows nothing of that,
 # so it must not let such an account in: its password hash is stored inverted, and its sessions under another key.
-LIMITED = "EXISTS(SELECT 1 FROM limited l WHERE l.name=u.name)"
+HAS_PLACES = "EXISTS(SELECT 1 FROM places p WHERE p.name=u.name)"
+LIMITED = f"(EXISTS(SELECT 1 FROM limited l WHERE l.name=u.name) OR {HAS_PLACES})"
+# only in a damaged file. It is limited, but whether its hash is inverted is not known, so nobody can sign in
+LOST = f"({HAS_PLACES} AND NOT EXISTS(SELECT 1 FROM limited l WHERE l.name=u.name))"
 LIMITED_TOKEN = "lim."
 EVERYWHERE = "everywhere"  # the places of an account that is not limited. Never None: so nothing missing means this
-# an older version has set its password, or made it anew: nobody can sign in until an admin decides
-SHUT = "EXISTS(SELECT 1 FROM limited l WHERE l.name=u.name AND l.salt<>u.salt)"
+# an older version has set its password, or made it anew, or the row is lost: nobody can sign in until an admin decides
+SHUT = f"(EXISTS(SELECT 1 FROM limited l WHERE l.name=u.name AND l.salt<>u.salt) OR {LOST})"
 GIVEN = "(SELECT json_group_array(json_array(p.node, p.sensor, p.place)) FROM places p WHERE p.name=u.name)"
 STARTED = ("CREATE TABLE IF NOT EXISTS second_step_started (name TEXT PRIMARY KEY, secret BLOB NOT NULL,"
            " at REAL NOT NULL, tries INTEGER NOT NULL, session TEXT NOT NULL)")
@@ -147,7 +150,7 @@ class AuthStore:
     @staticmethod
     def _limited(db: sqlite3.Connection, name: str) -> bool:
         """Only within a transaction that writes: an account that is gone is not limited either."""
-        return bool(db.execute("SELECT 1 FROM limited WHERE name=?", (name,)).fetchone())
+        return bool(db.execute(f"SELECT 1 FROM users u WHERE name=? AND {LIMITED}", (name,)).fetchone())
 
     def places_of(self, name: str, db: sqlite3.Connection | None = None) -> frozenset[tuple[str, str, str]] | str:
         """(node, sensor, place) that a limited account was given, none perhaps, or `EVERYWHERE`. LookupError: there is
@@ -185,7 +188,8 @@ class AuthStore:
     def confirm(self, name: str, password: str, ip: str) -> bool:
         """Whether this is the account's password. Call attempt() first: the limit is shared with the login."""
         with self._db() as db:
-            row = db.execute(f"SELECT salt, hash, {LIMITED} FROM users u WHERE name=?", (name,)).fetchone()
+            row = db.execute(f"SELECT salt, CASE WHEN {LOST} THEN x'' ELSE hash END, {LIMITED} FROM users u "
+                             "WHERE name=?", (name,)).fetchone()
         salt, expected, limited = row or (b"\0" * 16, b"", 0)  # same work for unknown users
         if limited:  # a password that an older version has set since is not sealed, so it does not fit
             expected = seal(expected)
@@ -240,7 +244,7 @@ class AuthStore:
         with nullcontext(db) if db else self._db() as db:
             row = db.execute(
                 f"SELECT u.name, u.role, {GIVEN} FROM sessions s JOIN users u ON u.name=s.name "
-                f"WHERE s.token_hash=? AND s.expires>? AND {LIMITED}=? "
+                f"WHERE s.token_hash=? AND s.expires>? AND {LIMITED}=? AND NOT {LOST} "
                 "AND (EXISTS(SELECT 1 FROM stepped t WHERE t.token_hash=s.token_hash)"
                 f" OR NOT ({HAS_STEP} OR {MUST_STEP}))",
                 (session_key(token), time.time(), limited)).fetchone()

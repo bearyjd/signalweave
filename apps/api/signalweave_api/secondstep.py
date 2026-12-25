@@ -1,5 +1,5 @@
 """The second step at sign-in (ADR-0034, experimental): a code from an authenticator app (TOTP, RFC 6238), or one of
-eight recovery codes. Which sessions count is decided in `AuthStore.session` alone. Nothing here puts a key or a code in
+eight recovery codes. Which sessions count is decided in `AuthStore.who` alone. Nothing here puts a key or a code in
 a message, and only the answer to a set-up has them."""
 from __future__ import annotations
 

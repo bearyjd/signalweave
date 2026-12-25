@@ -104,7 +104,7 @@ const NAMES = {
     "auth.code_failed": "Wrong code of a second step",
     "auth.confirm_failed": "Wrong password when asked again",
     "auth.failed": "Failed sign-in",
-    "auth.shut": "Sign-in refused: this account is shut since an older version set its password",
+    "auth.shut": "Sign-in refused: this account is shut since an older version set its password, or its file is damaged",
     "auth.login": "Signed in",
     "auth.recovery_made": "Made new recovery codes",
     "auth.recovery_used": "Used a recovery code",
