@@ -451,6 +451,24 @@ EQUIVALENT: dict[str, str] = {
         "for a viewer after the retention was changed with a clock that was a day ahead, and neither is more right",
     "alertrules:AlertRules.problems_stored:const:16#1":
         "a longer fingerprint: it is only compared with others that were made the same way",
+    "alertrules:AlertRules._clock_off:const:0#1":
+        "no event has the arrival number 0",
+    "alertrules:AlertRules._clock_off:const:19#2":
+        "what came in the last second of a quarter of an hour",
+    "alertrules:AlertRules.place_quiet:cmp:stamp <= now + AHEAD#1":
+        "a stamp that is a minute ahead to the microsecond",
+    "alertrules:AlertRules.place_quiet:cmp:off > AHEAD#1":
+        "a clock that is a minute off to the microsecond",
+    "alertrules:AlertRules.place_quiet:cmp:abs(off) <= AHEAD#1":
+        "a clock that is a minute off to the microsecond",
+    "alertrules:AlertRules.was_quiet:cmp:stamp > now#1":
+        "at that one instant nothing that is told happened later",
+    "alertrules:AlertRules.was_quiet:cmp:stamp <= now#1":
+        "at that one instant nothing that is told arrived later",
+    "alertrules:AlertRules.was_quiet.was:cmp:ts < at#1":
+        "an event of the very microsecond of the change",
+    "alertrules:AlertRules.was_quiet.was:cmp:received - ahead >= ts - AHEAD#1":
+        "an arrival a minute before the event to the microsecond",
     "problems:_Spans.__init__:cmp:s < e#1":
         "a span without length adds nothing",
     "problems:_Spans.overlap:cmp:a < b#1":

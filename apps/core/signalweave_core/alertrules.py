@@ -51,6 +51,7 @@ REPORTS = ", ".join(f"'{t}'" for t in ZONE_REPORTS)
 KEYS = 20  # matches named to the dashboard, so that it can tell a new one
 ENTRIES = 200  # groups in one answer of the history
 AHEAD = timedelta(minutes=1)
+NEAR = timedelta(minutes=15)  # nodes report every 5 minutes, so what came this near tells how far off core's clock was
 NOW = timedelta(minutes=15)  # what `cameras_now` looks at
 HELD = timedelta(hours=2)  # reports that say the same for this long are not all late ones: a current one comes hourly
 
@@ -275,13 +276,69 @@ class AlertRules:
     def _note_quiet(self, quiet: list[int] | None, wall: datetime) -> None:
         """What was in quiet hours is not sent because they are changed: delivery keeps which held until when. The
         latest 50 changes, however old: a message looks back two days and some seconds, and `wall` may be days ahead
-        and be put right later, so an age taken from it is no reason to forget one."""
+        and be put right later, so an age taken from it is no reason to forget one. `placed` has more of each, by its
+        stamp: `row`, the newest event there was, and what `place_quiet` finds. An older version ignores it."""
         row = self.db.execute("SELECT value FROM settings WHERE key=?", (DELIVERY_KEY,)).fetchone()
         if row is None:
             return
         held = json.loads(row[0])
         held["quiet"] = [*held.get("quiet", [])[-49:], [format_ts(wall), quiet]]
+        (row,) = self.db.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()
+        placed = {**held.get("placed", {}), format_ts(wall): {"row": row}}
+        held["placed"] = {until: placed[until] for until, _ in held["quiet"] if until in placed}
         self.db.execute(self.core.storage.upsert_setting_sql, (DELIVERY_KEY, json.dumps(held, sort_keys=True)))
+
+    def _clock_off(self, at: datetime, first: int = 0, last: int = 2**62) -> timedelta | None:
+        """How far core's clock was ahead of the nodes' when it read `at`, or None if nothing came near then. What
+        waited on its way looks like more, so the least counts. `first`, `last`: only of these arrival numbers."""
+        rows = self.db.execute("SELECT received_at, ts FROM events WHERE substr(received_at, 1, 19)>=? AND "
+                               "substr(received_at, 1, 19)<=? AND rowid>=? AND rowid<=?",
+                               (format_ts(at - NEAR)[:19], format_ts(at + NEAR)[:19], first, last)).fetchall()
+        return min((parse_ts(received) - parse_ts(ts) for received, ts in rows), key=abs, default=None)
+
+    def place_quiet(self, conf: dict[str, Any], now: datetime) -> dict[str, dict]:
+        """What is found out by now of changes of the quiet hours that are stamped later than `now`: `at`, when it was
+        by the nodes' clocks, which the events are stamped with. One of the two readings of core's clock is wrong. The
+        events that came near the change tell whether that one was, and by how much. If none did, but `now` is right,
+        the time is lost: null, and the change does not count for what happened before. Else it is left open."""
+        placed, found = conf.get("placed", {}), {}
+        for until, _ in conf.get("quiet", []):
+            known, stamp = placed.get(until, {}), parse_ts(until)
+            if "at" in known or stamp <= now + AHEAD:
+                continue
+            off = self._clock_off(stamp, last=known["row"]) if "row" in known else None
+            off = self._clock_off(stamp) if off is None else off  # by what came before it, or else by any
+            if off is not None:
+                found[until] = {**known, "at": format_ts(stamp - off) if off > AHEAD else until}
+            elif "row" in known and (off := self._clock_off(now, known["row"] + 1)) is not None and abs(off) <= AHEAD:
+                found[until] = {**known, "at": None}
+        return found
+
+    @staticmethod
+    def was_quiet(conf: dict[str, Any], state: dict, now: datetime, clock: Callable) -> Callable[[_Event], bool]:
+        """Whether an event happened or arrived in the quiet hours that held then: those of before a change, if that
+        came later. A change stamped later than `now` is left out, unless `place_quiet` found out when it was. What
+        arrived before a change is known by the arrival number, as core's clock may read one time twice; if that clock
+        was ahead at the change, it was so at the arrival, unless the event would have arrived before it happened."""
+        happened, arrived, placed = [], [], conf.get("placed", {})
+        for until, quiet in conf.get("quiet", []):
+            known, stamp, then = placed.get(until, {}), parse_ts(until), {"quiet": quiet}
+            at = parse_ts(known["at"]) if known.get("at") else None if "at" in known or stamp > now else stamp
+            if at is not None:
+                happened.append((at, then))
+            if "row" in known or stamp <= now:
+                arrived.append((stamp, known.get("row"), stamp - (at or stamp), then))
+
+        def was(e: _Event) -> bool:
+            ts, received = parse_ts(e.ts), parse_ts(e.received)
+            if AlertRules.quiet_at(next((q for at, q in happened if ts < at), state), clock(e.ts)[1]):
+                return True
+            ahead, then = next(((ahead, q) for stamp, row, ahead, q in arrived
+                                if received <= stamp and (row is None or e.row <= row)), (timedelta(), state))
+            if ahead and received - ahead >= ts - AHEAD:
+                received -= ahead
+            return AlertRules.quiet_at(then, clock(format_ts(received))[1])
+        return was
 
     def set_quiet(self, value: Any, wall: datetime, actor: str) -> None:
         quiet = check_quiet(value)

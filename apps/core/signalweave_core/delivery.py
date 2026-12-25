@@ -335,7 +335,8 @@ class Settings:
             conf = {"address": address if new_address else old["address"], "format": given["format"],
                     "enabled": given["enabled"], "rules": {} if old is None else old["rules"],
                     "token": token if token is not None else "" if new_address else old["token"],
-                    "on": "" if old is None else old["on"], "quiet": [] if old is None else old.get("quiet", [])}
+                    "on": "" if old is None else old["on"], "quiet": [] if old is None else old.get("quiet", []),
+                    **({"placed": old["placed"]} if old and "placed" in old else {})}
             if new_address or conf["enabled"] and not old["enabled"]:
                 conf["on"] = secrets.token_hex(8)  # begins afresh: nothing from before is sent
                 conf["rules"] = dict.fromkeys(conf["rules"], AlertRules(self.core).delivery_start(wall))
@@ -494,6 +495,7 @@ class Sender:
         self._fault_told = False
         if self.core is None:
             self.core = self._connect()
+        self._place()
         with self.core.db:
             self.core.storage.begin_snapshot()
             conf, stored = _load(self.core, DELIVERY_KEY), _load(self.core, DELIVERY_STATE_KEY) or {}
@@ -559,6 +561,21 @@ class Sender:
                 self._marks = held["after"]
             self._record(conf, self._marks, result)
 
+    def _place(self) -> None:
+        """Store when the quiet hours were changed, if the stamp is of a time that did not come yet."""
+        def look() -> tuple[dict | None, dict[str, dict]]:
+            conf = _load(self.core, DELIVERY_KEY)
+            return conf, AlertRules(self.core).place_quiet(conf, reference(self.core, self._wall())) if conf else {}
+        with self.core.db:
+            self.core.storage.begin_snapshot()
+            _, found = look()
+        if found:
+            with self.core.db:
+                self.core.storage.begin_write("audit")
+                conf, found = look()
+                if found:
+                    _store(self.core, DELIVERY_KEY, {**conf, "placed": {**conf.get("placed", {}), **found}})
+
     def _due(self, conf: dict, now: datetime) -> tuple[list[dict], dict, dict]:
         """(what is due, the marks as they are, the marks once that is sent)"""
         rules = AlertRules(self.core)
@@ -585,13 +602,7 @@ class Sender:
         found = rules.unsent(chosen, since, now - SETTLE, now, self.tz)
         local = now.astimezone(self.tz)
         quiet = rules.quiet_at(state, local.hour * 60 + local.minute)
-        before = [(parse_ts(until), {"quiet": q}) for until, q in conf.get("quiet", [])  # quiet hours of before
-                  if parse_ts(until) <= now]  # else core's clock was wrong when they were changed
-        clock = site_clock(self.tz)
-
-        def was_quiet(at: str) -> bool:
-            then = next((s for until, s in before if parse_ts(at) < until), state)
-            return rules.quiet_at(then, clock(at)[1])
+        was_quiet = rules.was_quiet(conf, state, now, site_clock(self.tz))
         key = rules.problems_stored()
         for mark in marks.values():  # not only what is shown: one in maintenance or behind a silent node is not over
             mark["told"] = [k for k in mark["told"] if k in key.values()]
@@ -610,7 +621,7 @@ class Sender:
                 after[rule["id"]]["told"] = sorted(standing | set(mark["told"]))
             else:
                 begun = parse_ts(conf["rules"][rule["id"]]["since"])  # what happened before it and arrived late
-                matches = [e for e in matches if not was_quiet(e.ts) and not was_quiet(e.received)
+                matches = [e for e in matches if not was_quiet(e)
                            and (parse_ts(e.ts) >= begun or mark.get("back"))]
                 if quiet or not over or not matches:
                     continue
