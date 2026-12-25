@@ -171,10 +171,13 @@ TARGETS: dict[str, Target] = {
                              "unanswered_changes", "commands")),
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
     "tokens": Target("apps/api/signalweave_api/tokens.py", ("tests/test_api_tokens.py",)),
+    "places": Target("apps/api/signalweave_api/places.py", ("tests/test_place_limits.py",)),
     "accounts": Target("apps/api/signalweave_api/auth.py", ("tests/test_second_step.py", "tests/test_api_tokens.py",
-                                                            "tests/test_api.py", "tests/test_review_security.py"),
+                                                            "tests/test_api.py", "tests/test_review_security.py",
+                                                            "tests/test_place_limits.py"),
                        ("confirm", "login", "session", "delete_user", "attempt", "set_user", "open_session",
-                        "password_of", "forget_step")),
+                        "password_of", "forget_step", "session_key", "seal", "forget_limit", "places_of",
+                        "who", "shut", "_limited")),
     "second_step": Target("apps/api/signalweave_api/secondstep.py", ("tests/test_second_step.py",)),
     "view": Target("adapters/vision/signalweave_adapter_vision/view.py",
                    ("tests/test_view_rules.py", "tests/test_view_frozen.py", "tests/test_view_checks.py")),
@@ -222,7 +225,8 @@ TARGETS: dict[str, Target] = {
                          ("tests/test_lines.py", "tests/test_lines_api.py", "tests/test_arrivals.py",
                           "tests/test_coverage_shown.py"),
                           ("lines_json", "coverage_json")),
-    "offline_bundle": Target("scripts/offline_bundle.py", ("tests/test_offline_bundle.py",)),
+    "offline_bundle": Target("scripts/offline_bundle.py",
+                             ("tests/test_offline_bundle.py", "tests/test_offline_server.py")),
     "offline_pi": Target("scripts/pi_install.py", ("tests/test_offline_pi.py", "tests/test_node_switch_install.py"),
                          ("names", "packages", "processor", "glibc", "fits", "honest", "select", "from_folder",
                           "shut_off", "fill", "child", "environment", "unusable", "ours", "discard", "alone",
@@ -231,6 +235,13 @@ TARGETS: dict[str, Target] = {
                           "record", "make_way", "stage")),
     "offline_deploy": Target("scripts/pi_deploy.py", ("tests/test_offline_pi.py",),
                              ("remote", "ask_the_pi", "from_bundle", "detector_model", "bundle")),
+    "offline_init": Target("scripts/signalweave_init.py", ("tests/test_offline_server.py",),
+                           ("bundle_check", "pins", "broker_pin", "unusable", "fetch_image", "load_images",
+                            "set_env_values", "image_id", "image_version", "own_ports", "changed_files", "startable",
+                            "image_trouble", "feed")),
+    "offline_upkeep": Target("scripts/server_upkeep.py", ("tests/test_offline_server.py",),
+                             ("nothing_to_download", "go_online", "known_id", "local", "start_line", "chosen",
+                              "startable", "given_image", "keep_image")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
@@ -822,8 +833,24 @@ EQUIVALENT: dict[str, str] = {
         "the first change begins a transaction anyway: only an account made or deleted in that instant matters",
     "accounts:AuthStore.set_user:swap:db.execute('DELETE FROM code_tries WHERE name=?', (name,))#1":
         "different tables, in one transaction",
-    "accounts:AuthStore.set_user:swap:db.execute('DELETE FROM second_step_started WHERE name=?', (name,))#1":
+    "accounts:forget_limit:swap:db.execute('DELETE FROM limited WHERE name=?', (name,))#1":
         "different tables, in one transaction",
+    "accounts:AuthStore.set_user:swap:forget_step(db, name)#1":
+        "different tables, in one transaction",
+    "accounts:AuthStore.delete_user:swap:forget_step(db, name)#1":
+        "different tables, in one transaction",
+    "accounts:AuthStore.confirm:const:0#1": "an unknown user has an empty hash, and inverted it is still empty",
+    "places:Limits.lift:swap:db.execute('BEGIN IMMEDIATE')#1":
+        "the look for a damaged file comes before the lock: no program makes that damage meanwhile, and all that is "
+        "changed is read after the lock",
+    "places:Limits.change:swap:db.execute('INSERT INTO limited VALUES (?,?)', (name, salt))#1":
+        "different tables, in one transaction",
+    "places:Limits.change:swap:db.executemany('INSERT INTO places VALUES (?,?,?,?)', [(name, *place) #1":
+        "different tables, in one transaction",
+    "places:Limits.lift:swap:forget_limit(db, name)#1":
+        "different tables, in one transaction",
+    "places:Limits.change:swap:db.executemany('DELETE FROM places WHERE name=? AND node=? AND sensor=#1":
+        "what is taken and what is added are never the same place",
     "accounts:AuthStore.set_user:swap:db.execute('INSERT OR REPLACE INTO users VALUES (?,?,?,?)', (name, rol#1":
         "different tables, in one transaction",
     "second_step:<module>:const:20#3":
@@ -857,7 +884,7 @@ EQUIVALENT: dict[str, str] = {
     "offline_bundle:make:swap:os.sync()#1": "written out and checked in either order, both come before the name",
     "offline_bundle:make:swap:fetch_model.fetch(fetch_model.URL, fetch_model.SHA256, dest / MODEL)#1":
         "two downloads into two files, in either order",
-    "offline_bundle:make:swap:(dest / START).write_text(start_text(name, camera))#1":
+    "offline_bundle:make:swap:(dest / START).write_text(start_text(name, camera, bool(server)))#1":
         "two files that do not depend on each other",
     "offline_bundle:make:swap:print('Downloading from PyPI' + ' and GitHub: about 85 MB' * camera + #1":
         "the message is on its way before the first download either way",
@@ -879,6 +906,24 @@ EQUIVALENT: dict[str, str] = {
     "offline_pi:unusable:const:180#1": "a slightly longer wait for the import",
     "offline_pi:unusable:const:300#1": "one more character of what Python said",
     "offline_pi:room:const:512#1": "an estimate in MiB, off by a five-hundredth",
+    "offline_init:bundle_check:const:0#5": "neither 0 bytes nor 1 is enough room",
+    "offline_init:fetch_image:const:1800#1": "a slightly longer wait for podman",
+    "offline_init:Host.feed:const:1800#1": "a slightly longer wait for podman",
+    "offline_init:load_images:ret:return False#1": "None counts as no for the only caller",
+    "offline_bundle:export:swap:path.chmod(493 if mode == b'100755' else 420)#1":
+        "the mode of a file and the end of a line in memory have nothing to do with each other",
+    "offline_bundle:build:const:3600#1": "a slightly longer wait for the build",
+    "offline_bundle:build:const:2000#1": "one more character of what podman said",
+    "offline_bundle:build_again:bool:said and (not said[0])#1":
+        "what git printed although it failed: only the ids of commits that it then confirms count",
+    "offline_init:bundle_check:const:0#6": "no byte or one byte free are both too little",
+    "offline_init:Host.feed:drop:process.stdin.close()#2": "the program has ended: the pipe is closed with the object",
+    "offline_init:Host.feed:swap:with contextlib.suppress(BrokenPipeError):     process.stdin.close()#1":
+        "the group has been killed before both, so the wait does not depend on the pipe",
+    "offline_init:Host.feed:swap:end()#1": "the group is ended before or after the clock is stopped",
+    "offline_bundle:save:const:0#3": "any fixed date gives the same file each time",
+    "offline_bundle:server_parts:const:600#1": "a slightly longer wait for git",
+    "offline_bundle:server_parts:swap:save(server, dest / SERVER)#1": "two files that do not depend on each other",
 }
 
 # Survivors that are probably behaviour but that no test could be built for (said so, not hidden): they are reported
@@ -1072,12 +1117,13 @@ def copy_tree(dest: Path) -> None:
                            check=True).stdout.split(b"\0")
     for f in filter(None, files):
         p = Path(f.decode())
-        if (ROOT / p).is_file() and p.parts[0] in {"apps", "packages", "adapters", "simulations", "scripts", "tests",
+        if (ROOT / p).is_file() and p.parts[0] in {".dockerignore", ".gitignore", "apps", "packages", "adapters",
+                                                    "simulations", "scripts", "tests",
                                                     "docs", "research", "infrastructure", "pyproject.toml",
                                                     "AGENTS.md"}:
             (dest / p).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / p, dest / p)
-    for extra in ("pyproject.toml", "compose.secure.yml"):
+    for extra in ("pyproject.toml", "compose.secure.yml", "docker-compose.yml"):
         shutil.copy2(ROOT / extra, dest / extra)
 
 

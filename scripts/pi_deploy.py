@@ -76,7 +76,11 @@ def fill_in(args, *, new: bool = False) -> None:
     is only made after this."""
     known = server_settings(args.env_file, {
         *(() if args.broker else ("SW_HOSTNAME", "SW_MQTT_BIND")), *(() if args.port else ("SW_MQTT_PORT",)),
-        *(() if args.credentials else ("SW_SECRETS",))})
+        *(() if args.credentials else ("SW_SECRETS",)), *(("SW_PULL",) if (downloads := not (
+            args.bundle or args.online or args.python or args.wheels)) else ())})
+    if downloads and known.get("SW_PULL") == "never":
+        raise ValueError("this server was installed from a bundle, so nothing is downloaded without being asked. Add "
+                         "--bundle and its folder, or --online if this Pi has internet. Nothing was changed")
     args.broker = args.broker or server_address(known)
     args.port = args.port or int(known.get("SW_MQTT_PORT") or 8883)
     if not args.broker:
@@ -308,6 +312,8 @@ def run(args) -> int:
             raise ValueError("--release takes letters, digits, '.', '_' and '-'")
     if args.bundle and args.action not in ("check", "install"):
         raise ValueError("--bundle is for install, add and check")
+    if args.bundle and args.online:
+        raise ValueError("--bundle brings the packages: leave out --online")
     if args.bundle and (args.python or args.wheels):
         raise ValueError("--bundle brings the packages: leave out --python and --wheels")
     others = []
@@ -423,6 +429,8 @@ def parser() -> argparse.ArgumentParser:
                                          "--bundle; their hashes are checked")
     ap.add_argument("--bundle", type=Path, metavar="DIR", help="take the packages and the detector model from this "
                     "folder, which offline_bundle.py made, for a Pi without internet (experimental)")
+    ap.add_argument("--online", action="store_true", help="on a server that was installed from a bundle: this Pi has "
+                    "internet and may download its packages")
     ap.add_argument("--stage-only", action="store_true", help="prepare the version, but do not switch to it")
     ap.add_argument("--no-check", action="store_true", help="install although a check says stop")
     ap.add_argument("--no-wait", action="store_true", help="do not wait until the server confirms data")

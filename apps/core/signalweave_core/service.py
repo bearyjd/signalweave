@@ -95,15 +95,38 @@ def _only(synthetic: bool | None) -> str:
 Zones = Collection[tuple[str, str, str]]  # (node, sensor, zone)
 
 
+@dataclass(frozen=True)
+class Places(Collection):
+    """The zones and lines of an account that sees only those it was given (ADR-0041). Stricter than other `Zones`:
+    nothing counts but what was seen in one of these, so what names no zone is left out too. A type of its own: a viewer
+    may be shown the same zones, and gets other answers."""
+    shown: tuple[tuple[str, str, str], ...]
+    missing: tuple[tuple[str, str, str], ...] = ()  # given, but not to be shown to any viewer now
+
+    def __iter__(self):
+        return iter(self.shown)
+
+    def __len__(self) -> int:
+        return len(self.shown)
+
+    def __contains__(self, zone: object) -> bool:
+        return zone in self.shown
+
+
 def _in_zones(zones: Zones | None) -> tuple[str, list[str]]:
     """SQL to append to a WHERE clause, and what fills it in: only events that name no zone or one of these; nothing for
-    None. No statement picks its index by this: `||''` keeps the names out of it, and a list of values has none."""
+    None. No statement picks its index by this: `||''` keeps the names out of it, and a list of values has none. With
+    `Places` only what a camera or a contact reported in one of them."""
     if zones is None:
         return "", []
     names = [name for zone in sorted(zones) for name in zone]
+    strict = isinstance(zones, Places)
     if not names:
-        return " AND zone IS NULL", names
+        return " AND 1=0" if strict else " AND zone IS NULL", names
     rows = ", ".join(["(CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS TEXT))"] * (len(names) // 3))
+    if strict:
+        return (" AND (substr(event_type, 1, 7)='vision.' OR substr(event_type, 1, 8)='contact.') "
+                f"AND (node_id||'', sensor_id||'', zone) IN (VALUES {rows})"), names
     return f" AND (zone IS NULL OR (node_id||'', sensor_id||'', zone) IN (VALUES {rows}))", names
 
 

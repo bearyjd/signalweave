@@ -64,7 +64,7 @@ name to the certificates (repeatable; the LAN address is always included); `--bi
   (see `init_secrets.py`); the directory is what keeps other host users out. Keep `ca.key` offline once certificates are issued.
 - **Add a node later:** `python3 scripts/signalweave_init.py --node porch` (nothing else changes), then
   install the Pi with `python3 scripts/pi_deploy.py` ([Install SignalWeave](INSTALL.md)). A Pi without internet gets its packages from a
-  bundle ([how](INSTALL.md#a-pi-without-internet), experimental, ADR-0039). The server's own images are not in it yet: a server still needs internet for its first install and for updates.
+  bundle ([how](INSTALL.md#a-pi-without-internet), experimental, ADR-0039). A server's first install can come from a bundle too ([how](INSTALL.md#a-server-without-internet), experimental, ADR-0040); updates and restores still need internet.
 - **The address.** Ports 8443 (dashboard) and 8883 (broker; change with `--api-port`, `--mqtt-port`) bind one address: the one towards the
   default route, or the one given with `--bind`, an IPv4 address that this machine has now (`0.0.0.0` is refused: it would listen on every
   network). One that is not private needs `--allow-public-bind` too. Without a default route and `--bind` it is the first `--host` that is an
@@ -77,7 +77,7 @@ name to the certificates (repeatable; the LAN address is always included); `--bi
   machine has it; else it takes the one towards the default route; without a route the one in the file if this machine has it, then `--host`.
   A setup profile does not hold the address. Closed networks: [INSTALL.md](INSTALL.md#a-network-without-internet-or-router).
 - The compose project is
-  `signalweave` (`--project`). It never starts the code of a newer source tree: for that see "Upgrade and roll back". Restart later with `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d`.
+  `signalweave` (`--project`). It never starts the code of a newer source tree: for that see "Upgrade and roll back". Restart later with `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d --no-build`.
 - Verified: the real command against rootless podman (amd64) (first run, second run byte-identical, `--reset-admin`,
   login with the printed password), `tests/test_server_init.py` (faked probes), and `tests/compose_secure_smoke.sh` after the change.
   Without a route: only the script, in a network namespace that has nothing but loopback (`bwrap`). Not run: Docker, arm64, a real network without a
@@ -160,6 +160,8 @@ Where the host cannot be probed it says **NOT CHECKED** with the reason; that is
 | `runtime` | a container engine and a compose tool | pass, fail |
 | `rootless` | the engine runs without root | pass, warn, not_checked |
 | `openssl` | openssl present for certificates | pass, fail |
+| `git` | git present, to know the version of the folder; an install from a bundle needs it | pass, warn, fail |
+| `bundle` | with `--bundle DIR`: everything that would stop an install from it: damage, version, changed files of this folder, images, podman, processor, room, a server with data | pass, fail, not_checked |
 | `ports` | dashboard and broker ports free (or held by this install's stack) | pass, warn, fail |
 | `disk` | free space where the install lives (2 GiB, 500 MiB) | pass, warn, fail |
 | `storage_path` | install and secrets directories writable | pass, fail |
@@ -183,6 +185,8 @@ itself wrong (an unknown option, a port out of range) ends with status 2 and a m
 
 ## Manual setup (reference)
 What `signalweave_init.py` does, step by step. Use it to understand or repair an install.
+**Not for a server that was installed from a bundle** (`SW_PULL=never` in `signalweave.env`): the commands here build or download what is
+missing. Start such a server with `python3 scripts/signalweave_init.py`; after `--bundle ... --no-start` too.
 
 ### Single host
 
@@ -571,6 +575,30 @@ signed out. Do both, in this order: the new password above, then `second-step-of
 **After a stolen backup or accounts file** a new password is not enough: the file has the keys of the apps. For everybody a new password, and **Change to another phone** or
 `second-step-off`.
 
+## Accounts that see only some places (experimental)
+A viewer can be limited to the zones and lines that you give it (ADR-0041). It then has the History of these places and its own sign-in, and nothing else: no overview, alerts, radio, weather, picture or
+export. More views may follow. Only on the server for now (the container's name may differ: `podman ps`):
+
+```sh
+podman exec -it signalweave_api_1 python -m signalweave_api.users add guest --limited   # a new account, with no place yet
+podman exec signalweave_api_1 python -m signalweave_api.users places guest --add porch porch-cam Drive   # node, sensor, zone or line
+podman exec signalweave_api_1 python -m signalweave_api.users places guest              # what it sees, and what it was not given
+podman exec signalweave_api_1 python -m signalweave_api.users places guest --remove porch porch-cam Drive
+podman exec signalweave_api_1 python -m signalweave_api.users places guest --unlimited  # sees all that viewers see again
+```
+
+- `--add` on an ordinary viewer limits it. Every change signs the account out everywhere. A new password keeps the limit. An account that is limited cannot become an operator or admin before `--unlimited`.
+- A command that would change nothing signs nobody out. Taking away a place that the account does not have is an error. If the events database cannot be read, `places NAME` lists what was given, says that it was not checked, and ends with status 1.
+- Only what viewers are shown at that moment can be given: a new camera has to report first, and a masked zone cannot be.
+- **A new or renamed zone is not shown until you give it.** A place that is masked or gone is not shown, and is again when it comes back under the same name on the same camera. So **do not use the name again
+  for another place**: the account would see that one.
+- What it does not hide: places next to each other tell of each other, a zone over the whole picture is the whole camera, and files and pictures of the screen stay where they are. Whoever has an operator's or
+  admin's account, the server or a backup sees everything. Alerts on a phone, Home Assistant and `/metrics` are for the whole server.
+- **While a version from before this runs, such an account cannot sign in.** `rollback` says so. After the next upgrade it works again, **if that version did not touch the account.** Do not give
+  it a new password there, and do not delete it and make it anew: with that password it sees everything there, and after the upgrade **nobody can sign in as it** until you decide. `places NAME`, `second-steps` and the list under
+  Admin say so, and the audit log records each try as `auth.shut`. The same holds if the accounts file is damaged, so that places are left but not the row that says "limited": then only `add NAME` mends it, and `--unlimited` is refused before that. For the same person, `add NAME` sets a new password and keeps the places, which it prints: take away what a new person of that name is not to see. `places NAME --unlimited`
+  lets the account in with the password it has, and everything that its role sees.
+
 ## API tokens for your own tools (experimental)
 With a token a tool of yours reads from the API without an account (ADR-0033). It can only read. Tested with made-up data and `curl`-like requests, not
 with Home Assistant, Grafana or another real tool.
@@ -625,6 +653,7 @@ Use your server's address, and its `secrets/ca.crt`. Without TLS anybody on the 
   before this one refuses them, and they work again after the next upgrade.
 - If nobody can sign in, on the server: `podman exec signalweave_api_1 python -m signalweave_api.users tokens` lists them, and the same with
   `revoke-token <id>` revokes one (the container's name may differ: `podman ps`). That is not in the audit log.
+- A token is not limited to places: it reads what every viewer sees, or an operator.
 
 These tokens do not open `/metrics`, and the metrics token opens nothing else.
 
@@ -1143,6 +1172,8 @@ are there; if the stack was taken down (`down`, without `-v`), it follows the ba
 **A version from before the second step at sign-in does not know it: while it runs, the password alone signs in.** The command says so and names how many accounts have one.
 Nothing of it is lost. After the next upgrade it is on again, and sessions made in between without it end. If the accounts too are replaced by the backup's, it is as after a restore.
 
+**A version from before accounts could be limited to places does not let those in**, because it would show them everything. The command says how many there are. They can sign in again after the next upgrade.
+
 It checks for free space at the backup before it stops anything: it keeps what it replaces there. If it fails before it has changed
 data, it starts the version that ran again and ends with status 1. The two databases are replaced together or not at all. It reports success only when core and the dashboard are healthy **and**
 run the image it went back to; otherwise it ends with status 3. Ctrl-C does not stop a rollback once it has begun to stop the server.
@@ -1170,7 +1201,7 @@ applies only while it is running; the unit that podman ships for boot, `podman-r
 policy `always` (checked in podman 5.7.0's unit file and with the same filter; the reboot itself was not tried).
 
 1. Sign in as the user who owns the containers.
-2. `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d` in the source tree (or run
+2. `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d --no-build` in the source tree (or run
    `python3 scripts/signalweave_init.py` again). With an edge in the same stack write
    `--profile full`, or the edge stays off. Give your own name after `-p` if the install has another. Do not leave it out: in a
    directory that is not called `signalweave` compose would make a second, empty server.
@@ -1187,7 +1218,7 @@ Description=SignalWeave server
 Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=/path/to/signalweave
-ExecStart=/usr/bin/podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d
+ExecStart=/usr/bin/podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d --no-build
 [Install]
 WantedBy=default.target
 ```

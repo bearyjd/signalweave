@@ -9,3 +9,17 @@
 !scripts/core_snapshot.py
 **/__pycache__
 !infrastructure/docker/requirements-*.txt
+# last, so that it counts: what .gitignore names stays out, also below the folders above (an ignored file can hold a key)
+**/.venv
+**/.pytest_cache
+**/.ruff_cache
+**/models
+**/secrets
+**/*-secrets
+**/backups
+**/*-backups
+**/*.db
+**/*.db-*
+**/*.db.bak
+**/*.egg-info
+**/*.env

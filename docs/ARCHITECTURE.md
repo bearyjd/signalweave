@@ -1328,7 +1328,7 @@ dashboard's export begins with the coverage rows unless a person unticks the box
    - *Before the first description* the ability to tell vehicles is taken from the stored events that this viewer may see, not from the days on the list, which would tell of others. Until descriptions cover the period, such an event can change a viewer's state there.
    - *A forgotten node:* its cameras are left out completely. Once it is back, they are shown as if they had only been silent, without the time of the forget or of the return: the return is the receipt of whatever the node sent first, which may be an event in a zone that is not shown. So for a viewer the time in between is `silent`, while an operator sees that the camera was not expected.
 
-8. *When the setup changed.* Which zones existed last month cannot be derived from anything stored. Every 5 minutes core reads the complete descriptions stamped after the last one it took (each entry keeps that stamp: SQLite uses arrival numbers again after a deletion), in order of arrival, and compares each complete one with the present setup in the list. For each difference it writes the audit record `sensor.setup`: node, sensor, the stamp of the first report that says so and of the last one before it, adapter and version, what it can detect, and each zone's name with a short hash of its shape. The record also holds the setup before it, so that it explains the change when older ones are pruned. A description is complete only once a health report that the node made later has arrived, or the next description of the same camera (a failing camera sends no health, so a change of its zones is then taken up to an hour later), because the connection can drop in the middle of one. No other report completes it: a viewer may not read those, and must not learn from an answer that one came. The next description is the accepted exception: a viewer may not read it either, but what it says is a fact of the setup, and it tells nothing of a hidden zone. A description that may have lost zone reports to a deletion or to expiry is skipped, or the deletion would read as "zone no longer reported". So a change that was made and undone during an outage gives two records.
+8. *When the setup changed.* Which zones existed last month cannot be derived from anything stored. Every 5 minutes core reads the complete descriptions stamped after the last one it took (each entry keeps that stamp: SQLite uses arrival numbers again after a deletion), in order of arrival, and compares each complete one with the present setup in the list. For each difference it writes the audit record `sensor.setup`: node, sensor, the stamp of the first report that says so and of the last one before it, adapter and version, what it can detect, and each zone's name with a short hash of its shape. The record also holds the setup before it, so that it explains the change when older ones are pruned. A description is complete only once a health report that the camera made later has arrived, or the next description of the same camera (a failing camera sends no health, so a change of its zones is then taken up to an hour later), because the connection can drop in the middle of one. If the camera says nothing more, it counts an hour after it came, by core's clock (ADR-0041). No other report completes it: a viewer may not read those, and must not learn from an answer that one came. The next description is the accepted exception: a viewer may not read it either, but what it says is a fact of the setup, and it tells nothing of a hidden zone. A description that may have lost zone reports to a deletion or to expiry is skipped, or the deletion would read as "zone no longer reported". So a change that was made and undone during an outage gives two records.
    - *The first description of a camera* is a starting point, not a change. From then on `changes_from` counts.
    - *Before that,* zones are `not_recorded`. Whether the camera could tell vehicles is taken from the stored vehicle events when the list is first made: `watched` from the day of the first to the day of the last, or up to the first description if that names vehicles. Other time is `not_recorded`. A description does not speak for the time before its own stamp, except that the first one does so for up to an hour, if the camera was first heard then: it describes itself hourly. Between two descriptions that disagree nobody knows when it changed, so that time is `not_recorded` for vehicles and `zone_not_reported` for a zone.
    - *Why the audit log:* these are records about the install, like the pushes that already name zones there (`service.py:668-672`). It needs no migration and works on both backends. The list is one more row of `settings`, like `zone_reports_gone`. Older code ignores both, so `schema_version` stays 1 (ADR-0026).
@@ -2290,3 +2290,106 @@ sent in full with every install, also if the version is there already. Between t
 of the detector model exactly the bytes are sent whose hash was looked at. Server and broker images, updates and restores are not covered yet.
 
 **Cost of reversing.** Low: the online install is unchanged. Whoever has bundles needs a new one if the format changes; an unknown format is refused by name.
+
+### ADR-0040: A server is installed from a bundle by image id, and afterwards downloads nothing unasked
+
+**Accepted for building** (2026-12-25; the owner has not yet confirmed the answers marked below), experimental. Extends ADR-0039.
+
+**Context.** ADR-0039 covers the Pis. A server still built its image from the internet and pulled the broker by the digest of its index. That digest does not survive the trip: after
+`podman save` and `podman load` the pinned reference is not found, but the image id (the SHA-256 of the image's configuration, which names the digest of every layer) is the same.
+Tried with podman 5.7.0 in empty stores; a layer swapped under an unchanged configuration is refused by podman, and a load that is killed or gets a cut archive leaves no image.
+
+**Decision.**
+1. *The same folder*, with `source.bundle` (git, with the history), `server-amd64.tar.gz` and `broker-amd64.tar.gz`. All three or none.
+2. *The image id says what an image is.* `infrastructure/docker/broker-images.txt` has the broker's id beside the pinned digest, and CI asks for it. The server image has the id in
+   `bundle.json` and says itself that it is of the bundle's version. `make` builds it anew from the files of the commit as git keeps them (`export`), not from the working tree, so that nothing that is
+   hidden, ignored or changed there gets into it, and neither attributes nor filters of git count. It is not `git archive`, which obeys those. An image that has the name of this version already is not
+   used, because it can come from a working tree, and not replaced: the new one stays without a name on the maker's computer. It is built without podman's
+   cache, which does not see with which options an earlier build ran a step (seen: files of a folder given with `-v`). That is what `make` does, not what a receiver can check: for whoever gets the bundle, that the image comes from that source is the word of its maker.
+3. *Archives without names.* A load with a name takes that name away from an image of the machine. So the images are saved without one, and each image gets its name only after its id was compared. podman
+   never gets an archive of the bundle: it reads some of them in another way than Python does (four ways seen with podman 5.7.0, each of which moved a name), and a check of the file could only close
+   the ways that are known. `copy_image` takes out what counts, the configuration (its hash is the id) and the layers (their hashes are in it), and writes a new archive with only these, plain headers
+   and no name, straight into `podman load`. So what is loaded is what was hashed, also if the file is swapped after the check. What else is in the file has no effect and is not looked at. A name that another image has is refused, never moved; so is one of which podman does not say whether it is free.
+4. *Three lines in the settings file:* `SW_IMAGE`, `SW_BROKER_IMAGE` and `SW_PULL=never`, written at once and before the first start. Without them the compose file means what it
+   meant before. The services with a `build` section have no `pull_policy`, because there each value changes what Docker does; our scripts ask for the image first instead, and its
+   name begins with `localhost/`, for which podman asks no registry on the network.
+5. *Compose stops what runs before it finds that an image is missing.* So every command that starts the server asks for both images first and refuses while nothing is changed. The broker has
+   to have the id that the source pins, the server image the version or the begin of the id that its name says (`startable`: one function for init, upgrade, rollback and restore, also with
+   `--online`). An engine that gives no clear answer, or one that cannot be read, stops the command. Only the way back after an upgrade that failed does not ask again, because a server that is down is worse: its image was
+   looked at before the switch, and the id of what runs is compared afterwards. That holds for servers without a bundle too: only a clear "not there" leads to a build, and compose gets `--no-build`.
+   Otherwise those servers are told of a name that does not fit, as before, and not refused; only an image given with `--image` has to fit its name everywhere.
+6. *First install only.* A project with containers or data, or a settings file that names another image, is refused. The same bundle again is not: that completes a cut and brings
+   back a lost image. A server that was upgraded since gets only the broker's image back. Its own comes back as itself, from a copy or built from its commit (`offline_bundle.py image`): no
+   message leads to another version, because an older server must not get newer data.
+7. *`--online` is the only way back.* It fetches the broker first and only then takes the two lines out, so that a failed download leaves the server as it was.
+
+**Owner to confirm** (the recommended answers were taken): git, openssl, podman and podman-compose are a condition, and the server is amd64 only; the guide offers bundles before there is a
+signature, with the words of ADR-0039; none is published before it is signed; downloads are refused until `--online`; the camera packages are always in; the time source of a closed site
+is documented and not built. Open as before: who holds a signing key.
+
+**Rejected.** *A registry on the server:* one more service, for one install. *An OCI archive that keeps the digest:* podman's own store does not keep the digest of the index, which
+the pin names. *Going online by itself when an image is missing:* that is the silent fallback that this is against.
+
+**Limits.** amd64 and podman only; no arm64 broker id is recorded. No update or restore from a bundle yet. For a first install the source that checks the bundle comes out of the bundle, so everything
+hangs on the fingerprint. `source.bundle` is
+the history of the source, with the names and addresses of those who committed: what ADR-0039 says, that a bundle tells nothing about who made it, holds for the rest of it. `podman-compose up` by hand without `--no-build` would still build a missing server image, and a checkout from before this decision does not know the two
+settings. podman keeps the archive and a copy of its layers in `/var/tmp` while it loads, and can leave them there if it is killed. Ctrl-C ends it in the same way. Two in a row while an image is built can leave the folder with the exported source in the temporary folder.
+
+**Cost of reversing.** Low for servers with internet: the compose file has two variables more. A server from a bundle goes back with `--online`.
+
+### ADR-0041: An account can be limited to places, and every route is shut to it unless it is opened
+
+**Accepted** (2026-12-25), built in part, experimental: `signalweave_api/places.py`, `Places` in core's `service.py`. Of the views only the History is open so far.
+
+**Context.** Every viewer sees every zone that is not masked. A guest or a helper should see the gate and nothing else, "on every route and in every export".
+The filter for viewers is not enough for that: it lets pass what names no zone (radio, GPS, weather, health), and the coverage names every camera. Tried with two installs that differ only in
+what was not given, 16 of 18 viewer requests gave different answers with only that filter narrowed.
+
+**Decision.**
+1. *A place is a zone or a line, by its node, sensor and name.* The account sees the places it was given that viewers may see now (`AlertRules.zones_shown`), so never more than a viewer. A new or
+   renamed zone is not given. One that is masked or gone is not shown, and is again when viewers are shown it.
+2. *Only viewers can be limited.* To the code they stay viewers, with `places` beside the role: many rules ask `role != "viewer"` for "no limit", so a new role would have opened them.
+3. *A route is shut unless it is opened*, as for tokens (ADR-0033). `require` refuses a limited account; `limited=True` opens a route, which then answers with `allowed` or only about the account.
+   The session, the role and the places are one statement (`AuthStore.who`). With two, a request that ran while the account was deleted answered as for an ordinary viewer. The token says whether a session is limited, so no missing row can lift the limit.
+4. *A type of its own.* `allowed` returns `Places` for such an account, not the bare list of zones. Then only `vision.` and `contact.` events of these places count, and what names no zone does not.
+   The coverage starts with only the sensors of these places, and of each only what it sends: a deletion of weather data is no gap of a camera, and is not told.
+   What it sends goes by all that is stored in these places, and by the zones that it reports. When all of that is gone, the place is not shown any more and the list is "not certain": rather too much is told than too little. Two cases are not told: a camera's
+   own zone in which it also reported a contact, and the place of a contact in which it also saw something, with all of that second kind deleted. Only a plugin sends both. To tell it, every sensor would have to show that the other kind was deleted anywhere.
+   A sensor that never said what it is makes the list "not certain". It is judged by its reports and by what it sent in these places, and not by core's list, which goes by everything it sent. If an admin marked such a one as removed, that does not count here.
+   For an ordinary viewer too, its kind no longer goes by events in zones that viewers are not shown: a list that was complete can then be "not certain". Operators see no difference. A cache cannot take it for a viewer's answer with the same zones.
+5. *What cannot be shown is said.* If a place that was given is not shown now, the list is "not certain", not complete. The page says how many were given and how many cannot be shown.
+6. *An older version must not let the account in.* It would ignore the new tables and show everything. So the stored password hash is inverted, byte for byte, and the session is stored under another key: the
+   older version answers 401 and leaves everything as it is. **The seal is against an older program's ignorance, and not against a person who has the file**, who can invert it back. It is
+   reversible so that ending the limit gives the account back with the same password.
+7. *A mismatch shuts.* A session counts only if it is of the kind that the account is. A password that an older version set does not fit until an admin sets a new one, or ends the limit.
+   Places without the row that says "limited" (a damaged file) limit too, and shut the account until it has a new password.
+   If that row is lost and the account had no places, nothing shows the damage: nobody can sign in, but `add NAME` then makes an ordinary viewer.
+   What an admin changes is one transaction, and it ends the sessions of the account. The command, the account list and the audit log (`auth.shut`) name an account that is shut.
+8. *Only what viewers are shown now can be given*, so that a typing mistake does not wait for a zone of that name. Changes to accounts and places made with the command are in the audit log.
+
+**Owner to confirm**
+
+| # | Question | Built as |
+|---|---|---|
+| 1 | Viewers only, or operators too? | viewers only: an operator sees the map, the picture and who is at home |
+| 2 | Is a new zone hidden until it is given? | yes, always |
+| 3 | A zone redrawn, or used for another place, under the same name | is still shown, its old events too. An editor warning is to come |
+| 4 | Limited people cannot sign in while an older version runs | yes; otherwise they would see everything |
+| 5 | No weather, radio or list of problems for them | yes: they are about the site, not about a place |
+| 6 | Start with the History only | yes: the rest is refused, so the promise holds already |
+| 7 | Alerts and API tokens by place | when somebody asks for it |
+| 8 | "Site" | one server is one site. Two groups that must not know of each other get two servers |
+
+**Rejected.** *A new role word in `users`:* the older snapshot tool refuses such a file, so a rollback would put the older accounts back, without the limit. *Hiding in the page only. Rights to a whole
+camera or node, or a list of what is hidden:* the next zone would show by itself. *Tying the right to the shape:* every small correction would empty the account. *A filter over the finished answer:* it cannot mend a total.
+
+**Limits.** Places next to each other tell of each other: who enters the yard came through the gate. A deletion for the whole site shows as a gap in the coverage, and so does a restore after
+which `restore.carried` says that deletions or refusals were lost: the record does not say of what. In the lab profile alone, `reference()` follows the newest arrival of any sensor if that is over an hour ahead, so there the end of the time told can
+come from a hidden one. A hidden line of a shared camera can show: if the camera announces more lines than core has stored,
+its description is skipped, and a question about crossings answers "not certain" for the whole period. It says that something is missing, not what. How long an answer takes is not hidden. The list of cameras holds 500 for all: an account whose
+camera found no room on it sees "not certain", and so that there are many. What else a sensor sends can decide which one takes the last place on it. A description of a camera that then falls silent counts an hour after it came, because no other sensor may complete it. **The price, for every account:** such a change shows
+up to an hour late, and if the connection drops in the middle of a description for over an hour, the log gets two changes that never were (a zone gone, and back). The figure of that zone is then "not known" for the time between the descriptions around it, although the camera watched: 7,200 and 7,872 s in two
+trials with a connection that came back after 90 minutes. Operators see that, viewers no difference. That errs on the safe side. Home Assistant, alerts that are sent and
+`/metrics` know no accounts. A backup from before the limit brings full access back, as with any older role.
+
+**Cost of reversing.** Low while few accounts are limited: `places NAME --unlimited` for each gives it back as it was. The tables may stay.

@@ -37,7 +37,7 @@ pytestmark = [pytest.mark.sqlite_only(reason="SQLite file operations; the comman
 NOW = datetime(2026, 1, 6, tzinfo=timezone.utc)
 PW = "correct horse battery"
 OLD, NEW = "signalweave:local", "signalweave:new"
-READS = {"ps", "inspect", "image inspect", "volume inspect", "exec", "logs", "run", "info"}
+READS = {"ps", "inspect", "image inspect", "image exists", "volume inspect", "exec", "logs", "run", "info"}
 
 
 def event(n):
@@ -108,7 +108,8 @@ class Podman(su.Host):
         return port != 1
 
     def ident(self, name):
-        return next((n for n, v in self.images.items() if name in (n, v[0])), None)
+        name = name.removeprefix("localhost/")  # podman finds both
+        return next((n for n, v in self.images.items() if name in (n.removeprefix("localhost/"), v[0])), None)
 
     def make(self, image, full, running):
         """New containers, with ids of their own."""
@@ -155,6 +156,8 @@ class Podman(su.Host):
                                    "Image": c["image"],
                                    "ImageID": self.images[c["image"]][0],
                                    "Labels": {"com.docker.compose.service": s}} for s, c in self.services.items()])
+        if verb == "image exists":
+            return (0 if self.ident(last) else 1), ""
         if verb == "image inspect":
             name = self.ident(last)
             if not name:
@@ -631,7 +634,7 @@ def test_an_image_that_was_refused_is_not_used_by_the_next_try(server):
         assert code == 1 and "does not carry the version" in text and server.started == 0, text
     name = f"signalweave:{su.si.source_version(server)}"
     code, text = cli(server, "upgrade", "--image", name)
-    assert code == 1 and "says that it is another version" in text and server.started == 0, text
+    assert code == 1 and "is another one than its name says" in text and server.started == 0, text
     del server.git["stale"]
     code, text = cli(server, "upgrade")
     assert code == 0 and f"reports version {name.partition(':')[2]}" in text, text
@@ -643,7 +646,8 @@ def test_a_restore_does_not_use_a_refused_image_either(server, made):
     server.git["stale"] = True
     for extra in ([], [], ["--image", f"signalweave:{su.si.source_version(server)}"]):
         code, text = restore(server, made, *extra)
-        assert code == 1 and "version" in text and not server.services and not (server.tmp / "s2").exists(), text
+        assert code == 1 and ("another one than its name says" if extra else "version") in text and not server.services
+        assert not (server.tmp / "s2").exists(), text
 
 
 def newer(h, numbers, marker):
@@ -945,6 +949,19 @@ def test_going_back_to_a_version_without_the_second_step_says_so(server, answer,
     assert said in text if said else "SECOND STEP" not in text and "could not be checked" not in text
     if answer == (0, "2\n"):
         assert "Accounts that have one: 2." in text and text.index("SECOND STEP") < text.index("start that version")
+
+
+@pytest.mark.parametrize("answer, said", [
+    ((0, "3\n"), "some places: 3. THEY CANNOT SIGN IN while signalweave:local runs"), ((0, "0\n"), None),
+    ((1, "disk I/O error"), "some places could not be checked"), (None, None)])
+def test_going_back_to_a_version_without_limits_says_so(server, answer, said):
+    """What is asked of the old image is tried with older versions in tests/test_place_limits.py."""
+    cli(server, "upgrade", "--image", NEW)
+    if answer:
+        server.fail["signalweave_api.places"] = lambda _: answer
+    code, text = cli(server, "rollback", backups(server)[0])
+    assert code == 0 and running(server), text
+    assert said in text if said else "some places" not in text
 
 
 # ------------------------------------------------------------------------------------------------ restore

@@ -743,6 +743,7 @@ function drawFirstRun(fr) {
 const FIRST_RUN_MS = 60000;
 async function refreshFirstRun() {
   if (!me) return;
+  if (me.places) return refreshPlaces();
   const mine = session, n = ++frGen;  // a refresh that outlives its sign-in must neither draw nor start another round
   clearTimeout(frTimer);
   const list = refreshSetup().catch(unlessSignedOut);
@@ -755,6 +756,35 @@ async function refreshFirstRun() {
     clearTimeout(frTimer);
     frTimer = setTimeout(() => refreshFirstRun(), FIRST_RUN_MS);
   }
+}
+
+// An account that sees only the places it was given (ADR-0041) has the views that are made for it, and above them a line
+// that says so. It never says whether there is more, or the names of what cannot be shown.
+function sayPlaces({ given, shown }) {
+  if (!given) return "No place has been given to this account yet. Ask an admin.";
+  const twice = (p) => shown.filter((x) => x.place === p.place).length > 1;
+  const names = shown.map((p) => (twice(p) ? `${p.place} (${p.node_id}, ${p.sensor_id})` : p.place)).join(", ");
+  const places = (n) => `${n} place${n === 1 ? "" : "s"}`;
+  return [shown.length ? `You see ${places(shown.length)}: ${names}. Other parts of this site are not shown.` : "",
+    given > shown.length ? `You were given ${places(given)}; ${given - shown.length} cannot be shown now. Ask an admin.` : ""].filter(Boolean).join(" ");
+}
+function drawPlaces() {
+  const says = me?.places ? sayPlaces(me.places) : "";
+  $("#placesnote").hidden = !says;
+  if ($("#placesnote").textContent !== says) $("#placesnote").textContent = says;  // it is read out when set
+}
+async function refreshPlaces() {
+  const mine = session, n = ++frGen;
+  clearTimeout(frTimer);
+  try {
+    const now = await api("/api/me");
+    if (mine !== session || n !== frGen) return;
+    if (now.name !== me.name || !now.places) return location.reload();  // somebody signed in in another tab
+    me.places = now.places;
+    drawPlaces();
+    answering(null);
+  } catch (e) { if (!(e instanceof SignedOut) && n === frGen) answering(e.message); }
+  if (mine === session && n === frGen) frTimer = setTimeout(() => refreshFirstRun().catch(unlessSignedOut), FIRST_RUN_MS);
 }
 
 // ---- setup checklist ---------------------------------------------------------------------------------------------
@@ -1632,7 +1662,7 @@ const TABS = { Overview: overview, Activity: activity, History: eventHistory, Ra
 const REFRESH_MS = { Overview: 10000, Activity: 60000, Radio: 60000 };
 
 // Admin holds nothing a viewer may see or do, so a viewer has no such view.
-const views = () => Object.keys(TABS).filter((v) => v !== "Admin" || me.role !== "viewer");
+const views = () => Object.keys(TABS).filter((v) => (me.places ? v === "History" : v !== "Admin" || me.role !== "viewer"));
 
 // ---- how current a view is ---------------------------------------------------------------------------------------
 // Each view keeps the time of its last good load. A failed one says so, with that time and a retry, and what the view
@@ -1737,7 +1767,7 @@ function go(view, chosen = view === "History" ? kept : {}, replace = false) {
 function arrive() {  // at the address in the browser's bar
   const place = foreign() ? null : placeOf(location.hash, views());
   setUtc(!!place?.utc);
-  return go(place?.view ?? "Overview", place?.chosen ?? {}, true);
+  return go(place?.view ?? views()[0], place?.chosen ?? {}, true);
 }
 addEventListener("popstate", () => { if (me) arrive(); else if (foreign()) cleanAddress(); });
 $("#tzpick").onchange = (ev) => { setUtc(ev.target.value === "UTC"); go(tab, tab === "History" ? kept : {}, true); };
@@ -1782,7 +1812,7 @@ async function eventHistory() {
   $("#histtitle").textContent = `${dayName(day)} (${page.timezone})`;
   const hours = (Date.parse(page.until) - Date.parse(page.since)) / 3600000;
   $("#histnote").textContent = [hours === 24 ? "" : `The clocks changed: this day has ${hours} hours.`,
-    me.role === "viewer" ? "Some kinds of events are listed for operators only, and nothing is shown of a zone that a camera may be masking." : "",
+    me.role === "viewer" && !me.places ? "Some kinds of events are listed for operators only, and nothing is shown of a zone that a camera may be masking." : "",
     me.role === "viewer" ? VIEWERS_READ : ""].filter(Boolean).join(" ");
   addPage(page);
   // on the first page only; the list is of all kinds of sensors, unless it is filtered to what cameras see
@@ -1868,7 +1898,8 @@ function forget(keepAddress) {
   resetTokens();
   resetSecondStep();
   $("#reportform").reset(); $("#reportform button").disabled = false; reportPicked = false; $("#reportmsg").textContent = "";
-  ["#whoname", "#stats", "#presence", "#zones-map", "#linesnoroom", "#zonecam", "#zonecamsaid", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
+  $("#placesnote").hidden = true;
+  ["#placesnote", "#whoname", "#stats", "#presence", "#zones-map", "#linesnoroom", "#zonecam", "#zonecamsaid", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#baseline", "#baselinenote", "#digest", "#digestunusual", "#digestrule", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#versions", "#versionsmsg", "#commands", "#pushresults", "#retention", "#retentionmsg", "#datamsg",
     "#watchday", "#watchgone", "#watchmsg", "#watchperiod", "#rfwatched", "#histwatched",
@@ -1915,12 +1946,13 @@ function signedIn(user) {
   me = user;
   $("#login").hidden = true; $("#tabs").hidden = false; $("#who").hidden = false;
   $("#whoname").textContent = `${user.name} (${user.role})`;
+  drawPlaces();
   document.querySelectorAll("#tabs button").forEach((b) => { b.hidden = !views().includes(b.textContent); });
   document.querySelectorAll(".viewersread").forEach((n) => { n.hidden = user.role !== "viewer"; n.textContent = VIEWERS_READ; });
   startSignIn(user);
   codeFields(user.second_step);
   arrive();
-  startAlerts();
+  if (!user.places) startAlerts();
 }
 
 $("#tabs").append(...Object.keys(TABS).map((name) => { const b = el("button", name); b.type = "button"; b.onclick = () => go(name); return b; }));

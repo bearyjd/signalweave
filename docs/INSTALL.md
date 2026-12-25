@@ -491,7 +491,7 @@ Set the server's clock **before** you make certificates. `timedatectl` on a Pi s
 [HARDWARE-BENCHMARKS.md](../research/HARDWARE-BENCHMARKS.md); what is not there was not shown.
 
 Everything that a Pi needs from the internet, also for a camera, is collected once in a folder, the *bundle*. The server sends
-it to each Pi. The bundle does not have the server's own image or the source: the server is installed and updated as usual.
+it to each Pi. For a server that has no internet either, see [the next section](#a-server-without-internet).
 
 **Before a Pi goes where there is no internet:** it needs the system's package `python3-venv`, which the bundle does not have. Try it with
 `pi_deploy.py check` while there is still a connection. If it is missing: `sudo apt install python3-venv` on the Pi.
@@ -550,6 +550,65 @@ between the two.
   SignalWeave folder you work from. The hashes are checked, with `add` before the account is made. A folder that you collected with `pip download` as an earlier version of this guide said is refused, because it
   has other versions: make a bundle.
 - If the Pi already has an environment with the packages, use `--python /path/to/venv/bin/python`. Those are not checked.
+
+### A server without internet
+
+**Experimental.** For a **first install** on an amd64 (x86_64) computer with rootless podman. What was tried: the images of a bundle were made, loaded into
+an empty podman and given their names, on one computer. A start on a computer without a network was not tried yet. **A server cannot be updated or restored from
+a bundle yet.** That needs internet for now.
+
+**Before the computer goes where there is no internet:** it needs `git`, `openssl`, `podman`, `podman-compose` and Python 3.11 or later
+from its own system. They are not in the bundle.
+
+**1. Make the bundle** as for a Pi, but without `--nodes-only`, on an amd64 computer with podman and with the whole history of the folder:
+
+```sh
+python3 scripts/offline_bundle.py make
+```
+
+It also builds the server's image from the committed files, downloads the broker's, and adds the source with its history. It is then about 155 MB, and has what the Pis need too.
+If you stop it while it builds, podman keeps its working containers (`podman ps -a --external` lists them) and a folder `buildah*` in `/var/tmp`. When no build
+runs, `podman unshare rm -rf` with the path of that folder removes it. A folder ending in `.unfinished` has to go before the next try; `make` says so.
+
+**2. Carry it, and compare the fingerprint** as for a Pi, before anything else. Here everything hangs on it: the programs that check the bundle
+come out of it. If the fingerprint is another one, or you have none to compare with, do not go on. `START.txt` in it has these steps too.
+
+```sh
+cd ~/signalweave-<version> && sha256sum SHA256SUMS     # the first 20 characters are the fingerprint
+sha256sum --quiet -c SHA256SUMS                        # says nothing if every file is whole
+```
+
+**3. Install:**
+
+```sh
+git clone ~/signalweave-<version>/source.bundle ~/signalweave && cd ~/signalweave
+python3 scripts/signalweave_init.py --check --bundle ~/signalweave-<version>
+python3 scripts/signalweave_init.py --node porch --timezone Europe/Berlin --bundle ~/signalweave-<version>
+```
+
+Every problem is named before anything is changed. Without a router add `--bind` with this computer's address
+([why](#a-network-without-internet-or-router)). After a cut, repeat the command. Then install the Pis with `--bundle`, as above.
+If it was cut off while it loaded an image, also with Ctrl-C, podman can leave large files in `/var/tmp` (`container_images_*`, `podman*`). If no podman command
+runs, you can delete those of your user.
+
+**From then on nothing is downloaded without being asked.** `signalweave.env` has the line `SW_PULL=never`. What would download stops before it changes
+anything and says so: an update that has to build an image, a restore whose images are not here, `pi_deploy.py` without `--bundle`. Backups work as usual.
+If podman lost an image, for example after `podman system prune`, run the setup again with the same bundle. A server that was upgraded since keeps its own image and gets only the broker's from there. If its own image is
+lost too, get that back first: run the setup without `--bundle`, and it says how. For the bundle, the folder has to stay on the bundle's version for that. It also has to fit what the server runs: if you updated it and a start now says that the broker's image is not the one that this folder names, go
+back with the `git checkout` that the message gives.
+
+**If the server gets internet later:**
+
+```sh
+python3 scripts/signalweave_init.py --online           # downloads the broker's image first, then restarts the server for a moment
+git remote set-url origin https://github.com/bearyjd/signalweave.git && git fetch && git switch main
+python3 scripts/server_upkeep.py upgrade
+```
+
+If your settings file, secrets or project have other places or names, add `--env-file`, `--secrets` and `--project` as at the install. For a Pi that has internet although the
+server had none, `pi_deploy.py` takes `--online`. For a backup of such a server on a new computer with internet, `server_upkeep.py restore` takes `--online`.
+
+Do not start such a server with `podman-compose up` by hand if an image may be missing: without `--no-build`, compose itself would try to build it.
 
 ### By hand on the Pi
 

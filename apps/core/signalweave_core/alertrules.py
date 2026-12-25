@@ -31,7 +31,7 @@ from .attention import Attention, without_node_times
 from .cameras import LIVE, ZONES_DAYS
 from .coverage import CROSSED, Scope, coverage
 from .problems import past_problems, readable_from
-from .service import CoreService, sort_key
+from .service import CoreService, Places, sort_key
 from .storagewatch import current_issues
 
 DELIVERY_KEY, DELIVERY_STATE_KEY = "alert_delivery", "alert_delivery_state"  # rows of `settings`, see delivery.py
@@ -579,7 +579,8 @@ class AlertRules:
                 r["type"])
         return [Scope(tuple(sorted(those)), others=others, zone=zone,
                       synthetic={"all": None, "real": False, "simulated": True}[source],
-                      viewer_zones=None if zones is None else tuple(sorted(zones)), hours=hours)
+                      viewer_zones=zones if zones is None or isinstance(zones, Places) else tuple(sorted(zones)),
+                      hours=hours)
                 for (source, zone, *_), those in types.items()]
 
     def cameras_now(self, now: datetime, *scopes: Scope) -> str | None:

@@ -6,6 +6,7 @@ Fails (exit 1) when:
 - a version differs from infrastructure/docker/constraints.txt, or vision is not a superset of base;
 - the Dockerfile does not install with --require-hashes and --only-binary=:all:, or does not install the pinned SQLite;
 - that SQLite has no sha256 for amd64 or arm64, or is a version with the WAL-reset bug;
+- the broker image in compose.secure.yml is not pinned by digest, or broker-images.txt has no image id for that digest;
 - a GitHub action in .github/workflows is referenced by a tag or branch instead of `owner/name@<40 hex>` (local `./`
   actions and `docker://` references are not checked).
 Usage: python scripts/check_hashes.py
@@ -91,6 +92,20 @@ def sqlite_errors(source: str, dockerfile: str) -> list[str]:
     return errors
 
 
+def broker_errors(compose: str, lab: str, ids: str) -> list[str]:
+    """Problems with the pinned broker: `lab` is docker-compose.yml, `ids` broker-images.txt."""
+    pins, lab_pins = (re.findall(r"eclipse-mosquitto:[\w.-]+@(sha256:[0-9a-f]{64})\}?$", text, re.M)
+                      for text in (compose, lab))
+    if len(pins) != 1:
+        return ["compose.secure.yml: the broker image is not pinned once by its digest"]
+    if lab_pins != pins:  # Dependabot may see only that one, because this one is the default of a variable
+        return ["compose.secure.yml and docker-compose.yml pin different broker images: change both"]
+    if not re.search(rf"^{pins[0]} amd64 [0-9a-f]{{64}}$", ids, re.M):
+        return ["broker-images.txt: no image id of amd64 for the broker's digest in compose.secure.yml "
+                "(the file says how to find it)"]
+    return []
+
+
 def check() -> tuple[list[str], list[str]]:
     errors: list[str] = []
     notices: list[str] = []
@@ -114,6 +129,9 @@ def check() -> tuple[list[str], list[str]]:
         if flag not in dockerfile:
             errors.append(f"Dockerfile.python does not use {flag}")
     errors.extend(sqlite_errors((DOCKER / "fetch_sqlite.py").read_text(), dockerfile))
+    errors.extend(broker_errors((DOCKER.parents[1] / "compose.secure.yml").read_text(),
+                                (DOCKER.parents[1] / "docker-compose.yml").read_text(),
+                                (DOCKER / "broker-images.txt").read_text()))
     for wf in sorted((ROOT / ".github" / "workflows").glob("*.y*ml")):
         for n, line in enumerate(wf.read_text().splitlines(), 1):
             m = USES.match(line)

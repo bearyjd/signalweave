@@ -34,6 +34,7 @@ before the capability is enabled.
 | Count checks (ADR-0030): node, sensor, zone, kind, start, end, who tapped, and the totals: passes, hits, misses, false counts | Say how many the camera counted | operational | as standard data (90d), at most 200; gone with "Delete" or "Forget" of that time | Admins and operators only. The single taps are times at which somebody passed: they are deleted once the result is worked out, at the latest a day after the start (while core is stopped: at its next start). Snapshots leave them out. |
 | Accounts and sessions | Access control | sensitive | sessions 12 h | scrypt password hashes. |
 | Second step at sign-in (ADR-0034): the key of the app, hashes of the recovery codes, since when, the last 20 used codes as numbers of half minutes, times of wrong codes, who must have one | Access control | sensitive (the key is a secret) | until it is turned off; times of wrong codes a day, a set-up that was not finished 10 minutes, both deleted by the API within about an hour more | Off until somebody turns it on. The key and the codes are shown once and are in no log. The audit log has who turned it on or off, and for a wrong code the account and the address, at most 20 a day for each account; for a right password without a code the same, once a day for each address and at most 5 of them, and those addresses are also kept 3 days more beside the accounts, for that limit. Nothing about the phone is known or stored. In backups. |
+| Which accounts see only some places, and which: node, sensor, zone or line (ADR-0041) | Access control | sensitive | until the limit or the account is removed | Changes are in the audit log. A copy of the accounts has them. |
 | API tokens (ADR-0033): name, what it may read, who made it, when it ends, when and from which address it was last used, SHA-256 of the secret | Read access for a tool of the site | sensitive | until 30 days after its end; the secret's hash goes when it is revoked; the addresses seen on a day, for the limit of the audit records, 3 days more. Deleted by the API while it runs, within about an hour | Admins only. Off until one is made. The secret is shown once. The audit log keeps the address of a tool, at most 5 a day for each token and kind of record. A token with single events copies out what its view shows: what the tool keeps is not under the retention of this server. Copies leave tokens out. |
 
 ## Enforced in code (tested)
@@ -60,6 +61,9 @@ before the capability is enabled.
   a zone by name answers as for one that does not exist. A viewer's answers say `limited`, always and with no count, because
   "something is hidden here" would itself say when there was activity. Which zones may be shown is decided as for the saved
   alerts (next item), at each request. A list that is open while that changes has to be loaded again.
+- An account can be limited to some zones and lines (ADR-0041, experimental). It is told only of what was seen in those, and of the
+  gaps of their cameras: no radio, weather, position, health, presence or alerts, and no name of anything else. It never says whether there is more.
+  This is a limit of what the server answers, not of what somebody can conclude: whoever enters the yard came through the gate.
 - A camera that has been off for over 7 days has no valid report of its zones, so a viewer sees none of its earlier events
   in zones. The server cannot tell it from a camera that was masked and has not said so yet. They come back when it reports
   its zones again; operators see them all the time.

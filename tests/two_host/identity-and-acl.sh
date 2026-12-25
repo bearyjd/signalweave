@@ -36,7 +36,7 @@ S=$PFX-server EA=$PFX-edgea EB=$PFX-edgeb
 NET=$PFX-client-net
 MQTT_PORT=28104 API_PORT=28114
 IMAGE=${IMAGE:-signalweave:local}
-BROKER_IMAGE=$(grep -m1 'image: docker.io/library/eclipse-mosquitto' compose.secure.yml | awk '{print $2}')
+BROKER_IMAGE=$(sed -n 's/^ *image: ${SW_BROKER_IMAGE:-\(.*\)}$/\1/p' compose.secure.yml)
 fails=0 skips=0
 tmp=
 rc_final=0

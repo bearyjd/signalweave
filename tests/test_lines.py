@@ -16,6 +16,7 @@ from signalweave_core.arrivals import arrivals, coverage_json, lines_json, perio
 from signalweave_core.cameras import line_hash
 from signalweave_core.coverage import COUNTED, EVERYTHING, counts
 from signalweave_core.privacy_surface import recorded_filters
+from signalweave_core.service import Places
 from signalweave_edge import EdgeNode, MemoryTransport, PrivacyFilter, PrivacyPolicy, Spool
 from signalweave_edge.remote import RemoteControl, RemoteState
 from signalweave_events.commands import LINES_RULE, SAME_NAME, validate_settings
@@ -759,6 +760,14 @@ def test_rules_for_a_line_and_for_a_zone_ask_apart():
     rules = [{"source": "real", "zone": zone, "type": kind} for zone in ("Gate", None) for kind in kinds]
     assert sorted((s.zone or "", s.types) for s in AlertRules.scopes(rules, None)) == [
         ("", kinds[:2]), ("", kinds[2:]), ("Gate", kinds[:2]), ("Gate", kinds[2:])]
+
+
+def test_rules_of_a_limited_account_stay_limited():
+    """The places it was given, in their own type: a bare list of them would be that of an ordinary viewer."""
+    rules = [{"source": "real", "zone": "Gate", "type": "vision.person.entered"}]
+    given, viewer = Places((("n1", "porch", "Gate"),), (("n1", "porch", "Pool"),)), {("n1", "b", "Z"), ("n1", "a", "Z")}
+    assert [s.viewer_zones for s in AlertRules.scopes(rules, given)] == [given]
+    assert [s.viewer_zones for s in AlertRules.scopes(rules, viewer)] == [(("n1", "a", "Z"), ("n1", "b", "Z"))]
 
 
 def test_rules_that_need_the_same_sensors_ask_together():
