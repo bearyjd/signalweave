@@ -10,7 +10,7 @@ a private directory on the Pi, which is deleted at the end. There `scripts/pi_in
 `~/.local/share/signalweave/<node>`, and never as root.
 
 - **Versions.** Each is a directory in `releases/`, named after its content, with its own Python environment. `current` and
-  `previous` are links. A version whose source was changed is refused, not repaired. One that never ran and whose packages do not load is made again. The version before the active one is kept, and
+  `previous` are links. A version that ran and whose source was changed is refused, not repaired; one that never ran is made again if it is damaged (below) or its packages do not load. The version before the active one is kept, and
   one that was only staged (`--stage-only`); older ones are deleted after a successful switch.
 - **Packages.** Installed in the exact versions and hashes of `infrastructure/docker/requirements-vision.txt`, which the container
   image uses too. System packages stay visible, because SoapySDR comes only from there. With `--bundle` or `--wheels`
@@ -21,7 +21,7 @@ a private directory on the Pi, which is deleted at the end. There `scripts/pi_in
   and counts as free space until then. Only what this program marked is deleted. An install by a version before
   2026-12-25 that was cut off has no mark: it goes when the same version is installed again, else delete it from `releases` yourself.
 - **A damaged version** that never ran, as after a power cut, is made again by the same command if it still has the
-  mark, or has the name that `pi_deploy.py` gives (`src-…`), the same content and settings and nothing of yours beside its files. Any other is refused, also each one
+  mark, or has the name that `pi_deploy.py` gives (`src-…`), the same content and settings and nothing of yours beside its files. What you changed or added inside its files and folders cannot be told from damage and is lost. Any other is refused, also each one
   that ran, and a repair never deletes it. `rollback` goes to the one before, or install again with
   `--release <another name>`: with the usual name the same damaged one would be found.
 - **Trying a new version.** Its packages are loaded once before it counts as ready. If that fails, or the node would not start with it, it is

@@ -1385,3 +1385,51 @@ def test_nothing_but_empty_directories_is_in_nobodys_way(installer, tmp_path):
     with pytest.raises(ValueError, match="nothing shows"):
         pi.stage(root, args)
     assert (dest / "scripts").is_symlink()
+
+
+@pytest.mark.parametrize("name", ["src-0123456789ab", "v5"])
+def test_a_finished_version_that_still_has_its_mark_is_not_damaged(installer, name):
+    """A cut just before the mark goes leaves this. Another version under the same name does not replace it."""
+    pi, args, root, calls = installer
+    args.release = name
+    pi.stage(root, args)
+    dest = root / "releases" / name
+    (dest / pi.MARK).touch()
+    (dest / "scripts/pi_install.py").write_text("")
+    args.port += 1
+    before = sorted(root.rglob("*"))
+    with pytest.raises(ValueError, match="different content or settings.*--release NAME"):
+        pi.stage(root, args)
+    assert sorted(root.rglob("*")) == before
+    args.port -= 1
+    assert pi.stage(root, args)
+
+
+def test_a_directory_with_a_name_like_a_temporary_file_is_somebodys(installer):
+    pi, args, root, calls = installer
+    pi.stage(root, args)
+    dest = root / "releases/v1"
+    (dest / "runtime.json").unlink()
+    (dest / "tmpabcdefgh").mkdir()
+    (dest / "tmpabcdefgh/notes").write_text("mine")
+    with pytest.raises(ValueError, match="nothing shows"):
+        pi.stage(root, args)
+    assert (dest / "tmpabcdefgh/notes").exists()
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root can read everything")
+def test_what_cannot_be_read_is_not_empty(installer):
+    pi, args, root, calls = installer
+    closed = root / "releases/v1/closed"
+    closed.mkdir(parents=True)
+    (closed / "notes").write_text("mine")
+    root.chmod(0o700)
+    closed.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            pi.stage(root, args)
+    finally:
+        closed.chmod(0o700)
+    with pytest.raises(ValueError, match="nothing shows"):  # and it was not marked as ours meanwhile
+        pi.stage(root, args)
+    assert (closed / "notes").exists()

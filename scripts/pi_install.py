@@ -541,10 +541,15 @@ def make_way(release):
     inside = {path.name for path in release.iterdir()}
     made = {"scripts", "venv", "requirements.txt", "wheels.txt", "runtime.json", *(p.split("/")[0] for p in PARTS)}
     copy = release / "scripts/pi_install.py"
-    begun = any(path.is_symlink() or not path.is_dir() for path in release.rglob("*"))  # else nothing is lost
+
+    def unread(error):
+        raise error  # what cannot be looked at is not empty
+    begun = any(files or any(os.path.islink(os.path.join(at, name)) for name in below)
+                for at, below, files in os.walk(release, onerror=unread))  # else nothing is lost
     if begun and not ours(release) and (
             copy.parent.is_symlink() or copy.is_symlink() or not copy.is_file()
-            or any(name not in made and not TEMPORARY.fullmatch(name) for name in inside)):
+            or any(name not in made and not (TEMPORARY.fullmatch(name) and (release / name).is_file())
+                   for name in inside)):
         raise ValueError(f"{release} is there, and nothing shows that this program made it. Move it away, or give "
                          "another name with --release")
     discard(release)
@@ -572,7 +577,7 @@ def stage(root, args):
     # as a power cut soon after can leave it. A version of other content or settings is not damaged, and is told of
     # below, as is one with a name that a person chose
     if dest.exists() and not whole and not ran and (
-            ours(dest) or MADE.fullmatch(args.release) and known in (None, cfg)):
+            ours(dest) or MADE.fullmatch(args.release)) and known in (None, cfg):
         make_way(dest)
     if dest.exists():
         if known != cfg:
