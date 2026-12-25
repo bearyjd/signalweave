@@ -999,3 +999,14 @@ def test_an_option_written_by_hand_with_a_slip_stops_no_install_and_is_not_shown
     args.action, args.release, args.offer = "install", "v3", ["gps=gpsd"]
     with pytest.raises(ValueError, match="--offer gps=gpsd: "):  # said, not a crash
         pi.install(args)
+
+
+def test_a_settings_file_that_compose_may_read_otherwise_is_not_guessed_at(tmp_path):
+    import pi_deploy
+    env = tmp_path / "signalweave.env"
+    assert pi_deploy.server_settings(env) == {}
+    env.write_text("# x\nSW_MQTT_BIND=10.0.0.5\n")
+    assert pi_deploy.server_settings(env) == {"SW_MQTT_BIND": "10.0.0.5"}
+    env.write_text("SW_MQTT_BIND=10.0.0.5\nSW_MQTT_PORT = 9883\n")
+    with pytest.raises(ValueError, match="Line 2 of the settings file is not written plainly"):
+        pi_deploy.server_settings(env)

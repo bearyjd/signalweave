@@ -30,7 +30,6 @@ The camera frame-rate probe is a quick check of 10 seconds, NOT a benchmark: it 
 from __future__ import annotations
 
 import argparse
-import fcntl
 import ipaddress
 import json
 import os
@@ -43,7 +42,6 @@ import stat
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from dataclasses import replace as dataclass_replace
 from datetime import datetime, timezone
@@ -52,6 +50,7 @@ from zoneinfo import available_timezones
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import init_secrets  # noqa: E402  (same directory)
+from init_secrets import Busy, NoLock, alone  # noqa: E402
 
 
 def _load_setup_profile():
@@ -192,7 +191,7 @@ CASES: dict[tuple[str, str], tuple[str, str]] = {
     ("lan_address", "needs_flag"): (
         "An address on which the server listens, or this machine's towards its default route, is not a private one: "
         "whoever can reach it could connect. Init stops until it gets --allow-public-bind.",
-        "If that is meant, add --allow-public-bind to init. If the certificates do not carry the address "
+        "If that is meant, add --allow-public-bind to init. If a certificate lacks the address "
         "(certificate_missing_name), run init with --bind ADDRESS, --reissue-certs and --allow-public-bind. If it is "
         "not meant: --bind with a private address of this machine, and --reissue-certs."),
     ("lan_address", "broker_only_here"): (
@@ -253,71 +252,6 @@ class Config:
     @property
     def env_path(self) -> Path:
         return self.env_file or self.root / "signalweave.env"
-
-
-class Busy(RuntimeError):
-    """Another run changes this server now."""
-
-
-class NoLock(RuntimeError):
-    """Nothing can be locked there, with the reason of the system."""
-
-
-def lock_of(path: Path) -> Path:
-    """The lock file for a settings file or a secrets directory: beside it, so that no backup has it."""
-    path = Path(os.path.realpath(path))
-    return path.with_name(f".{path.name}.lock")
-
-
-@contextmanager
-def alone(path: Path):
-    """Hold the only right to change what is at `path` (it need not exist yet), or raise Busy at once. The kernel lets
-    go when the process ends, however it ends; a lock file that is left then stops nobody. Commands that are started do
-    not hold it. server_upkeep.py takes the same ones."""
-    lock, made, fds, ours = lock_of(path), [], [], False
-
-    def hold(fd: int) -> None:
-        fds.append(fd)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Busy from None
-
-    def take() -> bool:
-        for d in reversed([lock.parent, *lock.parent.parents]):
-            if not d.exists():
-                d.mkdir()
-                made.append(d)
-        hold(os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600))
-        # the run before may have taken the file away between the two steps: then this lock is on nothing
-        return os.path.samestat(os.fstat(fds[-1]), os.stat(lock))
-    why = "its folder cannot be made"
-    try:
-        for _ in range(100):
-            try:
-                if ours := take():
-                    break
-            except (FileNotFoundError, FileExistsError):  # another run begins or ends: look again
-                continue
-            except OSError as exc:  # a full disk, or a folder of somebody else
-                why = exc.strerror
-                break
-        try:  # the thing itself too, if it is there: it stands in where there can be no file
-            hold(os.open(path, os.O_RDONLY))
-        except OSError:
-            if not ours:
-                raise NoLock(why) from None
-        yield
-    finally:
-        if ours:
-            lock.unlink(missing_ok=True)
-        for fd in fds:
-            os.close(fd)
-        for d in reversed(made):
-            try:
-                d.rmdir()  # not if something was made in it
-            except OSError:
-                break
 
 
 def command_env(env: dict[str, str] | None) -> dict[str, str] | None:
@@ -752,6 +686,8 @@ def lan_check(host: Host, cfg: Config, listen: Listen) -> Result:
     elif status == "pass" and listen.binds[:1] == (LOOPBACK,):  # a certificate that has to be replaced is said first
         case = "only_here" if lan == LOOPBACK else "broker_only_here"
     return Result("lan_address", "warn" if case else status, ", ".join(names or ([lan] if lan else []))
+                  + ("; a certificate lacks one of these names (certificate_missing_name)"
+                     if "certificate_missing_name" in data else "")
                   + (f"; not an address of this machine: {', '.join(gone)}" if gone else "")
                   + (f"; needs --allow-public-bind: {public}" if public else ""), data, case)
 
@@ -892,7 +828,7 @@ def set_env_value(path: Path, key: str, value: str | None) -> bool:
     """Change only this setting in an existing settings file (None takes it out). True if the file changed."""
     if read_env(path).get(key) == value:
         return False
-    lines = [ln for ln in path.read_text().splitlines() if not ln.startswith(f"{key}=")]
+    lines = [ln for ln in path.read_text().removesuffix("\n").split("\n") if not ln.startswith(f"{key}=")]
     new = "\n".join(lines + ([f"{key}={value}"] if value is not None else [])) + "\n"
     init_secrets.replace(path, new.encode(), 0o600)
     return True
@@ -923,6 +859,7 @@ def write_env(cfg: Config, lan: str | None, replace: bool = False) -> str:
     there = path.exists()
     if not there or replace and path.read_text() != text:
         try:
+            path.parent.mkdir(parents=True, exist_ok=True)
             init_secrets.replace(path, text.encode(), 0o600, new=not replace)
             return "rewritten" if there else "created"
         except FileExistsError:  # another run made it meanwhile
@@ -930,13 +867,56 @@ def write_env(cfg: Config, lan: str | None, replace: bool = False) -> str:
     return "kept" if path.read_text() == text else "differs"
 
 
+class Unclear(ValueError):
+    """A line of the settings file that compose may read otherwise than these scripts."""
+
+    def __init__(self, line: int):
+        super().__init__(f"Line {line} of the settings file is not written plainly, and compose could read it "
+                         "otherwise than this program. Write it as NAME=value: no space at the start or around the =, "
+                         "no export, no quotes, no ${...} and no comment behind the value.")
+        self.line = line
+
+
+def unclear_line(text: str) -> int | None:
+    """The first line that python-dotenv, with which podman-compose reads the file for a person who starts the server
+    by hand, may read otherwise than `pairs`, as far as it matters: for the SW_ names. Not a second reader of that
+    format: whatever is not plain is named. Of a doubled name both take the last."""
+    quoted = re.compile(r"""\s*(?:'[^'\\$]*'|"[^"\\$]*")\s*(?:#.*)?""")
+    for n, line in enumerate(text.split("\n"), 1):
+        key, equals, value = line.partition("=")
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not equals or not re.fullmatch(r"[\w.-]+", key):
+            plain = "SW_" not in line and not re.search("['\"]", line)  # a quote can take in the lines that follow
+        elif value.lstrip().startswith(("'", '"')):  # that one path is used without its quotes, here and by compose
+            plain = quoted.fullmatch(value) and (not key.startswith("SW_")
+                                                 or key == "SW_COMMAND_KEY" and value[0] + value[-1] in ("''", '""'))
+        else:
+            plain = not key.startswith("SW_") or value == value.strip() and not re.search(r"\s#|\$\{", value)
+        if not plain:
+            return n
+    return None
+
+
+NO_PLACE = ("The path of the secrets directory cannot be written into the settings file so that compose reads it (a "
+            "line break, ${, or a space before # or at the end). Give another with --secrets. Nothing was changed.")
+
+
+def fits(path: Path) -> bool:
+    """Whether a settings file can name this path: NO_PLACE if not."""
+    return not re.search(r"[\r\n]", str(path)) and unclear_line(f"SW_SECRETS={path}") is None
+
+
+def pairs(text: str) -> dict[str, str]:
+    return dict(line.split("=", 1) for line in text.split("\n") if "=" in line and not line.startswith("#"))
+
+
 def read_env(path: Path) -> dict[str, str]:
-    env = {}
-    for line in path.read_text().splitlines():
-        if line and not line.startswith("#") and "=" in line:
-            k, v = line.split("=", 1)
-            env[k] = v
-    return env
+    """The settings, as compose reads them too, or Unclear."""
+    text = path.read_text()
+    if line := unclear_line(text):
+        raise Unclear(line)
+    return pairs(text)
 
 
 def is_address(name: str) -> bool:
@@ -949,7 +929,7 @@ def is_address(name: str) -> bool:
 
 def kept_ports(path: Path) -> dict[str, int]:
     """The usable ports in an existing settings file. A reissue writes that file anew and must not move the server."""
-    env = read_env(path) if path.exists() else {}
+    env = pairs(path.read_text()) if path.exists() else {}  # the caller has looked at how it is written
     return {k: int(env[k]) for k in ("SW_API_PORT", "SW_MQTT_PORT")
             if re.fullmatch(r"[0-9]{1,5}", env.get(k, "")) and 1 <= int(env[k]) <= 65535}
 
@@ -958,7 +938,7 @@ def not_used(root: Path, env: dict[str, str], path: Path) -> str:
     """A line for settings of compose that the shell or a file .env has, and the settings file has not or otherwise."""
     dotenv = root / ".env"
     try:
-        given = read_env(dotenv) | os.environ
+        given = pairs(dotenv.read_text()) | os.environ if dotenv.is_file() else dict(os.environ)
     except (OSError, UnicodeDecodeError):  # none, or not ours to read: it is not used in any case
         given = dict(os.environ)
     known = re.findall(r"\$\{(SW_\w+)", (root / "compose.secure.yml").read_text())
@@ -1409,6 +1389,12 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
         return 1
     if a.check:
         return work(a, host, out, refuse)
+    secrets_at = Path(os.path.realpath(a.secrets))
+    if secrets_at.parent == secrets_at or secrets_at == Path(os.path.realpath(a.env_file or ROOT / "signalweave.env")):
+        return refuse("The secrets need a directory of their own: not the top of the file system, and not the settings "
+                      "file. Give another path with --secrets. Nothing was changed.")
+    if not fits(a.secrets.absolute()):
+        return refuse(NO_PLACE)
     try:  # before anything is read: what is decided from it has to hold until the end
         with alone(a.env_file or ROOT / "signalweave.env"), alone(a.secrets):
             return work(a, host, out, refuse)
@@ -1420,6 +1406,16 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
 
 
 def work(a: argparse.Namespace, host: Host, out, refuse) -> int:
+    env_file = a.env_file or ROOT / "signalweave.env"
+    if os.path.lexists(env_file) and not env_file.is_file():  # reading a pipe would wait for ever
+        return refuse(f"{'The settings file' if a.json else env_file} is there, but it is not a file, or it is a link "
+                      "to one that is gone. Remove it, or give another path with --env-file. Nothing was changed.")
+    try:
+        read_env(env_file)
+    except Unclear as exc:
+        return refuse(f"{exc} Nothing was changed.")
+    except (OSError, ValueError):  # none, or not readable: said below
+        pass
     try:
         chosen, cfg = configure(a)
         results = preflight(host, cfg) if a.check else []
@@ -1445,8 +1441,11 @@ def work(a: argparse.Namespace, host: Host, out, refuse) -> int:
             out.write(f"Setup profile not written: {exc}\n")
             return 1
         out.write(f"Setup profile {a.save_profile}: {state}. It holds choices only, no secret.\n")
-    return init(host, cfg, out, start=not a.no_start, reset_admin=a.reset_admin, reissue=a.reissue_certs,
-                rebuild=a.rebuild, reset_step=a.reset_second_step)
+    try:
+        return init(host, cfg, out, start=not a.no_start, reset_admin=a.reset_admin, reissue=a.reissue_certs,
+                    rebuild=a.rebuild, reset_step=a.reset_second_step)
+    except Unclear as exc:  # somebody edited it meanwhile
+        return refuse(f"{exc} The server was not started; do not start it by hand either before that is done.")
 
 
 if __name__ == "__main__":

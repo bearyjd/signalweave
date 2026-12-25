@@ -36,8 +36,13 @@ name to the certificates (repeatable; the LAN address is always included); `--bi
   Replacing is explicit: `--reissue-certs` (new broker and API certificates, same CA; the stack is restarted),
   `--reset-admin` (a new admin password), `--reset-second-step` ([Lost phone](#lost-phone)), and the old way for a node password (delete `<id>.password`, run again).
 - **One at a time.** An init, and `server_upkeep.py` too, holds a lock on the settings file and the secrets directory from before it reads them until
-  it ends. A second run says that another one is working, changes nothing and ends with status 1. `--check` takes no lock. The locks are files beside the two
-  (`.signalweave.env.lock`, `.secrets.lock`), gone afterwards; one that a killed run left stops nobody.
+  it ends; `init_secrets.py`, run by hand, holds the one on the secrets directory. A second run says that another one is working, changes nothing and ends with
+  status 1. `--check` takes no lock. The locks are names that the Linux kernel keeps, not files: they are gone with the run, also if it is killed. They hold on
+  one computer: do not run two of these from two computers on a shared directory, nor one inside a container and one outside.
+- **The settings file is plain `NAME=value` lines.** The `--env-file` of podman-compose may hold more: spaces around the `=`, `export`, quotes, `${...}`, a
+  comment behind the value. Init, its check, `server_upkeep.py` and `pi_deploy.py` do not guess what such a line would mean to compose: if it has one of the `SW_`
+  names, or a quote that is left open, they name the line and stop. Quotes around the path in `SW_COMMAND_KEY` are fine. Of a name that is there twice the last counts, as
+  with compose. A restore takes a backup with such a line, and says so.
 - **The first admin password** is 24 characters from the operating system's random source. It is handed to the API's account tool on its
   standard input (never a command line, so not in `ps`), stored only as the salted scrypt hash the API always uses, and printed once. If
   standard output is not a terminal (a pipe, a file, a log), no account is made and nothing is printed; run it again in a terminal. It

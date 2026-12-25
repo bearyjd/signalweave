@@ -1025,13 +1025,60 @@ def test_nothing_here_runs_beside_an_init(server, made):
     assert tree(server.tmp) == before
 
 
-def test_a_lock_is_not_in_a_backup_also_if_the_settings_lie_with_the_secrets(server):
+@pytest.mark.parametrize("secrets,env", [("s2", "s2/new.env"), ("s2", "s2/a/b/new.env"), ("a/b/s2", "a/b/s2/new.env"),
+                                         ("a/b/s2", "a/new.env"), ("a/s2", "b/new.env"), ("a/s2", "a/s2.env")])
+def test_a_restore_into_folders_that_are_not_there_yet(server, made, secrets, env):
+    args = ["restore", made, "--project", "second", "--secrets", server.tmp / secrets]
+    before = tree(server.tmp)
+    assert cli(server, *args, "--dry-run", env=env)[0] == 0 and tree(server.tmp) == before
+    with su.si.alone(server.tmp / secrets):
+        assert cli(server, *args, env=env)[0] == 1 and tree(server.tmp) == before
+    code, text = cli(server, *args, "--api-port", 1, env=env)  # a port in use
+    assert code == 1 and "127.0.0.1:1 cannot be used" in text and tree(server.tmp) == before, text
+    code, text = cli(server, *args, env=env)
+    assert code == 0 and "Restore complete" in text, text
+    assert su.si.read_env(server.tmp / env)["SW_SECRETS"] == str(server.tmp / secrets)
+    assert (server.tmp / secrets / "ca.crt").exists()
+    after = tree(server.tmp)
+    code, text = cli(server, *args, env=env)  # what is there is still never written over
+    assert code == 1 and tree(server.tmp) == after
+
+
+def test_a_restore_needs_two_paths_that_a_settings_file_can_have(server, made):
+    before = tree(server.tmp)
+    for secrets, said in (("new.env", "the same path"), ("a #b", "cannot be written"), ("a\nb", "cannot be written")):
+        args = ["restore", made, "--project", "second", "--secrets", server.tmp / secrets]
+        code, text = cli(server, *args, env="new.env")
+        assert code == 1 and said in text and tree(server.tmp) == before, text
+
+
+def test_a_settings_file_that_compose_may_read_otherwise_stops_all_but_a_restore(server, made):
+    env = server.tmp / "signalweave.env"
+    env.write_text(env.read_text() + "export SW_API_BIND=0.0.0.0\n")
+    line, before = len(env.read_text().splitlines()), tree(server.tmp)
+    for args in (["backup"], ["upgrade", "--image", NEW], ["rollback", made]):
+        code, text = cli(server, *args)
+        assert code == 1 and f"Line {line} of the settings file is not written plainly" in text, text
+        assert tree(server.tmp) == before
+
+
+def test_a_backup_with_such_a_line_can_be_restored_and_it_is_said(server, monkeypatch):
+    env = server.tmp / "signalweave.env"
+    env.write_text(env.read_text() + "export SW_API_BIND=0.0.0.0\n")
+    with monkeypatch.context() as mp:  # as a version made it that did not look
+        mp.setattr(su.si, "unclear_line", lambda text: None)
+        assert cli(server, "backup")[0] == 0
+    server.old_volume, server.services = server.volume, {}
+    code, text = restore(server, backups(server)[0])
+    assert code == 0 and "of the settings in the backup is not written plainly" in text, text
+
+
+def test_a_settings_file_that_lies_with_the_secrets_is_in_the_backup(server):
     inside = server.tmp / "secrets" / "own.env"
     inside.write_bytes((server.tmp / "signalweave.env").read_bytes())
     code, text = cli(server, "backup", env="secrets/own.env")
-    assert code == 0 and not [p for p in backups(server)[0].rglob("*") if p.name.endswith(".lock")], text
+    assert code == 0, text
     assert (backups(server)[0] / "secrets" / "own.env").exists()
-    assert not [p for p in server.tmp.rglob("*.lock")]
 
 
 def test_a_restore_without_an_address_chooses_none(server, made):
@@ -1361,8 +1408,6 @@ class Disk:
             how = args[1] if name == "open" and len(args) > 1 else ""
             reads = name == "open" and not (how & os.O_CREAT if isinstance(how, int) else set(how) & set("wax+"))
             reads = reads or name == "mkdir" and os.path.isdir(args[0])
-            if name == "open" and str(args[0]).endswith((".env.lock", ".secrets.lock", ".s2.lock")):
-                reads = True  # there is another way then: test_server_init.py
             if not self.off and not reads:
                 self.writes += 1
                 if self.writes == self.at or self.stays_full and self.writes > self.at:

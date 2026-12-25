@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import random
 import re
 import shlex
 import shutil
@@ -1414,7 +1415,7 @@ def test_a_second_run_at_the_same_time_changes_nothing(tmp_path, monkeypatch, in
     monkeypatch.setattr(si, "write_env", other)
     assert run_main(h, tmp_path, "--host", "10.0.0.5", *ours, start=True)[0] == 0
     assert [code for code, _ in said] == [1, 1, 1] and all("Another setup" in text for _, text in said)
-    assert settings(tmp_path)["SW_API_BIND"] == "10.0.0.5" and not list(tmp_path.rglob("*.lock"))
+    assert settings(tmp_path)["SW_API_BIND"] == "10.0.0.5"
 
 
 @needs_openssl
@@ -1479,7 +1480,7 @@ def test_two_processes_and_the_lock_goes_with_the_one_that_is_killed(tmp_path):
         first.wait()
         assert not (work / "b/s.env").exists()
         done = second()
-        assert done.returncode == 0 and (work / "b/s.env").exists() and not list(work.rglob("*.lock")), done
+        assert done.returncode == 0 and (work / "b/s.env").exists(), done
     finally:
         first.kill()
         first.wait()
@@ -1504,17 +1505,7 @@ def test_only_one_at_a_time_holds_a_lock_that_comes_and_goes(tmp_path):
                 pass
     with ThreadPoolExecutor(6) as ex:
         list(ex.map(work, range(6)))
-    assert max(worst) == 1 and len(got) > 50 and not list(tmp_path.rglob("*.lock"))
-
-
-def test_a_lock_leaves_no_folder_that_it_made_and_is_private(tmp_path):
-    path = tmp_path / "new" / "deeper" / "s.env"
-    with si.alone(path):
-        assert stat.S_IMODE(si.lock_of(path).stat().st_mode) == 0o600
-    assert not list(tmp_path.iterdir())
-    with si.alone(path):
-        path.write_text("made by the run")
-    assert [p.name for p in path.parent.iterdir()] == ["s.env"]
+    assert max(worst) == 1 and len(got) > 50 and not list(tmp_path.iterdir())
 
 
 @needs_openssl
@@ -1528,28 +1519,155 @@ def test_the_advice_names_an_address_only_if_there_is_one_to_name(tmp_path, mqtt
     assert code == 1 and f"--bind {named} --reissue-certs --allow-public-bind" in text
 
 
-def test_a_lock_where_no_file_can_be_made(tmp_path, monkeypatch):
-    env, real = tmp_path / "s.env", os.open
-
-    def full(path, flags, *a, **kw):
-        if flags & os.O_CREAT:
-            raise OSError(28, "No space left on device")
-        return real(path, flags, *a, **kw)
-    env.write_text("")
-    with si.alone(env), pytest.raises(si.Busy):  # one that had room, and one that has not
-        monkeypatch.setattr(os, "open", full)
-        with si.alone(env):
+def test_a_lock_is_nothing_on_the_disk(tmp_path, monkeypatch):
+    """So it needs no room, no right to write and no cleaning up, and it does not make the folder of a new server."""
+    shut, link = tmp_path / "shut", tmp_path / "link"
+    shut.mkdir(0o555)
+    link.symlink_to("new")
+    os.mkfifo(tmp_path / "pipe")
+    monkeypatch.chdir(tmp_path)
+    before = sorted(tmp_path.rglob("*"))
+    for path, same in ((tmp_path / "new/deeper/s.env", Path("link/../new/deeper/s.env")), (shut / "s", shut / "./s"),
+                       (tmp_path / "pipe", Path("pipe")), (tmp_path / "new", link), (Path("/"), Path("//"))):
+        with si.alone(path):
+            for other in (path, same):
+                with pytest.raises(si.Busy), si.alone(other):
+                    pass
+            with si.alone(tmp_path / "another"):
+                assert sorted(tmp_path.rglob("*")) == before
+        with si.alone(same):
             pass
-    with si.alone(env), pytest.raises(si.Busy), si.alone(env):
-        pass
-    with pytest.raises(si.NoLock, match="No space left"), si.alone(tmp_path / "none.env"):
-        pass
+    with pytest.raises(BlockingIOError), si.alone(tmp_path):  # an error of the work itself is not "busy"
+        raise BlockingIOError
+
+
+@needs_openssl
+def test_what_an_earlier_way_of_locking_left_is_in_nobodys_way(tmp_path):
+    (tmp_path / ".secrets.lock").symlink_to("/nowhere/x")
+    (tmp_path / ".signalweave.env.lock").touch(0o000)
     code, text = run_main(FakeHost(tmp_path), tmp_path)
-    assert code == 1 and "No space left" in text and [p.name for p in tmp_path.iterdir()] == ["s.env"]
-    monkeypatch.undo()
-    (tmp_path / "loop").symlink_to("loop")
-    with pytest.raises(si.NoLock), si.alone(tmp_path / "loop" / "s.env"):
-        pass
+    assert code == 0 and "created" in text
+
+
+def test_a_system_that_gives_no_lock_is_a_plain_refusal(tmp_path, monkeypatch):
+    class Refuses(si.socket.socket):
+        def bind(self, address):
+            raise OSError(1, "Operation not permitted")
+    monkeypatch.setattr(si.init_secrets.socket, "socket", Refuses)
+    code, text = run_main(FakeHost(tmp_path), tmp_path)
+    assert code == 1 and "Operation not permitted. Nothing was changed." in text and not list(tmp_path.iterdir())
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write anywhere")
+def test_a_folder_that_cannot_be_written_is_a_plain_refusal(tmp_path):
+    shut = tmp_path / "shut"
+    shut.mkdir(0o555)
+    h = FakeHost(shut)
+    h.writable = si.Host().writable
+    code, text = run_main(h, shut)
+    assert code == 1 and "Traceback" not in text and not list(shut.iterdir())
+
+
+@pytest.mark.parametrize("extra", [["--no-start"], ["--check"], ["--check", "--json"],
+                                   ["--reissue-certs", "--no-start"]])
+def test_a_pipe_as_the_settings_file_is_refused_at_once(tmp_path, extra):
+    os.mkfifo(tmp_path / "pipe")
+    done = subprocess.run([sys.executable, str(ROOT / "scripts/signalweave_init.py"), "--secrets", str(tmp_path / "s"),
+                           "--env-file", str(tmp_path / "pipe"), *extra], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1 and "is not a file" in done.stdout and not done.stderr
+    assert [p.name for p in tmp_path.iterdir()] == ["pipe"]
+    if "--json" in extra:
+        assert str(tmp_path) not in done.stdout and json.loads(done.stdout)
+
+
+@pytest.mark.parametrize("where,said", [("/", "directory of their own"), ("signalweave.env", "directory of their own"),
+                                        ("a #b", "cannot be written"), ("a\nb", "cannot be written"),
+                                        ("${HOME}", "cannot be written"), ("a ", "cannot be written")])
+def test_a_secrets_path_that_cannot_be_used_is_refused_before_anything_is_made(tmp_path, where, said):
+    code, text = run_main(FakeHost(tmp_path), tmp_path, "--secrets", str(tmp_path / where))
+    assert code == 1 and said in text and not list(tmp_path.iterdir())
+
+
+PLAIN = ["SW_API_BIND=0.0.0.0", "SW_API_BIND=", "SW_SECRETS=/a b/it's#1", "SW_IMAGE=$HOME", "# SW_API_BIND = 1",
+         "  # x", "", "   ", "TZ='a b'", 'TZ="a" # b', "MY = 5", "garbage", "export TZ=1", "SW_COMMAND_KEY='/a b/k'",
+         'SW_COMMAND_KEY="/a"', "SW_API_BIND=a\\nb", "TZ=it's"]
+ODD = ["SW_API_BIND = 0.0.0.0", "SW_API_BIND= 0.0.0.0", "SW_API_BIND =0.0.0.0", " SW_API_BIND=0.0.0.0",
+       "SW_API_BIND=0.0.0.0 ", "export SW_API_BIND=0.0.0.0", "SW_API_BIND='0.0.0.0'", 'SW_API_BIND="0.0.0.0"',
+       "SW_API_BIND=0.0.0.0 # all", "SW_API_BIND=${ADDR}", "'SW_API_BIND'=0.0.0.0", "SW_API_BIND", "SW_API_BIND: 1",
+       "\ufeffSW_API_BIND=0.0.0.0", "TZ='a", 'TZ="a', "'TZ", "TZ='a' SW_API_BIND=0.0.0.0", "SW_COMMAND_KEY='/a\\'b'",
+       "SW_COMMAND_KEY='/a' # b", "SW_COMMAND_KEY='", "TZ='${SW_X}'"]
+
+
+@pytest.mark.parametrize("line,odd", [(x, False) for x in PLAIN] + [(x, True) for x in ODD])
+def test_a_settings_file_that_compose_may_read_otherwise_is_refused_with_the_line(tmp_path, line, odd):
+    h, env = FakeHost(tmp_path, own={"10.0.0.5"}), tmp_path / "signalweave.env"
+    text = f"# first\nSW_MQTT_BIND=127.0.0.1\n{line}\nSW_NODE_RATE=5\n"
+    assert si.unclear_line(text) == (3 if odd else None)
+    if not odd:
+        return
+    env.write_text(text)
+    for extra in ([], ["--reissue-certs"], ["--check"], ["--check", "--json"]):
+        code, said = run_main(h, tmp_path, *extra, start=True)
+        assert code == 1 and "Line 3 of the settings file is not written plainly" in said and not h.argv
+        assert "--json" not in extra or json.loads(said) and "0.0.0.0" not in said
+    assert env.read_text() == text and [p.name for p in tmp_path.iterdir()] == [env.name]
+
+
+def test_a_doubled_name_and_the_line_ends_of_windows_are_read_as_compose_does(tmp_path):
+    env = tmp_path / "s.env"
+    env.write_bytes(b"SW_API_BIND=127.0.0.1\r\nSW_NODE_RATE=5\r\nSW_API_BIND=0.0.0.0\r\n")
+    assert si.read_env(env) == {"SW_API_BIND": "0.0.0.0", "SW_NODE_RATE": "5"}
+    env.write_bytes(b"SW_NODE_RATE=5\x0bSW_API_BIND=0.0.0.0\n")  # no end of a line
+    assert "SW_API_BIND" not in si.read_env(env)
+    si.set_env_value(env, "SW_TIMEZONE", "UTC")
+    assert "SW_API_BIND" not in si.read_env(env)
+
+
+def test_what_is_let_through_is_what_compose_reads(tmp_path, monkeypatch):
+    """Against the parser itself, with the lines above and pieces of them in any order."""
+    monkeypatch.setattr(sys, "path", [*sys.path, "/usr/lib/python3/dist-packages"])  # where podman-compose has it
+    dotenv = pytest.importorskip("dotenv")
+    rng, seen, env = random.Random(7), 0, tmp_path / "s.env"
+    bits = ["SW_A", "SW_B", "TZ", "=", "=", " ", "\t", "'", '"', "#", " #", "${SW_A}", "$", "\\", "1", "x", "export ",
+            "\n", "\n", "\r\n", "\r", "\x0b", "\x85", "\ufeff", ":"]
+    texts = [f"{a}\n{b}\n" for a in PLAIN + ODD for b in PLAIN + ODD]
+    texts += ["".join(rng.choice(bits) for _ in range(rng.randint(2, 14))) for _ in range(30000)]
+    for text in texts:
+        env.write_bytes(text.encode())
+        try:
+            ours = si.read_env(env)
+        except si.Unclear:
+            continue
+        theirs = dotenv.dotenv_values(env)
+        ours, theirs = ({k: v for k, v in d.items() if k.startswith("SW_")} for d in (ours, theirs))
+        if key := ours.get("SW_COMMAND_KEY"):
+            ours["SW_COMMAND_KEY"] = key.strip("'\"")
+        assert ours == theirs, repr(text)
+        seen += bool(ours)
+    assert seen > 200
+
+
+@needs_openssl
+def test_a_file_that_is_edited_into_an_odd_one_during_the_run_does_not_start_the_server(tmp_path, monkeypatch):
+    h, env, real = FakeHost(tmp_path), tmp_path / "signalweave.env", si.write_env
+
+    def editor(*a, **kw):
+        got = real(*a, **kw)
+        env.write_text(env.read_text() + "export SW_API_BIND=0.0.0.0\n")
+        return got
+    monkeypatch.setattr(si, "write_env", editor)
+    code, text = run_main(h, tmp_path, start=True)
+    assert code == 1 and "The server was not started" in text and not any("up" in a for a in h.argv)
+
+
+@needs_openssl
+def test_the_terminal_says_too_that_a_certificate_lacks_a_name(tmp_path):
+    h = FakeHost(tmp_path, own={"8.8.4.4", "10.0.0.5"})
+    assert run_main(h, tmp_path, "--host", "10.0.0.5")[0] == 0
+    assert "certificate_missing_name" not in run_main(h, tmp_path, "--check", "--host", "10.0.0.5")[1]
+    (tmp_path / "signalweave.env").write_text("SW_MQTT_BIND=8.8.4.4\nSW_API_BIND=8.8.4.4\n")
+    text = run_main(h, tmp_path, "--check")[1]
+    assert "a certificate lacks one of these names (certificate_missing_name)" in text and "needs --allow" in text
 
 
 @needs_openssl

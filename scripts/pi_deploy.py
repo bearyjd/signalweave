@@ -32,6 +32,7 @@ from pathlib import Path
 
 import fetch_model
 import pi_install
+import signalweave_init
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = ROOT / "models" / pi_install.MODEL
@@ -45,11 +46,13 @@ RESTART_DUE = ".broker-restart"  # as in signalweave_init.py: accounts were made
 
 
 def server_settings(path: Path) -> dict[str, str]:
-    """The KEY=VALUE lines of the settings file; empty if there is none."""
+    """The settings, by the reader of the server's own scripts; empty if there is no such file."""
     if not path.is_file():
         return {}
-    pairs = (line.split("=", 1) for line in path.read_text().splitlines() if "=" in line and line[:1] != "#")
-    return {key.strip(): value.strip() for key, value in pairs}
+    try:
+        return signalweave_init.read_env(path)
+    except signalweave_init.Unclear as exc:
+        raise ValueError(f"{path}: {exc}") from None
 
 
 def server_address(known: dict[str, str]) -> str | None:

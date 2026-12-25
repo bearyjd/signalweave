@@ -16,19 +16,64 @@ from __future__ import annotations
 
 import argparse
 import base64
+import errno
+import fcntl
 import hashlib
 import ipaddress
 import json
 import os
 import re
 import secrets
+import socket
 import stat
 import subprocess
 import tempfile
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 NODE_RE = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
 on_install = None  # called with (path, what was there, what was made) for each file; `server_upkeep.py` can undo it
+
+
+class Busy(RuntimeError):
+    """Another run changes this server now."""
+
+
+class NoLock(RuntimeError):
+    """The system gives no lock, with its reason."""
+
+
+@contextmanager
+def alone(path: Path):
+    """Hold the only right to change what is at `path` (it need not exist yet), or raise Busy at once. For whatever
+    changes a server: signalweave_init.py, server_upkeep.py and this script when it is run by hand.
+
+    The lock is a name that the kernel keeps (an abstract socket; nothing listens on it), not a file: it is gone with
+    the process, however that ends, and so there is nothing to make, to open, to clean up or to be left. Commands that
+    are started do not hold it. It holds on this computer, for every user,
+    between processes of one network namespace."""
+    name = hashlib.sha256(os.fsencode(os.path.realpath(path))).hexdigest()  # every user can list these names
+    with socket.socket(socket.AF_UNIX) as held:
+        try:
+            held.bind(f"\0signalweave-{name}")
+        except OSError as exc:
+            if exc.errno == errno.EADDRINUSE:
+                raise Busy from None
+            raise NoLock(exc.strerror) from None
+        fd = None
+        try:
+            if os.path.isdir(path):  # an upkeep of an older version, from another source tree, locks the secrets so
+                with suppress(PermissionError):
+                    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+            if fd is not None:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise Busy from None
+            yield
+        finally:
+            if fd is not None:
+                os.close(fd)
 
 
 def openssl(*args: str) -> None:
@@ -238,9 +283,16 @@ def main() -> None:
     ap.add_argument("--host", action="append", default=[], help="extra DNS name or IP for the certificates")
     ap.add_argument("--revoke", action="append", default=[], help="remove a node's access")
     a = ap.parse_args()
-    for node in a.revoke:
-        revoke(a.dir, node)
-    init(a.dir, a.node or ([] if a.revoke else ["node-a"]), a.host)
+    try:
+        with alone(a.dir):
+            for node in a.revoke:
+                revoke(a.dir, node)
+            init(a.dir, a.node or ([] if a.revoke else ["node-a"]), a.host)
+    except Busy:
+        raise SystemExit("A setup, or a backup, upgrade or restore, is working on this server now. Nothing was "
+                         "changed. Run this again when it is done.") from None
+    except NoLock as exc:
+        raise SystemExit(f"{a.dir} cannot be locked: {exc}. Nothing was changed.") from None
     print(f"secrets written to {a.dir}/ (never commit this directory)")
 
 

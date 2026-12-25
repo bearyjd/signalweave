@@ -468,7 +468,10 @@ class Upkeep:
             raise Stop(f"There is no settings file {self.env_file}. Give its path with --env-file; for an install made "
                        "by hand, scripts/signalweave_init.py --no-start writes one and keeps existing secrets. "
                        "Nothing was changed.")
-        return si.read_env(self.env_file)
+        try:
+            return si.read_env(self.env_file)
+        except si.Unclear as exc:
+            raise Stop(f"{self.env_file}: {exc}") from None
 
     def secrets_dir(self, env: dict[str, str]) -> Path:
         path = self.root / os.path.expanduser(env.get("SW_SECRETS", "secrets"))
@@ -671,7 +674,7 @@ class Upkeep:
         out = []
         for path in sorted(secrets.rglob("*")):
             info = path.lstat()
-            if stat.S_ISDIR(info.st_mode) or path.name == si.lock_of(self.env_file).name:  # if that file is in here
+            if stat.S_ISDIR(info.st_mode):
                 continue
             if not stat.S_ISREG(info.st_mode):
                 raise Stop("The secrets directory holds a link or a special file. Replace it with a plain file (or "
@@ -1314,7 +1317,8 @@ class Upkeep:
         self.need_podman()
         source, secrets = source.absolute(), secrets.absolute()
         manifest = self.read_backup(source)
-        kept = si.read_env(source / SETTINGS)
+        text = (source / SETTINGS).read_text()
+        kept = si.pairs(text)
         self.refuse_postgres(kept)
         if self.containers() or self.ask("volume", "inspect", self.volume) is not None:
             raise Stop(f"The project {self.project} has containers or data already, and a restore never writes over "
@@ -1326,7 +1330,12 @@ class Upkeep:
                            "Nothing was changed." + (
                                f"\nIt is what a restore that did not finish left. To remove it: "
                                f"{self.remove_line([secrets])}" if (path / UNFINISHED).exists() else ""))
+        if not si.fits(secrets):
+            raise Stop(si.NO_PLACE)
         env, notes = self.moved_paths(kept, secrets, manifest)
+        if line := si.unclear_line(text):  # a backup must not become useless for that
+            notes.append(f"Line {line} of the settings in the backup is not written plainly, and compose may read it "
+                         f"otherwise than this program. Look through {self.env_file} before the next upgrade.")
         env |= moved | {"SW_SECRETS": str(secrets)}
         for bind, port, default in (("SW_MQTT_BIND", "SW_MQTT_PORT", 8883), ("SW_API_BIND", "SW_API_PORT", 8443)):
             if start and not self.host.port_free(env.get(bind, "127.0.0.1"), int(env.get(port, default))):
@@ -1612,6 +1621,8 @@ def act(work: Upkeep, a: argparse.Namespace) -> int:
     # the line that says that the address was chosen, or a certificate reissue would go by the default route
     moved = {"SW_API_BIND": a.bind, "SW_MQTT_BIND": a.bind, si.CHOSEN: a.bind, "SW_API_PORT": a.api_port,
              "SW_MQTT_PORT": a.mqtt_port}
+    if os.path.realpath(a.secrets) == os.path.realpath(work.env_file):
+        raise Stop("--secrets and --env-file are the same path. Give two. Nothing was changed.")
     with work.alone(a.secrets):
         return work.restore(a.backup, a.secrets, a.image, {k: str(v) for k, v in moved.items() if v is not None},
                             not a.no_start)
