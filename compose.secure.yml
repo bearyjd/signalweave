@@ -20,7 +20,10 @@ x-app: &app
 
 x-broker: &broker
   <<: *hardening
-  image: docker.io/library/eclipse-mosquitto:2@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
+  # SW_BROKER_IMAGE and SW_PULL=never are written by an install from a bundle (ADR-0040). Not on the services with a build
+  # section: there every value of pull_policy changes what Docker does. A new pin: also broker-images.txt.
+  image: ${SW_BROKER_IMAGE:-docker.io/library/eclipse-mosquitto:2@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4}
+  pull_policy: ${SW_PULL:-missing}
   user: "1883:1883"
   # /etc/mosquitto paths are required by Ubuntu's AppArmor profile (docs/DEPLOYMENT.md)
   command: ["/usr/sbin/mosquitto", "-c", "/etc/mosquitto/mosquitto.conf"]
@@ -142,6 +145,7 @@ services:
     <<: *hardening
     profiles: ["monitoring"]
     image: docker.io/prom/prometheus:latest@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    pull_policy: ${SW_PULL:-missing}
     command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus"]
     ports: ["127.0.0.1:9090:9090"]
     volumes:
