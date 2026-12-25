@@ -781,7 +781,8 @@
   `tests/test_storage_faults.py`; drills `edge-spool-full`, `edge-disk-full`, `edge-spool-damaged`.
 - [ ] A deletion by type prefix is audited as `prefix: true`, so it cannot be repeated exactly after a restore. Decide whether the audit record may
   keep the prefix.
-- [x] Account changes (add, delete, role, password) are in the audit log (`account.*`), if the command on the server can reach the events database.
+- [x] Account changes made with the command (added, deleted, password, role, limited, places, unlimited) are in the audit log (`account.*`), if it can
+  reach the events database. A restored accounts file is still compared by hand (docs/PI-OPERATIONS.md): an older version records none.
 - [ ] Accounts limited to places (ADR-0041): next Overview, Activity and the report; then a dialog for the admin and a warning in the zone editor before
   a given name is used again; alerts and tokens by place when somebody asks. PostgreSQL: tests exist, see the pull request for what was run.
 - [ ] `needs_detector` in `/api/summary` looks at all cameras, also those that show a viewer no zone. To see it: one camera whose `sensor.adapter`

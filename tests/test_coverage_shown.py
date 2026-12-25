@@ -901,7 +901,10 @@ def test_a_report_for_operators_only_changes_no_answer_about_a_simulated_camera(
     assert seen() == before
     [entry] = [e for e in cameras.load(site.core)["cameras"] if e["node"] == "n2"]
     assert not entry["described"]
-    site.beats(3, 3, sensor="other", node="n2", synthetic=True)  # a viewer may read this one
+    # a viewer may read this one, but not every viewer: one may see only some places (ADR-0041)
+    site.beats(3, 3, sensor="other", node="n2", synthetic=True)
+    assert seen() == before
+    site.beats(3, 3, sensor="sim", node="n2", synthetic=True)
     site.look(5)
     assert next(e for e in cameras.load(site.core)["cameras"] if e["sensor"] == "sim")["described"]
 
@@ -952,11 +955,12 @@ def test_a_camera_that_was_failing_long_before_the_list_was_made_is_described(si
 def test_a_report_of_the_same_instant_does_not_complete_a_description(site):
     """A node gives all reports of one round the same stamp, so zones of this one may still be on their way."""
     site.beats(0, 0.5)
-    site.beats(0, 1, sensor="yard")
     site.describe(1, "Drive")
+    site.beats(1, 1)
+    site.beats(1.02, 1.02, sensor="yard")  # nor does one of another camera
     site.look(1.1)
     assert not next(e for e in cameras.load(site.core)["cameras"] if e["sensor"] == "porch")["described"]
-    site.beats(1.05, 1.05, sensor="yard")
+    site.beats(1.05, 1.05)
     site.look(1.2)
     assert next(e for e in cameras.load(site.core)["cameras"] if e["sensor"] == "porch")["described"]
 

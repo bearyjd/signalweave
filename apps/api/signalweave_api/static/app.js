@@ -769,15 +769,20 @@ function sayPlaces({ given, shown }) {
     given > shown.length ? `You were given ${places(given)}; ${given - shown.length} cannot be shown now. Ask an admin.` : ""].filter(Boolean).join(" ");
 }
 function drawPlaces() {
-  $("#placesnote").hidden = !me?.places;
-  $("#placesnote").textContent = me?.places ? sayPlaces(me.places) : "";
+  const says = me?.places ? sayPlaces(me.places) : "";
+  $("#placesnote").hidden = !says;
+  if ($("#placesnote").textContent !== says) $("#placesnote").textContent = says;  // it is read out when set
 }
 async function refreshPlaces() {
   const mine = session, n = ++frGen;
   clearTimeout(frTimer);
   try {
-    const { places } = await api("/api/me");
-    if (mine === session && n === frGen && places) { me.places = places; drawPlaces(); answering(null); }
+    const now = await api("/api/me");
+    if (mine !== session || n !== frGen) return;
+    if (now.name !== me.name || !now.places) return location.reload();  // somebody signed in in another tab
+    me.places = now.places;
+    drawPlaces();
+    answering(null);
   } catch (e) { if (!(e instanceof SignedOut) && n === frGen) answering(e.message); }
   if (mine === session && n === frGen) frTimer = setTimeout(() => refreshFirstRun().catch(unlessSignedOut), FIRST_RUN_MS);
 }

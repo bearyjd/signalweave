@@ -77,6 +77,7 @@ EVERYTHING = LISTED + SOON_GONE
 # what the adapters of this repository send, by the name with which they describe themselves
 ADAPTERS = {"camera": "vision", "sim-vision": "vision", "spectrum": "rf", "sim-sdr": "rf", "gpsd": "gps",
             "sim-gps": "gps", "sim-weather": "weather", "presence": "presence"}
+IN_PLACES = ("contact.", "vision.")  # what counts in `Places`: see `service._in_zones`
 
 
 def counts(types: tuple[str, ...], kind: str) -> bool:
@@ -588,6 +589,9 @@ class _Reader:
         self.what = _what(scope.types)
         if self.viewer:  # that there are such events is not for a viewer
             scope = replace(scope, types=tuple(t for t in scope.types if not t.startswith(cameras.OPERATOR_TYPES)))
+        self.limited = isinstance(scope.viewer_zones, Places)
+        if self.limited:  # nothing else counts in one of these (`_in_zones`), so nothing else can be missing
+            scope, self.whole = replace(scope, types=tuple(t for t in scope.types if t.startswith(IN_PLACES))), False
         self.core, self.since, self.until, self.now, self.scope = core, since, until, now, scope
         self.of_cameras = scope.sensors is None and (
             not scope.others or any(t.startswith(("vision", "sensor", "audit", "node")) for t in scope.types))
@@ -596,7 +600,7 @@ class _Reader:
         self.names: dict[Key, Key] = {named(*pair): pair for pair in self._once(("sensors",), core._sensors)
                                       if not (self.viewer and pair[0] in self.forgotten)}
         self.listed = cameras.load(core)
-        if isinstance(scope.viewer_zones, Places):
+        if self.limited:
             self._only_those_of(scope.viewer_zones)
         self.found: dict[Key, _Sensor] = {}
         self.sent: dict[Key, set[str] | None] = {}
@@ -617,7 +621,7 @@ class _Reader:
     def _some_not_shown(self, zone: str | None) -> bool:
         """Whether a place of a limited account that this is about cannot be shown now. A count without it is not
         complete, and must not look so."""
-        return isinstance(self.scope.viewer_zones, Places) and any(
+        return self.limited and any(
             zone in (None, redact(place)[:64]) and self._named_by_filter(named(node, sensor))
             for node, sensor, place in self.scope.viewer_zones.missing)
 
@@ -673,6 +677,9 @@ class _Reader:
 
     def _types_of(self, s: _Sensor, *, maybe: bool) -> tuple[str, ...]:
         """What is counted of this one. `maybe`: also what it may have sent, if nothing tells what it sends."""
+        if self.limited:  # a deletion of what it does not send is about something else, and not to be told
+            sends = {"vision" if s.entry else "contact", *(self._sends(s.key) or ())}
+            return tuple(t for t in self.scope.types if t.split(".")[0] in sends)
         if not self.whole:
             return self.scope.types
         sends = self._sends(s.key)

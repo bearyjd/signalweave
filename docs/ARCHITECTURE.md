@@ -2226,14 +2226,15 @@ what was not given, 16 of 18 viewer requests gave different answers with only th
    renamed zone is not given. One that is masked or gone is not shown, and is again when viewers are shown it.
 2. *Only viewers can be limited.* To the code they stay viewers, with `places` beside the role: many rules ask `role != "viewer"` for "no limit", so a new role would have opened them.
 3. *A route is shut unless it is opened*, as for tokens (ADR-0033). `require` refuses a limited account; `limited=True` opens a route, which then answers with `allowed` or only about the account.
+   The session, the role and the places are one statement (`AuthStore.who`). With two, a request that ran while the account was deleted answered as for an ordinary viewer. The token says whether a session is limited, so no missing row can lift the limit.
 4. *A type of its own.* `allowed` returns `Places` for such an account, not the bare list of zones. Then only `vision.` and `contact.` events of these places count, and what names no zone does not.
-   The coverage starts with only the sensors of these places. A cache cannot take it for a viewer's answer with the same zones.
+   The coverage starts with only the sensors of these places, and of each only what it sends: a deletion of weather data is no gap of a camera, and is not told. A cache cannot take it for a viewer's answer with the same zones.
 5. *What cannot be shown is said.* If a place that was given is not shown now, the list is "not certain", not complete. The page says how many were given and how many cannot be shown.
 6. *An older version must not let the account in.* It would ignore the new tables and show everything. So the stored password hash is inverted, byte for byte, and the session is stored under another key: the
    older version answers 401 and leaves everything as it is. **The seal is against an older program's ignorance, and not against a person who has the file**, who can invert it back. It is
    reversible so that ending the limit gives the account back with the same password.
 7. *A mismatch shuts.* A session counts only if it is of the kind that the account is. A password that an older version set does not fit until an admin sets a new one, or ends the limit.
-   What an admin changes is one transaction, and it ends the sessions of the account.
+   What an admin changes is one transaction, and it ends the sessions of the account. The command, the account list and the audit log (`auth.shut`) name an account that is shut.
 8. *Only what viewers are shown now can be given*, so that a typing mistake does not wait for a zone of that name. Changes to accounts and places made with the command are in the audit log.
 
 **Owner to confirm**
@@ -2252,7 +2253,9 @@ what was not given, 16 of 18 viewer requests gave different answers with only th
 **Rejected.** *A new role word in `users`:* the older snapshot tool refuses such a file, so a rollback would put the older accounts back, without the limit. *Hiding in the page only. Rights to a whole
 camera or node, or a list of what is hidden:* the next zone would show by itself. *Tying the right to the shape:* every small correction would empty the account. *A filter over the finished answer:* it cannot mend a total.
 
-**Limits.** Places next to each other tell of each other: who enters the yard came through the gate. A deletion for the whole site shows as a gap in the coverage. How long an answer takes is not hidden. Home Assistant, alerts that are sent and
+**Limits.** Places next to each other tell of each other: who enters the yard came through the gate. A deletion for the whole site shows as a gap in the coverage, and so does a restore after
+which `restore.carried` says that deletions or refusals were lost: the record does not say of what. In the lab profile alone, `reference()` follows the newest arrival of any sensor if that is over an hour ahead, so there the end of the time told can
+come from a hidden one. How long an answer takes is not hidden. Home Assistant, alerts that are sent and
 `/metrics` know no accounts. A backup from before the limit brings full access back, as with any older role.
 
 **Cost of reversing.** Low while few accounts are limited: `places NAME --unlimited` for each gives it back as it was. The tables may stay.

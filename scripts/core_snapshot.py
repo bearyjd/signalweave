@@ -720,7 +720,8 @@ def main():
     if args.action == "carry" and args.accounts:
         parser.error("carry is for the core database")
     if args.action == "changes" and args.accounts:
-        parser.error("account changes are not audited: compare the account list by hand")
+        parser.error("the accounts file has no log of its own: compare the account list by hand, and see the audit log "
+                     "of the core database for account.*")
     if args.full and args.action != "changes":
         parser.error("--full is for changes")
     if args.pause_alerts and (args.action != "restore" or args.accounts):

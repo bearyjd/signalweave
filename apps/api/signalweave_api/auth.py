@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
 import secrets
 import sqlite3
@@ -24,6 +25,10 @@ MUST_STEP = f"(CASE {RULE} WHEN 'nobody' THEN 0 WHEN 'admins' THEN u.role='admin
 # so it must not let such an account in: its password hash is stored inverted, and its sessions under another key.
 LIMITED = "EXISTS(SELECT 1 FROM limited l WHERE l.name=u.name)"
 LIMITED_TOKEN = "lim."
+EVERYWHERE = "everywhere"  # the places of an account that is not limited. Never None: so nothing missing means this
+# an older version has set its password, or made it anew: nobody can sign in until an admin decides
+SHUT = "EXISTS(SELECT 1 FROM limited l WHERE l.name=u.name AND l.salt<>u.salt)"
+GIVEN = "(SELECT json_group_array(json_array(p.node, p.sensor, p.place)) FROM places p WHERE p.name=u.name)"
 STARTED = ("CREATE TABLE IF NOT EXISTS second_step_started (name TEXT PRIMARY KEY, secret BLOB NOT NULL,"
            " at REAL NOT NULL, tries INTEGER NOT NULL, session TEXT NOT NULL)")
 
@@ -118,7 +123,7 @@ class AuthStore:
             if not db.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone():
                 forget_step(db, name)  # of an account that an older version deleted: nobody could sign in to this one
                 forget_limit(db, name)
-            limited = limited or self.places_of(name, db) is not None
+            limited = limited or self._limited(db, name)
             if limited and role != "viewer":
                 raise ValueError("only a viewer can be limited to places: take the limit away first")
             # the second step stays: a lost password must not remove it. But who tried codes with the old one is out
@@ -139,12 +144,23 @@ class AuthStore:
             forget_step(db, name)
             forget_limit(db, name)
 
-    def places_of(self, name: str, db: sqlite3.Connection | None = None) -> frozenset[tuple[str, str, str]] | None:
-        """(node, sensor, place) that a limited account was given, none perhaps. None: it is not limited."""
+    @staticmethod
+    def _limited(db: sqlite3.Connection, name: str) -> bool:
+        """Only within a transaction that writes: an account that is gone is not limited either."""
+        return bool(db.execute("SELECT 1 FROM limited WHERE name=?", (name,)).fetchone())
+
+    def places_of(self, name: str, db: sqlite3.Connection | None = None) -> frozenset[tuple[str, str, str]] | str:
+        """(node, sensor, place) that a limited account was given, none perhaps, or `EVERYWHERE`. LookupError: there is
+        no such account."""
         with nullcontext(db) if db else self._db() as db:
-            if not db.execute("SELECT 1 FROM limited WHERE name=?", (name,)).fetchone():
-                return None
-            return frozenset(db.execute("SELECT node, sensor, place FROM places WHERE name=?", (name,)))
+            row = db.execute(f"SELECT {LIMITED}, {GIVEN} FROM users u WHERE name=?", (name,)).fetchone()
+        if not row:
+            raise LookupError(name)
+        return frozenset(map(tuple, json.loads(row[1]))) if row[0] else EVERYWHERE
+
+    def shut(self, name: str) -> bool:
+        with self._db() as db:
+            return bool(db.execute(f"SELECT 1 FROM users u WHERE name=? AND {SHUT}", (name,)).fetchone())
 
     def attempt(self, ip: str, name: str) -> bool:
         """Count a login attempt; False if this caller is over a limit. Recorded before the password is
@@ -189,7 +205,7 @@ class AuthStore:
     def open_session(self, db: sqlite3.Connection, name: str, password: bytes | None, *, stepped: bool) -> str | None:
         """A session token, or None if the password was changed meanwhile. `stepped`: a second step was shown."""
         db.execute("DELETE FROM sessions WHERE expires<?", (time.time(),))
-        token = (LIMITED_TOKEN if self.places_of(name, db) is not None else "") + secrets.token_urlsafe(32)
+        token = (LIMITED_TOKEN if self._limited(db, name) else "") + secrets.token_urlsafe(32)
         if not db.execute("INSERT INTO sessions SELECT ?, name, ? FROM users WHERE name=? AND salt=?",
                           (session_key(token), time.time() + SESSION_S, name, password)).rowcount:
             return None
@@ -207,17 +223,28 @@ class AuthStore:
             return self.open_session(db, name, now, stepped=False)
 
     def session(self, token: str, db: sqlite3.Connection | None = None) -> tuple[str, str] | None:
-        """(name, role) for a live session. Role is read fresh so demotion applies at once. The one place that decides
-        whether a session counts: with a second step, or a rule that asks for one, only one that was made with it. So it
-        does not matter who made the others, and when: an older version, or this one before that. The same for one that
-        was made before the account was limited, or while it was. `db`: to ask inside a transaction."""
+        """(name, role) for a live session. What is answered to it may depend on more: see `who`."""
+        found = self.who(token, db)
+        return found and found[:2]
+
+    def who(self, token: str, db: sqlite3.Connection | None = None
+            ) -> tuple[str, str, frozenset[tuple[str, str, str]] | str] | None:
+        """(name, role, places) for a live session, the places as `places_of` has them. All of it is one statement: with
+        a second one the account may be gone or no longer limited in between. And the token says whether it is limited:
+        no row that is missing can make a limited session one that sees everything. Role is read fresh so demotion
+        applies at once. The one place that decides whether a session counts: with a second step, or a rule that asks
+        for one, only one that was made with it. So it does not matter who made the others, and when: an older version,
+        or this one before that. The same for one that was made before the account was limited, or while it was.
+        `db`: to ask inside a transaction."""
+        limited = token.startswith(LIMITED_TOKEN)
         with nullcontext(db) if db else self._db() as db:
-            return db.execute(
-                "SELECT u.name, u.role FROM sessions s JOIN users u ON u.name=s.name "
+            row = db.execute(
+                f"SELECT u.name, u.role, {GIVEN} FROM sessions s JOIN users u ON u.name=s.name "
                 f"WHERE s.token_hash=? AND s.expires>? AND {LIMITED}=? "
                 "AND (EXISTS(SELECT 1 FROM stepped t WHERE t.token_hash=s.token_hash)"
                 f" OR NOT ({HAS_STEP} OR {MUST_STEP}))",
-                (session_key(token), time.time(), token.startswith(LIMITED_TOKEN))).fetchone()
+                (session_key(token), time.time(), limited)).fetchone()
+        return row and (*row[:2], frozenset(map(tuple, json.loads(row[2]))) if limited else EVERYWHERE)
 
     def logout(self, token: str) -> None:
         with self._db() as db:

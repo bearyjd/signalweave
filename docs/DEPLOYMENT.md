@@ -580,12 +580,16 @@ podman exec signalweave_api_1 python -m signalweave_api.users places guest --unl
 ```
 
 - `--add` on an ordinary viewer limits it. Every change signs the account out everywhere. A new password keeps the limit. An account that is limited cannot become an operator or admin before `--unlimited`.
+- A command that would change nothing signs nobody out. Taking away a place that the account does not have is an error. If the events database cannot be read, `places NAME` lists what was given, says that it was not checked, and ends with status 1.
 - Only what viewers are shown at that moment can be given: a new camera has to report first, and a masked zone cannot be.
 - **A new or renamed zone is not shown until you give it.** A place that is masked or gone is not shown, and is again when it comes back under the same name on the same camera. So **do not use the name again
   for another place**: the account would see that one.
 - What it does not hide: places next to each other tell of each other, a zone over the whole picture is the whole camera, and files and pictures of the screen stay where they are. Whoever has an operator's or
   admin's account, the server or a backup sees everything. Alerts on a phone, Home Assistant and `/metrics` are for the whole server.
-- **While a version from before this runs, such an account cannot sign in.** `rollback` says so. Do not give it a new password there: with it, it would see everything. After the next upgrade it works again.
+- **While a version from before this runs, such an account cannot sign in.** `rollback` says so. After the next upgrade it works again, **if that version did not touch the account.** Do not give
+  it a new password there, and do not delete it and make it anew: with that password it sees everything there, and after the upgrade **nobody can sign in as it** until you decide. `places NAME`, `second-steps` and the list under
+  Admin say so, and the audit log records each try as `auth.shut`. For the same person, `add NAME` sets a new password and keeps the places, which it prints: take away what a new person of that name is not to see. `places NAME --unlimited`
+  lets the account in with the password it has, and everything that its role sees.
 
 ## API tokens for your own tools (experimental)
 With a token a tool of yours reads from the API without an account (ADR-0033). It can only read. Tested with made-up data and `curl`-like requests, not

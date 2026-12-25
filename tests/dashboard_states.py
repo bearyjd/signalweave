@@ -29,7 +29,7 @@ PASSWORD = "correct horse battery"
 KINDS = ("empty", "simulated", "real", "gaps", "dark", "count")
 DAYS = 35
 # accounts that see only the places they were given (ADR-0041)
-GUESTS = {"guest": [("porch", "porch-cam", "Drive")], "guest-none": [],
+GUESTS = {"guest": [("porch", "porch-cam", "Drive")], "guest-none": [], "guest-shut": [],
           "guest-two": [("porch", "porch-cam", "Drive"), ("porch", "porch-cam", "Pool")]}
 
 
@@ -49,6 +49,8 @@ def seed(kind: str, db: str) -> None:
     for name, places in GUESTS.items():
         store.set_user(name, PASSWORD, "viewer", limited=True)
         Limits(store).change(name, places)
+    with store._db() as accounts:  # as an older version sets a password
+        accounts.execute("UPDATE users SET salt=x'00' WHERE name='guest-shut'")
     now = datetime.now(timezone.utc).replace(microsecond=0)
     if kind == "simulated":
         from signalweave_sim import Scenario, run_scenario
@@ -1368,8 +1370,12 @@ def limited_accounts(browser, url: str) -> None:
               (rows == 0) == (name == "guest-none"), rows)
         over = page.evaluate("document.documentElement.scrollWidth - innerWidth")
         check(f"{name}: fits a phone", over <= 0, over)
+        page.evaluate("""() => { window.said = 0;
+            new MutationObserver((all) => { window.said += all.length; }).observe(
+                document.querySelector("#placesnote"), { childList: true, characterData: true, subtree: true }); }""")
         page.evaluate("refreshFirstRun()")  # what runs every minute
         page.wait_for_timeout(300)
+        check(f"{name}: a screen reader is not told the same again", page.evaluate("window.said") == 0)
         check(f"{name}: asks for nothing that is refused", not refused, refused or "")
         if os.environ.get("SW_SHOTS"):
             page.screenshot(path=f"{os.environ['SW_SHOTS']}/state-{name}.png")
@@ -1381,10 +1387,22 @@ def limited_accounts(browser, url: str) -> None:
             check("limited: the next account has all its views and no such line",
                   page.locator("#placesnote").is_hidden() and page.locator("#tabs button:visible").count() == 4)
         page.context.close()
+    context = browser.new_context()  # two tabs, and somebody else signs in in the second
+    page, other = context.new_page(), context.new_page()
+    sign_in(page, url, "guest")
+    page.wait_for_selector("#histstatus:not(:empty)")
+    context.clear_cookies()
+    sign_in(other, url, "admin")
+    page.evaluate("refreshFirstRun()")
+    page.wait_for_function("() => document.querySelector('#whoname').textContent === 'admin (admin)'")
+    check("limited: a page whose session is another person's now starts anew",
+          page.locator("#placesnote").is_hidden() and page.locator("#tabs button:visible").count() > 1)
+    context.close()
     page = browser.new_context().new_page()
     sign_in(page, url, "admin")
     tab(page, "Admin", "#accounts td")
     said = page.locator("#accounts").inner_text()
+    check("admin: the account list says who cannot sign in", said.count("Cannot sign in: look at it") == 1, said)
     check("admin: the account list says who is limited",
           "viewer, only 1 place" in said and "viewer, only 2 places" in said and "viewer, only 0 places" in said, said)
     page.context.close()

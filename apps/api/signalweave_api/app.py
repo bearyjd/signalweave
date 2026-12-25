@@ -91,7 +91,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import secondstep
 from . import tokens as tokens_module
-from .auth import ROLES, SESSION_S, AuthStore
+from .auth import EVERYWHERE, ROLES, SESSION_S, AuthStore
 from .cursors import BadCursor, Cursors
 from .exporting import FORMATS, ClosingStream, as_csv, coverage_rows, jsonl, report_csv
 from .secondstep import SecondStep, Wrong, is_app_code
@@ -284,19 +284,18 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         def check(request: Request):
             if carried(request.headers):
                 raise HTTPException(401, NO_TOKEN)
-            who = auth.session(request.cookies.get(COOKIE, ""))
+            who = auth.who(request.cookies.get(COOKIE, ""))
             if not who:
                 raise HTTPException(401, "not signed in")
             request.state.signed_in = True
-            name, have = who
+            name, have, places = who
             if ROLES.index(have) < ROLES.index(role):
                 raise HTTPException(403, f"requires {role}")
-            places = auth.places_of(name)
-            if places is not None and not limited:
+            if places is not EVERYWHERE and not limited:
                 raise HTTPException(403, "this account sees only the places it was given, and this is not part of them")
             if request.method not in ("GET", "HEAD") and request.headers.get("x-signalweave") != "1":
                 raise HTTPException(403, "missing X-SignalWeave header")
-            return {"name": name, "role": have, **({} if places is None else {"places": places})}
+            return {"name": name, "role": have, "places": places}
         return check
 
     viewer, operator, admin = require("viewer"), require("operator"), require("admin")
@@ -333,7 +332,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 raise HTTPException(403, f"requires a token with the {role}'s view")
             if events and not token["events"]:
                 raise HTTPException(403, "requires a token that may read single events")
-            return {"name": f"token:{token['name']}", "role": token["view"], "token": token["id"],
+            return {"name": f"token:{token['name']}", "role": token["view"], "places": EVERYWHERE, "token": token["id"],
                     "events": token["events"]}
         return check
 
@@ -401,7 +400,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         known = auth.password_of(name)
         if not auth.confirm(name, password, ip):
             # the supplied name is not recorded on failure: people type passwords into that box
-            c.audit(now(), "auth.failed", {"from": ip})
+            # except of an account that is there and that nobody can get into: only an admin can help
+            c.audit(now(), *(("auth.shut", {"user": name, "from": ip}) if auth.shut(name) else
+                             ("auth.failed", {"from": ip})))
             raise refused
         # From here on the caller knows the password, and may be told what else is missing (ADR-0034).
         said, state = {}, second.state(name)
@@ -502,7 +503,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def me(who=Depends(anybody)):
         """`places`, only for a limited account: how many it was given, and the names of those shown now."""
         about = {"name": who["name"], "role": who["role"]}
-        if "places" in who:
+        if who["places"] is not EVERYWHERE:
             with contextmanager(core)() as c:
                 shown = allowed(c, who)["zones"]
             about["places"] = {"given": len(who["places"]), "shown": [
@@ -684,8 +685,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """What a role may read of the events, for the functions that read or count them. A viewer is not told who is at
         home, how the sensors are laid out, nor anything of what a camera saw in a zone it may be masking now. Every
         figure for a viewer is made without those events: a total that held them would tell them by a subtraction. A
-        limited account may know of what a viewer may know of in the places it was given, and of nothing else."""
-        if "places" in who:
+        limited account may know of what a viewer may know of in the places it was given, and of nothing else. `who`
+        always says which it is: one without `places` is an error here, and not somebody who sees everything."""
+        if who["places"] is not EVERYWHERE:
             now_shown = AlertRules(c).zones_shown(reference(c))
             return {"exclude": OPERATOR_ONLY, "zones": Places(tuple(sorted(who["places"] & now_shown)),
                                                               tuple(sorted(who["places"] - now_shown)))}

@@ -215,11 +215,11 @@ def _descriptions(core: Any, entry: dict, node: str, sensor: str, now: datetime,
     """(stamp, what it says) of the complete descriptions since the last one that was read, in order of arrival.
 
     A description is every event with one stamp. The node sends in order, so it is complete once a health report that
-    the node made later has come, or the next description of this camera: while it fails it sends no health. No other
-    report counts: what is on the list shows in a viewer's answers, who may read health but not, say, the state of a
-    node. `SETTLED_S` is for a part that core put off. One that is stamped before the last, or ahead of
-    its receipt, is not read; nor is one that may have lost a part to a deletion, up to arrival number `gone`: it would
-    name fewer zones. Nor is one that names fewer lines than it says there are."""
+    this camera made later has come, or its next description: while it fails it sends no health. No other
+    report counts: what is on the list shows in the answers to who may know of this camera and of no other. `SETTLED_S`
+    is for a part that core put off. One that is stamped before the last, or ahead of its receipt, is not read; nor is
+    one that may have lost a part to a deletion, up to arrival number `gone`: it would name fewer zones. Nor is one that
+    names fewer lines than it says there are."""
     simulated, since = entry["simulated"], entry["taken"] or ""
     if since and not simulated and parse_ts(since) > now:  # core's clock was ahead: do not wait until it catches up
         since = format_ts(now)
@@ -238,7 +238,7 @@ def _descriptions(core: Any, entry: dict, node: str, sensor: str, now: datetime,
             continue
         if seconds_since(now, parse_ts(rows[-1][2])) < SETTLED_S or not core.db.execute(
                 "SELECT 1 FROM events WHERE event_type IN ('sensor.health', 'sensor.adapter') AND ts>? "
-                "AND node_id||''=? AND (event_type='sensor.health' OR sensor_id=?) AND synthetic=? "
+                "AND node_id=? AND sensor_id=? AND synthetic=? "
                 "AND substr(received_at, 1, 19)>=? LIMIT 1",
                 (ts, node, sensor, int(simulated), rows[0][2][:19])).fetchone():
             break  # a later look takes it, and those after it

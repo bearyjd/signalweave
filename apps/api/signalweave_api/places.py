@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from .auth import AuthStore, forget_limit, seal
+from .auth import EVERYWHERE, AuthStore, forget_limit, seal
 
 Place = tuple[str, str, str]  # (node, sensor, zone or line), as `AlertRules.zones_shown` has them
 
@@ -15,8 +15,10 @@ class Limits:
 
     def change(self, name: str, add: Iterable[Place] = (), remove: Iterable[Place] = ()) -> tuple[bool, set[Place],
                                                                                                 set[Place]]:
-        """Limits a viewer to places, or changes which. Every session of the account ends, so that nothing stays on a
-        screen. (whether it is limited only now, the places it did not have, those that were taken away)."""
+        """Limits a viewer to places, or changes which. Every session of the account ends if anything changed, so that
+        nothing stays on a screen. (whether it is limited only now, the places it did not have, those that were taken
+        away). ValueError, and nothing is changed: `remove` has one that it was not given."""
+        add, remove = set(add), set(remove)
         with self.auth._db() as db:
             db.execute("BEGIN IMMEDIATE")
             user = db.execute("SELECT role, salt, hash FROM users WHERE name=?", (name,)).fetchone()
@@ -26,16 +28,23 @@ class Limits:
             if role != "viewer":
                 raise ValueError(f"only a viewer can be limited to places, and {name} is {role}")
             had = self.auth.places_of(name, db)
-            if had is None:
+            first, had = had == EVERYWHERE, set() if had == EVERYWHERE else had
+            if first and remove:
+                raise ValueError(f"{name} is not limited, so no place can be taken away")
+            if add & remove or remove - had:
+                raise ValueError("a place cannot be given and taken away at once" if add & remove else
+                                 f"{name} was not given " + ", ".join("  ".join(p) for p in sorted(remove - had)))
+            new = add - had
+            if not (first or new or remove):
+                return False, set(), set()
+            if first:
                 db.execute("INSERT INTO limited VALUES (?,?)", (name, salt))
                 db.execute("UPDATE users SET hash=? WHERE name=?", (seal(stored), name))
-            gone = set(remove) & (had or set())
-            new = set(add) - (had or set())
             db.executemany("DELETE FROM places WHERE name=? AND node=? AND sensor=? AND place=?",
-                           [(name, *place) for place in gone])
+                           [(name, *place) for place in remove])
             db.executemany("INSERT INTO places VALUES (?,?,?,?)", [(name, *place) for place in new])
             db.execute("DELETE FROM sessions WHERE name=?", (name,))
-        return had is None, new, gone
+        return first, new, remove
 
     def lift(self, name: str) -> bool:
         """The account sees all that viewers see again, with the password it has. False if it was not limited."""

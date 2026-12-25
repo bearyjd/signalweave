@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+from base64 import urlsafe_b64decode
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -16,10 +17,12 @@ import pytest
 
 pytest.importorskip("fastapi")
 from signalweave_api import places, users
-from signalweave_api.auth import AuthStore
+from signalweave_api.auth import EVERYWHERE, AuthStore
 from signalweave_api.places import Limits
 from signalweave_api.secondstep import SecondStep
 from signalweave_core import cameras
+from signalweave_core.attention import Attention
+from signalweave_core.privacy_surface import forget, forget_count
 from signalweave_core.service import Places, _in_zones
 from signalweave_events import format_ts
 from test_api_tokens import RELEASED, released, snapshot_tool  # noqa: F401 - fixtures
@@ -27,7 +30,7 @@ from test_route_roles import LIMITED, URLS
 from test_second_step import Site as Accounts
 from test_second_step import clock, master, works  # noqa: F401 - fixtures
 from test_server_upkeep import su
-from test_viewer_zones import PW, UTC, H, Site, stop_clock
+from test_viewer_zones import PW, SQUARE, UTC, H, Site, stop_clock
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE, LINE, DOOR = ("pi", "a-cam", "Gate"), ("pi", "a-cam", "Kerb"), ("pi", "door", "Porch")
@@ -68,65 +71,127 @@ ASKED = {"/api/history": [("/api/history", f) for f in FILTERS], "/api/me": [("/
          "/api/history/choices": [("/api/history/choices", {})]}
 
 
-def fill(s, seed, others):
-    """The same in the places that are given. `others`: beside them, at any time, a zone more on the same camera, one it
-    masks now, a camera with a zone of the same name, another node with all kinds of sensors, a device that comes home,
-    and an admin who deletes some of that."""
+REDRAWN = [0.2, 0.2, 0.8, 0.2, 0.8, 0.8]
+GIVEN = ({GATE, LINE, DOOR}, {GATE, LINE}, {GATE, LINE, DOOR, GONE}, {DOOR})  # by the seed
+FOREIGN = ("weather.", "gps.", "rf.", "wireless.", "presence.", "audit.", "node.")
+
+
+def fill(s, seed, others, given=GIVEN[0]):
+    """The same in the places that are given. `others`: beside them, at any time, more zones and lines on the same
+    camera, one it masks now, cameras with zones of the same name, another node with the same names of sensors and all
+    other kinds, one that was removed, a node that was forgotten, a device that comes home, and an admin who deletes
+    some of that. Things arrive late, the node's clock is wrong for a while, and zones are redrawn."""
     pick, extra = random.Random(seed), random.Random(1000 + seed)
-    rows, begin, end = [], pick.randrange(900, 2000), pick.randrange(100, 800)
+    rows = []  # (when it arrives, in minutes before now, what)
+    begin, end = pick.randrange(900, 2000), 0 if seed % 2 else pick.randrange(100, 800)
+    ahead = {"pi": pick.randrange(2100, 2400) if seed % 3 == 0 else None, "zz-po": extra.randrange(300, 2400)}
 
-    def store(minutes, kind, **kw):
-        rows.append((minutes, lambda: s.store(kind, minutes, **kw)))
+    def stamped(minutes, node):  # an hour and a half in which the clock is 40 minutes ahead
+        return minutes - 40 if ahead.get(node) and ahead[node] - 90 < minutes < ahead[node] else minutes
 
-    def camera(minutes, names, **kw):
-        rows.append((minutes, lambda: s.report(minutes, *names, **kw)))
+    def store(minutes, kind, late=0, node="pi", **kw):
+        stamp, came = stamped(minutes, node), max(0, minutes - late)
+        rows.append((came, lambda: s.store(kind, stamp, arrived=came, node=node, **kw)))
+
+    def camera(minutes, zones, lines=(), node="pi", sensor="a-cam", version="1", **kw):
+        where = {"node": node, "sensor": sensor, **kw}
+        store(minutes, "sensor.adapter", adapter="yolo", version=version, synthetic=False, vision_events=True,
+              vehicle_events=True, **where)
+        for zone, polygon in zones:
+            store(minutes, "sensor.zones", zone=zone, polygon=polygon, **where)
+        store(minutes, "sensor.lines", count=len(lines), **where)
+        for line in lines:
+            store(minutes, "sensor.lines", zone=line, points=DIAGONAL, **where)
+        store(minutes, "sensor.option", option="day", adapter="camera", synthetic=False,
+              chosen=minutes < begin, fallback=False, **where)
+        store(minutes, "sensor.view", for_s=60, view=(pick if (node, sensor) == GATE[:2] else extra).choice(
+            ["ok", "ok", "dark", "blocked"]), **where)
+
+    def does(minutes, what):
+        rows.append((minutes, what))
     for m in range(2 * 1440, -1, -60):
-        attic = ["zz-Attic"] if m > 1000 else []
-        camera(m + 0.31, ["Gate", *(["zz-Yard", *attic] if others else [])])
-        store(m + 0.31, "sensor.lines", zone="Kerb", points=DIAGONAL)
+        gate = ("Gate", REDRAWN if m < 1700 else SQUARE)
+        hidden = [("zz-Yard", REDRAWN if m < 900 else SQUARE), *([("zz-Attic", SQUARE)] if m > 1000 else [])]
+        camera(m + 0.31, [gate, *(hidden if others else [])], ["Kerb", *(["zz-Line"] if others else [])],
+               version="1" if m > 600 else "2")
         if others:
-            camera(m + 0.33, ["Gate"], sensor="b-cam")
-            camera(m + 0.34, ["Gate", "zz-Till"], sensor="zz-cam", node="zz-po")
-            store(m + 0.35, "node.status", node="zz-po", sensor="zz-po-supervisor", remote_settings=False,
+            camera(m + 0.33, [("Gate", SQUARE)], sensor="b-cam")
+            camera(m + 0.34, [("Gate", SQUARE), ("zz-Till", SQUARE)], sensor="zz-cam", node="zz-po")
+            camera(m + 0.35, [("Gate", SQUARE), ("zz-Yard", SQUARE)], ["Kerb", "zz-Line"], node="zz-po")
+            if m > 1900:
+                camera(m + 0.36, [("Gate", SQUARE)], sensor="zz-old", node="zz-po")
+                camera(m + 0.37, [("Gate", SQUARE)], node="zz-gone")
+            store(m + 0.38, "node.status", node="zz-po", sensor="zz-po-supervisor", remote_settings=False,
                   commands_refused=0)
+        if m % 360 == 0:
+            does(m + 0.1, lambda m=m: cameras.update(s.core, s.ago(minutes=m)))
     for m in range(2 * 1440, -1, -5):
         if not end < m < begin:
             store(m + 0.5, "sensor.health", state="failed" if pick.random() < 0.02 else "ok")
         store(m + 0.51, "sensor.health", sensor="door", state="ok")
-        if others and extra.random() < 0.9:
-            store(m + 0.52, "sensor.health", sensor="b-cam", state=extra.choice(["ok", "failed"]))
-            store(m + 0.53, "sensor.health", sensor="zz-cam", node="zz-po", state=extra.choice(["ok", "failed"]),
-                  simulated=extra.random() < 0.1)
-    for n in range(60):
+        for sensor, node in (("b-cam", "pi"), ("zz-cam", "zz-po"), ("a-cam", "zz-po"), ("door", "zz-po"),
+                             *([("zz-old", "zz-po"), ("a-cam", "zz-gone")] if m > 1900 else [])) if others else ():
+            if extra.random() < 0.9:
+                store(m + 0.52, "sensor.health", sensor=sensor, node=node, state=extra.choice(["ok", "failed"]),
+                      simulated=sensor == "zz-cam" and extra.random() < 0.1)
+    for n in range(80):
         m = pick.randrange(2, 2 * 1440) + n / 1000
-        what = pick.choice(["enter", "enter", "line", "door"])
+        what, late = pick.choice(["enter", "enter", "line", "door"]), pick.choice([0, 0, 0, 7, 90])
         if what == "enter":
-            store(m, "vision.vehicle.entered", zone="Gate", track_id=f"g{n}", simulated=pick.random() < 0.2)
+            store(m, "vision.vehicle.entered", late, zone="Gate", track_id=f"g{n}", simulated=pick.random() < 0.2)
         elif what == "line":
-            store(m, "vision.vehicle.crossed_in", zone="Kerb")
+            store(m, "vision.vehicle.crossed_in", late, zone="Kerb")
         else:
-            store(m, "contact.state", sensor="door", zone="Porch", name="door", open=pick.random() < 0.5)
-    for n in range(100 if others else 0):
-        m = extra.randrange(2, 2 * 1440) + 0.6 + n / 1000
-        zone, sensor, node = extra.choice([("zz-Yard", "a-cam", "pi"), ("zz-Attic", "a-cam", "pi"),
-                                           (None, "a-cam", "pi"), ("Gate", "b-cam", "pi"), ("Gate", "zz-cam", "zz-po"),
-                                           ("zz-Till", "zz-cam", "zz-po")])
-        where = {"zone": zone, "sensor": sensor, "node": node}
-        store(m, *extra.choice([("vision.vehicle.entered",), ("vision.person.entered",)]), track_id=f"zz{n}", **where)
+            store(m, "contact.state", late, sensor="door", zone="Porch", name="door", open=pick.random() < 0.5)
+    for n in range(120 if others else 0):
+        m, late = extra.randrange(2, 2 * 1440) + 0.6 + n / 1000, extra.choice([0, 0, 30, 200])
+        zone, sensor, node = extra.choice([
+            ("zz-Yard", "a-cam", "pi"), ("zz-Attic", "a-cam", "pi"), (None, "a-cam", "pi"), ("Gate", "b-cam", "pi"),
+            ("Gate", "zz-cam", "zz-po"), ("zz-Till", "zz-cam", "zz-po"), ("Gate", "a-cam", "zz-po")])
+        store(m, extra.choice(["vision.vehicle.entered", "vision.person.entered"]), late, track_id=f"zz{n}", zone=zone,
+              sensor=sensor, node=node)
         if n % 5 == 0:
             store(m + 0.01, "vision.motion.detected", sensor="a-cam", area_fraction=0.1)
-            store(m + 0.02, "weather.observation", sensor="zz-wx", node="zz-po", temp_c=5.0, raining=True)
+            store(m + 0.02, "vision.vehicle.crossed_in", zone="zz-Line")
+            store(m + 0.03, "weather.observation", sensor="zz-wx", node="zz-po", temp_c=5.0, raining=True)
             store(m + 0.03, "rf.band_power", sensor="zz-sdr", node="zz-po", band="ism", power_dbm=-50,
                   noise_floor_dbm=-90, occupancy=0.1)
             store(m + 0.04, "gps.fix", sensor="zz-gps", node="zz-po", fix="none")
             store(m + 0.05, "contact.state", sensor="zz-lock", zone="zz-Safe", name="lock", open=True)
+            store(m + 0.05, "contact.state", sensor="door", node="zz-po", zone=extra.choice(["Porch", "zz-Porch"]),
+                  name="door", open=True)
             store(m + 0.06, "contact.state", sensor="door", name="door", open=True)
             store(m + 0.07, "presence.enrolled_device", sensor="zz-ble", enrollment_ref="tablet", present=True)
+
+    def deletes(random_, prefix):
+        first, long = random_.randrange(100, 2 * 1440), random_.randrange(5, 60)
+        does(random_.randrange(0, 90), lambda: s.core.delete_events(
+            s.now, "admin", since=format_ts(s.ago(minutes=first)), prefix=prefix,
+            until=format_ts(s.ago(minutes=first - long))))
+    # what may take something of theirs is the same in both
+    deletes(pick, pick.choice(["vision.", "vision.vehicle.", ""] if GATE in given else ["contact.", "sensor.", ""]))
+    deletes(pick, "sensor.view")
+    does(50, lambda: s.core.set_retention({"standard": 60, "short": 5}, s.now, "admin"))
+    if seed % 4 == 3:
+        does(40, lambda: s.core.audit(s.now, "restore.carried", {"events": 3, "refused": 0, "since": format_ts(
+            s.ago(minutes=700)), "until": format_ts(s.ago(minutes=600))}))
+    if others:
+        for prefix in (*FOREIGN, *(["contact."] if DOOR not in given else ["vision."] if GATE not in given else [])):
+            deletes(extra, prefix)
+        for where in ({"sensor": "b-cam"}, {"zone": "zz-Yard"}, {"sensor": "zz-cam", "zone": "Gate"}):
+            where["since"] = format_ts(s.ago(days=1))
+            does(30, lambda where=where: forget(s.core, s.now, "admin", **where,
+                                                expect=forget_count(s.core, **where)["count"]))
+        does(1200, lambda: s.core.audit(s.ago(minutes=1200), "consent.granted", {
+            "node": "zz-po", "sensor": "a-cam", "ends": format_ts(s.ago(minutes=1000))}))
+        does(1000, lambda: s.core.audit(s.ago(minutes=1000), "consent.expired", {"node": "zz-po", "sensor": "a-cam"}))
+        does(900, lambda: s.core.audit(s.ago(minutes=900), "reject.unregistered_metadata", {
+            "node": "pi", "sensor": "b-cam", "event_type": "vision.vehicle.entered",
+            "day": format_ts(s.ago(minutes=900))[:10]}))
+        does(20, lambda: cameras.remove(s.core, "zz-po", "zz-old", None, s.now, "admin"))
+        does(20, lambda: Attention(s.core).forget("zz-gone", s.now, "admin"))
     for _, do in sorted(rows, key=lambda r: -r[0]):
         do()
-    if others:
-        s.core.audit(s.now, "privacy.forgotten", {"by": "admin", "since": format_ts(s.ago(days=1)), "until": None,
-                                                  "sensor": "zz-cam", "zone": None, "removed": 3})
     cameras.update(s.core, s.now + timedelta(seconds=90))
 
 
@@ -136,18 +201,23 @@ def plain(value):
     return [plain(v) for v in value] if isinstance(value, list) else value
 
 
-@pytest.mark.parametrize("seed", range(6))
+def cursor(page):
+    """The place in a list. It has the number of a row, which counts what others sent: only this server can read it."""
+    return urlsafe_b64decode(page["next"] + "=")
+
+
+@pytest.mark.parametrize("seed", range(8))
 def test_no_answer_changes_with_what_was_not_given(tmp_path, monkeypatch, seed):
     """Two installs that differ only in that, and every route that a limited account has for data."""
     now = datetime.now(UTC).replace(microsecond=0)
     stop_clock(monkeypatch, now + timedelta(seconds=10))
-    given = {GATE, LINE, DOOR} | ({GONE} if seed % 3 == 2 else set())
+    given = GIVEN[seed % 4]
 
     def answers(others):
         (tmp_path / str(others)).mkdir()
         s = Site(tmp_path / str(others), now)
         try:
-            fill(s, seed, others)
+            fill(s, seed, others, given)
             limit(s, *given)
             out, texts = {}, []
             for role in ("viewer", "operator"):
@@ -157,6 +227,10 @@ def test_no_answer_changes_with_what_was_not_given(tmp_path, monkeypatch, seed):
                         r = c.get(url if filters is None else f"{url}?{query(s, **filters)}")
                         assert r.status_code == 200, r.text
                         out[role, url, json.dumps(filters)] = plain(r.json())
+                        if filters == {} and url == "/api/history":
+                            one, two = cursor(r.json()), cursor(c.get(f"{url}?{query(s, **filters)}").json())
+                            assert len(one) == len(two) == 16 + 51 + 32 and len(r.json()["next"]) == 132
+                            assert sum(a == b for a, b in zip(one, two, strict=True)) < 20, "not in the clear"
                         if role == "viewer":
                             texts.append((url, filters, f"{dict(r.headers)} {plain(r.json())}"))
             return out, texts
@@ -167,11 +241,12 @@ def test_no_answer_changes_with_what_was_not_given(tmp_path, monkeypatch, seed):
     assert [(url, filters) for url, filters, text in texts if "zz" in text] == []
     # and it is not empty, nor would another account have been told the same
     page = with_["viewer", "/api/history", "{}"]
-    assert {(e["node_id"], e["sensor_id"], e["zone"]) for e in page["events"]} == {GATE, LINE, DOOR}
-    assert page["total"] == len(page["events"]) and page["coverage"]["gaps"], "the outage of its camera is told"
+    assert {(e["node_id"], e["sensor_id"], e["zone"]) for e in page["events"]} == given - {GONE}
+    assert page["total"] == len(page["events"])
+    assert page["coverage"]["gaps"] or given == {DOOR}, "the outage of its camera is told"
     assert with_["operator", "/api/history", "{}"] != without["operator", "/api/history", "{}"]
     assert with_["viewer", "/api/me", "null"]["places"]["given"] == len(given)
-    assert len(with_["viewer", "/api/me", "null"]["places"]["shown"]) == 3
+    assert len(with_["viewer", "/api/me", "null"]["places"]["shown"]) == len(given - {GONE})
 
 
 def test_the_comparison_has_every_route_that_shows_data():
@@ -282,6 +357,259 @@ def test_a_full_list_of_cameras_matters_only_for_its_own(site, monkeypatch):
     assert state() == "unknown", "its camera is one of those that found no room"
 
 
+@pytest.mark.parametrize("given, gone, kept", [
+    ({GATE, LINE}, ("vision.", "vision.vehicle.", "sensor.health"), (*FOREIGN, "contact.", "contact.state")),
+    ({DOOR}, ("contact.", "contact.state", "sensor.health", ""), (*FOREIGN, "vision.", "vision.vehicle."))],
+    ids=["camera", "door"])
+def test_a_deletion_is_told_only_if_it_can_have_taken_something_of_theirs(site, given, gone, kept):
+    for m in range(300, -1, -5):
+        site.report(m + 0.2, "Gate")
+        site.store("sensor.lines", m + 0.2, zone="Kerb", points=DIAGONAL)
+        for sensor in ("a-cam", "door"):
+            site.ok(m, sensor=sensor)
+    site.store("contact.state", 290, sensor="door", zone="Porch", name="door", open=True)
+    cameras.update(site.core, site.now + timedelta(seconds=90))
+    limit(site, *given)
+    c = site.client("viewer")
+    span = {"since": format_ts(site.ago(minutes=280)), "until": format_ts(site.ago(minutes=9))}
+    asked = [{}, *({"type": t} for t in ("weather.observation", "audit.privacy_drop", "sensor.health", "contact.state",
+                                        "vision.vehicle.entered")), {"sensor": "door"}, {"zone": "Gate"}]
+
+    def told():
+        return [c.get(f"/api/history?{query(site, **span, **kw)}").json()["coverage"] for kw in asked]
+    before = told()
+    assert before[0]["state"] == "watched"
+    assert [bool(cov["sensors"]) for cov in before[1:4]] == [False] * 3, "nothing that this account can be shown"
+    for sensor in ("a-cam", "door"):
+        site.core.audit(site.now, "reject.invalid_label", {
+            "node": "pi", "sensor": sensor, "event_type": "gps.fix", "day": before[0]["since"][:10]})
+    assert told() == before
+    for prefix in kept:
+        site.core.delete_events(site.now, "admin", prefix=prefix, since=format_ts(site.ago(minutes=200)),
+                                until=format_ts(site.ago(minutes=180)))
+        assert told() == before, prefix
+    for n, prefix in enumerate(gone):
+        site.core.delete_events(site.now, "admin", prefix=prefix, since=format_ts(site.ago(minutes=170 - 30 * n)),
+                                until=format_ts(site.ago(minutes=160 - 30 * n)))
+        gaps = told()[0]["gaps"]
+        assert len(gaps) == n + 1 and gaps[0]["reason"] == "other", (prefix, gaps)
+
+
+def test_another_camera_of_the_node_does_not_finish_its_description(tmp_path, monkeypatch):
+    """It described itself anew and fell silent. Whether that was read may not depend on what a hidden one sends."""
+    now = datetime.now(UTC).replace(microsecond=0)
+    stop_clock(monkeypatch, now + timedelta(seconds=10))
+
+    def answer(other):
+        (tmp_path / str(other)).mkdir()
+        s = Site(tmp_path / str(other), now)
+        try:
+            for m in range(300, 100, -5):
+                s.report(m + 0.2, "Gate")
+                s.ok(m)
+            s.store("sensor.adapter", 99, adapter="motion", synthetic=False, vision_events=True, vehicle_events=False)
+            s.store("sensor.zones", 99, zone="Gate", polygon=SQUARE)
+            for m in range(98, -1, -5):
+                if other:
+                    s.ok(m, sensor="b-cam")
+            cameras.update(s.core, s.now + timedelta(seconds=90))
+            limit(s, GATE)
+            return plain(s.client("viewer").get(f"/api/history?{query(s, type='vision.vehicle.entered')}").json())
+        finally:
+            s.core.close()
+    assert answer(True) == answer(False)
+
+
+def described_late(s):
+    """A camera that said what it is only 200 minutes ago."""
+    for m in range(400, -1, -5):
+        s.ok(m)
+        s.store("sensor.zones", m + 0.2, zone="Gate", polygon=SQUARE)
+        if m <= 200:
+            s.report(m + 0.2, "Gate")
+
+
+def never_described(s):
+    """An old node, whose sensor could be anything."""
+    for m in range(400, -1, -5):
+        s.ok(m, sensor="eye")
+        s.store("sensor.zones", m + 0.2, sensor="eye", zone="Gate", polygon=SQUARE)
+
+
+def a_door(s):
+    for m in range(400, -1, -5):
+        s.ok(m, sensor="door")
+    s.store("contact.state", 390, sensor="door", zone="Porch", name="door", open=True)
+
+
+def a_door_and_a_simulated_one(s):
+    """The simulated one counts only while no real one is at a place of that name."""
+    a_door(s)
+    for m in range(400, -1, -5):
+        s.ok(m, sensor="sim-door", simulated=True)
+    s.store("contact.state", 390, sensor="sim-door", zone="Cellar", name="door", open=True, simulated=True)
+
+
+@pytest.mark.parametrize("own, given, hidden", [
+    (described_late, GATE, [("vision.vehicle.entered", {"zone": "zz-Yard", "track_id": "t1"})]),
+    (never_described, ("pi", "eye", "Gate"), [("vision.vehicle.entered", {"zone": "zz-Yard", "track_id": "t1"})]),
+    (a_door, DOOR, [("weather.observation", {"temp_c": 5.0})]),
+    (a_door, DOOR, [("weather.observation", {"zone": "zz-Shed", "temp_c": 5.0})]),
+    (a_door, DOOR, [("contact.state", {"zone": "zz-Shed", "name": "shed", "open": True})]),
+    (a_door_and_a_simulated_one, DOOR, [("contact.state", {"zone": "Cellar", "name": "cellar", "open": True})])],
+    ids=["described late", "never described", "a door that measures", "the same in a zone", "a second door",
+         "in place of a simulated one"])
+def test_what_a_sensor_sent_elsewhere_says_nothing_of_it(tmp_path, monkeypatch, own, given, hidden):
+    now = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+    stop_clock(monkeypatch, now + timedelta(seconds=10))
+
+    def answers(others):
+        (tmp_path / str(others)).mkdir()
+        s = Site(tmp_path / str(others), now)
+        try:
+            for minutes in (390, 300) if others else ():
+                for kind, more in hidden:
+                    s.store(kind, minutes - 1, sensor=given[1], **more)
+            own(s)
+            for kind, more in hidden if others else ():
+                s.store(kind, 0, sensor=given[1], **more)
+            cameras.update(s.core, s.now + timedelta(seconds=90))
+            limit(s, given, *([("pi", "sim-door", "Cellar")] if own is a_door_and_a_simulated_one else []))
+            c = s.client("viewer")
+            return [(kw, plain(c.get(f"/api/history?{query(s, **kw)}").json())) for kw in (
+                {}, {"type": "vision.vehicle.entered"}, {"type": "contact.state"}, {"zone": "zz-Shed"},
+                {"zone": "zz-Yard"}, {"zone": given[2]}, {"zone": "Cellar"})]
+        finally:
+            s.core.close()
+    with_, without = answers(True), answers(False)
+    assert [kw for (kw, a), (_, b) in zip(with_, without, strict=True) if a != b] == []
+    assert without[0][1]["coverage"]["sensors"] != []
+
+
+# -- while an admin changes something ---------------------------------------------------------------------------
+CHANGES = {"deleted": lambda store: store.delete_user("viewer"),
+           "unlimited": lambda store: Limits(store).lift("viewer"),
+           "place taken": lambda store: Limits(store).change("viewer", remove=[LINE]),
+           "place given": lambda store: Limits(store).change("viewer", [("pi", "a-cam", "Yard")]),
+           "new password": lambda store: store.set_user("viewer", PW + "2", "viewer")}
+
+
+@pytest.fixture
+def busy(site):
+    """A viewer sees three events here, and with the gate alone two."""
+    site.report(5, "Gate", "Yard")
+    site.store("sensor.lines", 5, zone="Kerb", points=DIAGONAL)
+    site.visit(4, "Gate", "t1")
+    site.store("vision.motion.detected", 3, area_fraction=0.1)
+    return site
+
+
+def session_of(site):
+    store = AuthStore(site.auth)
+    store.attempt("ip", "viewer")
+    return store.login("viewer", PW, "ip")
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_change_just_after_the_session_was_read(busy, monkeypatch, change):
+    """What the request goes by was read at once: nothing that happens then makes it one that sees more."""
+    limit(busy, GATE, LINE)
+    store, c = AuthStore(busy.auth), busy.client("viewer")
+    session = dict(c.cookies)
+    real = AuthStore.who
+
+    def then(self, *args):
+        got = real(self, *args)
+        if not done and got:
+            done.append(CHANGES[change](store) or True)
+        return got
+    monkeypatch.setattr(AuthStore, "who", then)
+    for url in ("/api/summary", "/api/attention", f"/api/history?{query(busy)}", "/api/me"):
+        done = []
+        got = c.get(url)
+        assert done and got.status_code in (200, 401, 403)
+        if got.status_code == 200:
+            assert got.json().get("total") == 2 or url == "/api/me" and "places" in got.json(), (url, got.text)
+        assert c.get(url).status_code == 401, "and the next one is over"
+        done = [True]
+        store.set_user("viewer", PW, "viewer")
+        if store.places_of("viewer") != {GATE, LINE}:
+            Limits(store).lift("viewer")
+            limit(busy, GATE, LINE)
+        c = busy.client("viewer")
+        assert dict(c.cookies) != session
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_a_race_with_every_change(busy, change):
+    """Two threads ask all the time while an admin changes the account."""
+    store, wrong, stop = AuthStore(busy.auth), [], threading.Event()
+    token = [""]
+
+    def asks():
+        from fastapi.testclient import TestClient
+        c = TestClient(busy.app, base_url="http://localhost")
+        while not stop.is_set():
+            head = {"cookie": f"sw_session={token[0]}"}
+            for url in ("/api/first-run", f"/api/history?{query(busy)}"):
+                got = c.get(url, headers=head)
+                if got.status_code == 200 and got.json().get("total") != 2 or got.status_code > 403:
+                    wrong.append((url, got.status_code, got.text[:200]))
+    threads = [threading.Thread(target=asks) for _ in range(2)]
+    try:
+        for n in range(40 if change in ("deleted", "unlimited") else 8):
+            store.set_user("viewer", PW, "viewer")
+            limit(busy, GATE, LINE)
+            token[0] = session_of(busy)
+            if n == 0:
+                for t in threads:
+                    t.start()
+            stop.wait(0.03 + n % 7 / 300)
+            CHANGES[change](store)
+    finally:
+        stop.set()
+        for t in threads:
+            t.join()
+    assert wrong == []
+
+
+def test_an_ordinary_session_ends_when_the_account_is_limited(busy):
+    store, seen, stop = AuthStore(busy.auth), [], threading.Event()
+    c = busy.client("viewer")
+
+    def asks():
+        while not stop.is_set():
+            seen.append(c.get(f"/api/history?{query(busy)}"))
+    t = threading.Thread(target=asks)
+    t.start()
+    stop.wait(0.2)
+    Limits(store).change("viewer", [GATE])
+    after = c.get("/api/summary").status_code
+    stop.set()
+    t.join()
+    assert after == 401 and {r.status_code for r in seen} <= {200, 401}
+    assert {r.json()["total"] for r in seen if r.status_code == 200} == {3}, "all of the one or nothing"
+
+
+def test_nothing_that_is_missing_means_everywhere(accounts):
+    limits(accounts).change("vic", [GATE])
+    page = accounts.login("vic").client
+    token = page.cookies["sw_session"]
+    assert accounts.auth.who(token) == ("vic", "viewer", {GATE})
+    accounts.run("DELETE FROM places")
+    assert accounts.auth.who(token) == ("vic", "viewer", set()) and page.get("/api/summary").status_code == 403
+    accounts.run("DELETE FROM limited")
+    assert accounts.auth.who(token) is None and page.get("/api/summary").status_code == 401
+    for name in ("nobody", ""):
+        with pytest.raises(LookupError):
+            accounts.auth.places_of(name)
+    assert accounts.auth.who("") is accounts.auth.who("lim.") is None
+    ordinary = accounts.login("bob").client.cookies["sw_session"]
+    assert accounts.auth.who(ordinary) == ("bob", "admin", EVERYWHERE)
+    accounts.run("INSERT INTO limited VALUES ('bob', x'00')")
+    assert accounts.auth.who(ordinary) is None
+
+
 def test_an_old_cursor_does_not_continue_with_other_places(site):
     site.report(5, "Gate", "Yard")
     for n in range(4):
@@ -308,7 +636,7 @@ def test_limited_and_back_with_the_same_password(accounts):
     assert works(page) and page.cookies["sw_session"].startswith("lim.")
     assert page.get("/api/summary").status_code == 403
     assert accounts.login("vic", password="another password").status_code == 401
-    assert limits(accounts).change("vic", [GATE, LINE], [DOOR, GONE]) == (False, {LINE}, {DOOR})
+    assert limits(accounts).change("vic", [GATE, LINE], [DOOR]) == (False, {LINE}, {DOOR})
     assert not works(page) and accounts.auth.places_of("vic") == {GATE, LINE}
     page = accounts.login("vic").client
     assert limits(accounts).lift("vic") is True and limits(accounts).lift("vic") is False
@@ -489,7 +817,7 @@ def test_a_second_command_waits_for_the_first(accounts, monkeypatch, way):
         first.change("vic", [GATE])
         monkeypatch.undo()
     late[0].join()
-    assert accounts.auth.places_of("vic") == (None if way == "lift" else {GATE, LINE})
+    assert accounts.auth.places_of("vic") == (EVERYWHERE if way == "lift" else {GATE, LINE})
     assert accounts.auth.confirm("vic", PW + "2" * (way == "lift"), "test")
 
 
@@ -559,13 +887,36 @@ def test_an_older_version_does_not_let_a_limited_account_in(accounts, tmp_path, 
     assert accounts.login("vic", password=PW + "4").client.get("/api/summary").status_code == 200
 
 
+@pytest.mark.parametrize("role", ["viewer", "admin"])
+def test_a_password_that_an_older_version_set(accounts, role):
+    """As that version writes it, for a checkout without the history."""
+    limits(accounts).change("vic", [GATE])
+    page, salt = accounts.login("vic").client, b"0123456789abcdef"
+    accounts.run("INSERT OR REPLACE INTO users VALUES ('vic', ?, ?, ?)", role, salt,
+                 hashlib.scrypt((PW + "2").encode(), salt=salt, n=2**14, r=8, p=1, dklen=32))
+    assert accounts.auth.shut("vic") and not accounts.auth.shut("ada") and not accounts.auth.shut("nobody")
+    for password in (PW, PW + "2"):
+        assert accounts.login("vic", password=password).status_code == 401
+    assert accounts.login("nobody").status_code == accounts.login("ada", password="another password").status_code == 401
+    assert accounts.audited("auth.shut", "auth.failed") == [
+        ("auth.shut", {"user": "vic", "from": "testclient"})] * 2 + [("auth.failed", {"from": "testclient"})] * 2
+    accounts.run("DELETE FROM failures")
+    listed = {a["name"]: a for a in accounts.login("ada").client.get("/api/accounts").json()["accounts"]}
+    assert listed["vic"]["shut"] is True and [n for n, a in listed.items() if "shut" in a] == ["vic"]
+    assert page.get("/api/summary").status_code == 403, "a session from before goes on, as limited as it was"
+    accounts.auth.set_user("vic", PW + "3", "viewer")
+    assert not accounts.auth.shut("vic") and accounts.auth.places_of("vic") == {GATE}
+    page = accounts.login("vic", password=PW + "3").client
+    assert works(page) and page.get("/api/summary").status_code == 403
+
+
 def test_accounts_of_an_older_version_are_not_limited(tmp_path, older, snapshot_tool):  # noqa: F811
     file = tmp_path / "their.db"
     older("-m", "signalweave_api.users", "add", "vic", "--db", file, input=f"{PW}\n")
     assert snapshot_tool.snapshot(file, tmp_path / "copy.db", accounts=True)[:2] == (1, 0)
     assert older("-c", su.LIMITS_LOST.replace("/data/auth.db", str(file))).strip() == "0"
     store = AuthStore(str(file))
-    assert store.places_of("vic") is None and store.attempt("ip", "vic")
+    assert store.places_of("vic") == EVERYWHERE and store.attempt("ip", "vic")
     assert store.session(store.login("vic", PW, "ip")) == ("vic", "viewer")
 
 
@@ -636,7 +987,9 @@ def test_places_are_given_and_taken_on_the_server(site, run):
     sees, rest = said.split("Not given:")
     assert "  pi  a-cam  Gate\n  pi  a-cam  Kerb\n" in sees and rest.strip() == "pi  a-cam  Yard"
     assert "Kerb" not in run("places", "viewer", "--remove", *LINE).split("Not given:")[0]
-    run("places", "viewer", "--add", *GATE)  # it has that
+    for more in (["--add", *GATE], ["--limited"]):
+        c = site.client("viewer")
+        assert "Nothing was changed" in run("places", "viewer", *more) and works(c), "it is so already"
     assert audited(site) == [
         ("account.limited", {"user": "viewer", **BY}),
         ("account.places", {"user": "viewer", "added": ["pi/a-cam/Gate", "pi/a-cam/Kerb"], **BY}),
@@ -652,20 +1005,65 @@ def test_only_what_viewers_are_shown_can_be_given(site, run):
     said = run("places", "viewer", "--add", "pi", "a-cam", "Gaet", "--add", *GATE, fails=True)
     assert "Nothing was changed" in said and "Gaet" in said and "  pi  a-cam  Yard" in said
     said = run("places", "viewer", "--add", *GATE, core="/nowhere/core.db", fails=True)
-    assert "could not be read" in said and AuthStore(site.auth).places_of("viewer") is None
+    assert "could not be read" in said and AuthStore(site.auth).places_of("viewer") == EVERYWHERE
     assert "only a viewer" in run("places", "admin", "--limited", fails=True)
     assert "no account" in run("places", "ghost", fails=True)
     assert "goes alone" in run("places", "viewer", "--unlimited", "--limited", fails=True)
     for more in (["--unlimited"], ["--add", *GATE], ["--remove", *GATE]):
         run("add", "viewer", *more, fails=True)
     run("delete", "viewer", "--limited", fails=True)
-    assert audited(site) == [] and AuthStore(site.auth).places_of("viewer") is None
+    assert audited(site) == [] and AuthStore(site.auth).places_of("viewer") == EVERYWHERE
     run("places", "viewer", "--add", *GATE)
     said = run("places", "viewer", "--remove", *GATE, core="/nowhere/core.db")
     assert "  none" in said and "not in the audit log" in said, "to take away needs no events database"
     run("places", "viewer", "--add", "pi", "a-cam", "Yard")
     site.report(1, "Gate")
     assert "not shown to any viewer now:\n  pi  a-cam  Yard" in run("places", "viewer")
+
+
+@COMMAND
+def test_what_cannot_be_taken_away_changes_nothing(site, run):
+    c, store = site.client("viewer"), AuthStore(site.auth)
+    assert "is not limited" in run("places", "viewer", "--remove", *GATE, fails=True)
+    assert store.places_of("viewer") == EVERYWHERE and c.get("/api/summary").status_code == 200
+    run("places", "viewer", "--add", *GATE)
+    c = site.client("viewer")
+    said = run("places", "viewer", "--add", *LINE, "--remove", *GONE, fails=True)
+    assert "was not given pi  a-cam  Pool" in said
+    for more in (["--add", *GATE, "--remove", *GATE], ["--add", *LINE, "--remove", *LINE]):
+        assert "at once" in run("places", "viewer", *more, fails=True)
+    assert store.places_of("viewer") == {GATE} and works(c) and len(audited(site)) == 2
+
+
+@COMMAND
+def test_what_could_not_be_checked_is_not_said(site, run):
+    said = run("places", "viewer", core="/nowhere/core.db", fails=True)
+    assert "not checked" in said and "These can be given" not in said
+    run("places", "viewer", "--add", *GATE)
+    said = run("places", "viewer", core="/nowhere/core.db", fails=True)
+    assert "not checked" in said and "sees only" not in said and "was given:\n  pi  a-cam  Gate" in said
+
+
+@COMMAND
+def test_an_account_that_an_older_version_changed(site, run):
+    store = AuthStore(site.auth)
+
+    def older(role):
+        with sqlite3.connect(site.auth) as db:
+            db.execute("UPDATE users SET role=?, salt=x'01', hash=x'02' WHERE name='viewer'", (role,))
+    run("places", "viewer", "--add", *GATE)
+    assert "Nobody can sign in" not in run("places", "viewer") + run("second-steps")
+    older("viewer")
+    said = run("places", "viewer")
+    assert "Nobody can sign in as viewer" in said and "`add viewer`" in said and "--unlimited" in said
+    assert "viewer  (nobody can sign in" in run("second-steps")
+    said = run("add", "viewer", password=PW)
+    assert "It has these, from before" in said and "  pi  a-cam  Gate" in said
+    assert not store.shut("viewer") and "Nobody can sign in" not in run("places", "viewer")
+    older("admin")
+    assert "`add viewer --role viewer`" in run("places", "viewer")
+    said = run("places", "viewer", "--unlimited")
+    assert "sees all that an admin sees" in said and "viewers" not in said
 
 
 @COMMAND
@@ -679,4 +1077,14 @@ def test_accounts_made_and_deleted_are_in_the_audit_log(site, run):
     assert audited(site) == [
         ("account.added", {"user": "guest", "role": "viewer", "limited": True, **BY}),
         ("account.password", {"user": "guest", "role": "viewer", **BY}), ("account.deleted", {"user": "guest", **BY})]
+    run("add", "bob", password=PW)
+    run("add", "bob", "--limited", password=PW)
+    run("add", "bob", "--limited", password=PW)
+    run("places", "bob", "--unlimited")
+    assert "role operator (was viewer)" in run("add", "bob", "--role", "operator", password=PW)
+    new = {"user": "bob", "role": "viewer", **BY}
+    assert audited(site)[3:] == [
+        ("account.added", new), ("account.password", new), ("account.limited", {"user": "bob", **BY}),
+        ("account.password", new), ("account.unlimited", {"user": "bob", **BY}),
+        ("account.role", {**new, "role": "operator", "was": "viewer"})]
 
