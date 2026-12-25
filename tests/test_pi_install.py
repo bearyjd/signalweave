@@ -639,9 +639,10 @@ def test_a_preparation_that_was_cut_off_is_done_again(installer):
     pi, args, root, calls = installer
     pi.install(args)
     (root / "releases/v1/runtime.json").unlink()
-    (root / "releases/v1/half").touch()
+    (root / "releases/v1/venv").mkdir()
+    (root / "releases/v1/venv/half").touch()
     active(pi, args)
-    assert not (root / "releases/v1/half").exists()
+    assert not (root / "releases/v1/venv").exists()
     (root / "releases/v1/runtime.json").unlink()  # the active one is damaged: never deleted
     with pytest.raises(ValueError, match="v1 was changed or damaged.*rollback"):
         pi.install(args)

@@ -51,6 +51,7 @@ OFFERED = {"camera": ("detector=yolox", f"model=models/{MODEL}"), "gpsd": (), "s
 NOT_YET = 3  # exit status: done and running, but no event is confirmed yet, or the sensor's device does not answer
 STARTED = "started-with"  # the fingerprint of what the running process was started with
 MADE = re.compile(r"src-[0-9a-f]{12}")  # the names that pi_deploy.py gives, after the content
+TEMPORARY = re.compile(r"tmp[a-z0-9_]{8}")  # a file that `replace` had not yet given its name
 RAN = "ran"  # an empty file in each version that has been active
 DELIVERY_S = 60
 SENSOR_S = 10
@@ -534,6 +535,20 @@ def record(release):
         return None
 
 
+def make_way(release):
+    """Delete what is in the way of the version that is wanted, if it is provably what `stage` made: it has the mark,
+    or, as before there was one, the installer's own copy and beside it nothing but what `stage` makes. Else refuse."""
+    inside = {path.name for path in release.iterdir()}
+    made = {"scripts", "venv", "requirements.txt", "wheels.txt", "runtime.json", *(p.split("/")[0] for p in PARTS)}
+    copy = release / "scripts/pi_install.py"
+    if inside and not ours(release) and (
+            copy.parent.is_symlink() or copy.is_symlink() or not copy.is_file()
+            or any(name not in made and not TEMPORARY.fullmatch(name) for name in inside)):
+        raise ValueError(f"{release} is there, and nothing shows that this program made it. Move it away, or give "
+                         "another name with --release")
+    discard(release)
+
+
 def stage(root, args):
     """Prepare the version, if it is not there. Whether it was made now."""
     dest = root / "releases" / args.release
@@ -548,18 +563,13 @@ def stage(root, args):
     known, active = record(dest), args.release in (selected(root, "current"), selected(root, "previous"))
     if dest.exists() and known is None and active:
         raise ValueError(f"the installed version {args.release} was changed or damaged. {WAY_OUT}")
-    ran, mine = active or (dest / RAN).exists(), ours(dest) or MADE.fullmatch(args.release)
+    ran = active or (dest / RAN).exists()
     if dest.is_dir() and not (dest / "runtime.json").exists():
-        # the installer from before the mark copied itself first. Only the version that is wanted is known by that
-        if any(dest.iterdir()) and not mine and ((dest / "scripts").is_symlink() or not (
-                dest / "scripts/pi_install.py").is_file()):
-            raise ValueError(f"{dest} is there, and nothing shows that this program made it. Move it away, or give "
-                             "another name with --release")
-        discard(dest)  # a preparation that was cut off: that file is written last
+        make_way(dest)  # a preparation that was cut off: that file is written last
     whole = known is not None and all(there.is_file() and there.read_bytes() == path.read_bytes() for path in files
                                       for there in [dest / path.relative_to(SOURCE)])
-    if dest.exists() and not whole and mine and not ran:
-        discard(dest)  # as a power cut soon after can leave it
+    if dest.exists() and not whole and not ran and (ours(dest) or MADE.fullmatch(args.release)):
+        make_way(dest)  # as a power cut soon after can leave it. With a name that a person chose it is told instead
     if dest.exists():
         if known != cfg:
             raise ValueError(f"release already exists with different content or settings. {WAY_OUT}")
@@ -575,7 +585,7 @@ def stage(root, args):
         if why:  # also with --no-check: pip gets nothing that was not looked at
             raise ValueError(why)
     if dest.exists():
-        discard(dest)  # nothing ever ran from it, and nothing would
+        make_way(dest)  # nothing ever ran from it, and nothing would
     dest.mkdir(parents=True)
     try:
         (dest / MARK).touch()
@@ -960,7 +970,13 @@ def change_sensor(root, node, service, words, settings):
 
 
 def remove(root, service, path, discard):
-    """Stop the node and delete what the installer made. Refuses while events are waiting, unless `discard`."""
+    """Stop the node and delete what the installer made. Refuses while events are waiting, unless `discard`, and while
+    another installation is received."""
+    for place in root.glob(".unpacked.*"):
+        if RECEIVED.fullmatch(place.name) and place.is_dir() and not place.is_symlink():
+            with alone(place) as free:
+                if not free:
+                    raise BlockingIOError
     ran = quiet("systemctl", "--user", "is-active", service)[1] == "active"
 
     def damaged():  # looked at each time: a start can set the queue aside

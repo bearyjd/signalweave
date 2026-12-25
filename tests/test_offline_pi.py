@@ -485,6 +485,7 @@ def test_what_an_older_installer_left_goes_only_if_it_is_the_wanted_version(inst
             (root / "releases" / name / "scripts").symlink_to(tmp_path / "checkout")
         else:
             shutil.copytree(tmp_path / "checkout", root / "releases" / name / "scripts")
+    (root / "releases/v2/large").rename(root / "releases/v2/requirements.txt")
     assert pi.unfinished(root) == []
     pi.clear(root)
     assert sorted(os.listdir(root / "releases")) == ["backup", "v1", "v2"]
@@ -495,7 +496,7 @@ def test_what_an_older_installer_left_goes_only_if_it_is_the_wanted_version(inst
     else:
         assert pi.stage(root, args)
     assert (root / "releases/backup/large").exists() and (tmp_path / "checkout/pi_install.py").exists()
-    assert (root / "releases/v2/large").exists() == linked
+    assert (root / "releases/v2/requirements.txt").exists() == linked
 
 
 def test_what_is_deleted_loses_its_mark_last(installer, monkeypatch, tmp_path):
@@ -1155,7 +1156,7 @@ def test_a_version_that_a_power_cut_damaged_is_made_again_unless_it_ran(installe
         if damage in ("source", "gone"):
             (dest / "scripts/pi_install.py").write_text("")
             if damage == "gone":
-                (dest / "scripts/pi_install.py").unlink()
+                next((dest / "apps").rglob("*.py")).unlink()
         else:
             (dest / "runtime.json").write_text("" if damage == "empty record" else "{}")
     pi.stage(root, args)
@@ -1276,3 +1277,70 @@ def test_a_kill_before_any_change_is_repaired_by_repeating(installer, monkeypatc
             break
         step += 1
     assert step > (5 if before == "clear" else 12)
+
+
+@pytest.mark.parametrize("record", [None, "", "{}", "whole"])
+@pytest.mark.parametrize("name", ["src-0123456789ab", "v5"])
+@pytest.mark.parametrize("theirs", ["notes", "no installer", "linked scripts", "linked installer", "ran"])
+def test_a_wanted_name_alone_proves_nothing(installer, monkeypatch, tmp_path, record, name, theirs):
+    pi, args, root, calls = installer
+    args.release = name
+    pi.stage(root, args)
+    dest = root / "releases" / name
+    installer_copy = dest / "scripts/pi_install.py"
+    if theirs in ("notes", "ran"):
+        (dest / ("notes" if theirs == "notes" else pi.RAN)).touch()
+    elif theirs == "no installer":
+        installer_copy.unlink()
+    elif theirs == "linked scripts":
+        (dest / "scripts").rename(tmp_path / "scripts")
+        (dest / "scripts").symlink_to(tmp_path / "scripts")
+    else:
+        installer_copy.rename(tmp_path / "copy")
+        installer_copy.symlink_to(tmp_path / "copy")
+    if record is None:
+        (dest / "runtime.json").unlink()
+    elif record != "whole":
+        (dest / "runtime.json").write_text(record)
+    else:  # it only does not load
+        args.python = None
+        known = pi.record(dest) | {"python": str(dest / "venv/bin/python")}
+        (dest / "runtime.json").write_text(json.dumps(known))
+        monkeypatch.setattr(pi, "packages", lambda args: "")
+        monkeypatch.setattr(pi, "unusable", lambda *a: "broken")
+    before = sorted(root.rglob("*"))
+    if record == "whole" and theirs == "ran":
+        assert not pi.stage(root, args)  # told when it is validated
+    else:
+        with pytest.raises(ValueError, match="Move it away|--release NAME"):
+            pi.stage(root, args)
+    assert sorted(root.rglob("*")) == before
+
+
+def test_what_main_left_half_made_is_repaired(installer):
+    pi, args, root, calls = installer
+    dest = root / "releases/v1"
+    pi.stage(root, args)
+    (dest / "runtime.json").rename(dest / "tmpab_12xyz")
+    (dest / "scripts/pi_install.py").write_text("")
+    for file in ("requirements.txt", "wheels.txt"):
+        (dest / file).touch()
+    (dest / "venv").mkdir()
+    assert pi.stage(root, args) and not (dest / "tmpab_12xyz").exists() and pi.record(dest)
+    shutil.rmtree(dest)
+    dest.mkdir()
+    assert pi.stage(root, args)  # an empty one
+
+
+def test_remove_waits_for_an_installation_that_is_received(installer, monkeypatch, tmp_path, capsys):
+    pi, args, root, calls = installer
+    active(pi, args)
+    calls.clear()
+    leave(pi, root / ".unpacked.abc123", mark=False)
+    (root / ".unpacked.linked").symlink_to(tmp_path)
+    (root / ".unpacked.a-file").touch()
+    monkeypatch.setattr(sys, "argv", ["x", "remove", "--node", "sample", "--discard"])
+    with pi.alone(root / ".unpacked.abc123"):
+        assert pi.main() == 1 and "Another command is working on this node" in capsys.readouterr().err
+        assert (root / ".unpacked.abc123/large").exists() and (root / "current").exists() and not calls
+    assert pi.main() == 0 and not root.exists()

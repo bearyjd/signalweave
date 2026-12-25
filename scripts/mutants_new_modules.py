@@ -213,7 +213,7 @@ TARGETS: dict[str, Target] = {
                          ("names", "packages", "processor", "glibc", "fits", "honest", "select", "from_folder",
                           "shut_off", "fill", "child", "environment", "unusable", "ours", "discard", "alone",
                           "unfinished", "leftovers", "own", "clear", "room", "enrolled", "working", "or_gone",
-                          "record", "stage")),
+                          "record", "make_way", "stage")),
     "offline_deploy": Target("scripts/pi_deploy.py", ("tests/test_offline_pi.py",),
                              ("remote", "ask_the_pi", "from_bundle", "detector_model", "bundle")),
 }
