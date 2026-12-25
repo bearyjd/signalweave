@@ -2213,7 +2213,7 @@ of the detector model exactly the bytes are sent whose hash was looked at. Serve
 
 **Cost of reversing.** Low: the online install is unchanged. Whoever has bundles needs a new one if the format changes; an unknown format is refused by name.
 
-### ADR-0040: A server is installed from a bundle by image id, and afterwards downloads nothing unasked
+### ADR-0040: A server is installed and updated from a bundle by image id, and afterwards downloads nothing unasked
 
 **Accepted for building** (2026-12-25; the owner has not yet confirmed the answers marked below), experimental. Extends ADR-0039.
 
@@ -2240,10 +2240,20 @@ Tried with podman 5.7.0 in empty stores; a layer swapped under an unchanged conf
    `--online`). An engine that gives no clear answer, or one that cannot be read, stops the command. Only the way back after an upgrade that failed does not ask again, because a server that is down is worse: its image was
    looked at before the switch, and the id of what runs is compared afterwards. That holds for servers without a bundle too: only a clear "not there" leads to a build, and compose gets `--no-build`.
    Otherwise those servers are told of a name that does not fit, as before, and not refused; only an image given with `--image` has to fit its name everywhere.
-6. *First install only.* A project with containers or data, or a settings file that names another image, is refused. The same bundle again is not: that completes a cut and brings
+6. *`signalweave_init.py --bundle` only installs.* A project with containers or data, or a settings file that names another image, is refused, and the message names the upgrade. The same bundle again is not: that completes a cut and brings
    back a lost image. A server that was upgraded since gets only the broker's image back. Its own comes back as itself, from a copy or built from its commit (`offline_bundle.py image`): no
    message leads to another version, because an older server must not get newer data.
 7. *`--online` is the only way back.* It fetches the broker first and only then takes the two lines out, so that a failed download leaves the server as it was.
+8. *An upgrade from a bundle changes both images, and going back puts both back.* `server_upkeep.py upgrade --bundle` checks as an install does, loads, and then takes the way of every upgrade. The three lines are
+   written at once, so no cut leaves the settings with one image of each version. The new broker has to be healthy too. A failed upgrade, and a `rollback` to a backup whose settings name a bundle's broker, start the
+   server with the broker of before. The image of that one is looked for before anything is stopped, and its name has the begin of its id. If it is gone, an upgrade stops there, and a `rollback` keeps the newer broker and says so. It is not asked whether this folder pins it, because
+   the folder is the newer one already. A server that was installed with internet has no such name for its broker: it keeps the new one, as an upgrade with internet does.
+9. *Never an older server on newer data.* The commit of the version that runs, or that made the backup, has to be in the history of the folder, which is that of the bundle, and the schema of the bundle's
+   image must not be lower. The schema alone does not say enough: not every change of the data has one. A version without a commit is refused for an upgrade; a backup that names none is compared by schema only.
+   On a server from a bundle `upgrade` refuses an older version also with `--image` or from a folder that was put back; only `rollback` goes back.
+   For a restore this comes before secrets or a volume are made; `backup.json` has `version` for it, a key that older programs ignore, so the format stays 1.
+10. *The person moves the folder, not the command:* `git fetch` from `source.bundle` and `git merge --ff-only`. A command that replaced its own source would go on with the old program in memory and the new files on the disk, and an old
+   program would judge a new bundle. This way the program that checks is of the bundle's version, as at an install, git says by itself what stands against it and changes nothing then, and a failed upgrade has not touched the folder.
 
 **Owner to confirm** (the recommended answers were taken): git, openssl, podman and podman-compose are a condition, and the server is amd64 only; the guide offers bundles before there is a
 signature, with the words of ADR-0039; none is published before it is signed; downloads are refused until `--online`; the camera packages are always in; the time source of a closed site
@@ -2252,7 +2262,8 @@ is documented and not built. Open as before: who holds a signing key.
 **Rejected.** *A registry on the server:* one more service, for one install. *An OCI archive that keeps the digest:* podman's own store does not keep the digest of the index, which
 the pin names. *Going online by itself when an image is missing:* that is the silent fallback that this is against.
 
-**Limits.** amd64 and podman only; no arm64 broker id is recorded. No update or restore from a bundle yet. For a first install the source that checks the bundle comes out of the bundle, so everything
+**Limits.** amd64 and podman only; no arm64 broker id is recorded. Updates and restores were tried only with a simulated podman, not with real images. The older broker gets the queue that the newer one wrote: whether every version of
+mosquitto reads that was not checked. If it does not start, the way back ends with status 3; the nodes keep what core has not confirmed. For a first install the source that checks the bundle comes out of the bundle, so everything
 hangs on the fingerprint. `source.bundle` is
 the history of the source, with the names and addresses of those who committed: what ADR-0039 says, that a bundle tells nothing about who made it, holds for the rest of it. `podman-compose up` by hand without `--no-build` would still build a missing server image, and a checkout from before this decision does not know the two
 settings. podman keeps the archive and a copy of its layers in `/var/tmp` while it loads, and can leave them there if it is killed. Ctrl-C ends it in the same way. Two in a row while an image is built can leave the folder with the exported source in the temporary folder.

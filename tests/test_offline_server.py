@@ -1122,7 +1122,8 @@ def test_an_upgraded_server_gets_only_the_broker_back(new):
     assert settings(h)["SW_PULL"] == "never"
     # with nothing lost it is no update: that has to be said
     code, text = init(h, "--bundle", bundle.path)
-    assert code == 1 and "A server cannot be updated from a bundle yet" in text and "SW_IMAGE" not in text
+    assert code == 1 and "server_upkeep.py upgrade --bundle DIR" in text and (
+        "SW_IMAGE" not in text)
     del h.images[broker], h.images[broker_id]
     # with its own image lost too, or with another broker, the bundle is not for it
     before = dict(h.images)

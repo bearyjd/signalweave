@@ -218,10 +218,11 @@ CASES: dict[tuple[str, str], tuple[str, str]] = {
         "This machine has another image under a name that an image of the bundle would get.",
         "See with podman ps -a that nothing uses it, then take the name away: podman untag NAME NAME."),
     ("bundle", "in_use"): (
-        "A bundle is for a first install so far, and there is a server with data, or the settings file names another "
-        "image. A server cannot be updated from a bundle yet.",
-        "Update it with internet (docs/INSTALL.md). If its server image is lost, run this again without --bundle: that "
-        "says how to get the same one back. Do not write another one into the settings file."),
+        "With a bundle this command only sets up a new server, and there is a server with data, or the settings file "
+        "names another image.",
+        "To update a server from a newer bundle: python3 scripts/server_upkeep.py upgrade --bundle DIR "
+        "(docs/INSTALL.md). If its server image is lost, run this again without --bundle: that says how to get the "
+        "same one back. Do not write another one into the settings file."),
     ("bundle", "left_over"): (
         "The settings file names other images than the bundle has. Under this project name there is no server and no "
         "data.",
@@ -306,6 +307,7 @@ class Config:
     bundle: Path | None = None    # the folder of an install without internet
     load: list[tuple[Path, str, str]] = field(default_factory=list)  # from it, once it was checked: archive, id, name
     reissue: bool = False         # the settings file is written anew, so it does not decide alone
+    update: bool = False          # server_upkeep.py asks, which has its own rules for a server with data
 
     @property
     def env_path(self) -> Path:
@@ -781,7 +783,7 @@ def bundle_check(host: Host, cfg: Config, eng: tuple[str, list[str]] | None) -> 
     except (OSError, ValueError):
         kept = {}
     # the same bundle again completes what was cut off, also on a server that runs
-    if any(kept.get(k) != v for k, v in wanted.items()) and (
+    if not cfg.update and any(kept.get(k) != v for k, v in wanted.items()) and (
             kept.get(IMAGE_KEY) or in_use(host, "podman", cfg.project)):
         # a server that was upgraded since gets the broker's image back, and keeps its own: never an older server
         _, broker, name = load[1]
@@ -1375,7 +1377,8 @@ def unusable(host: Host, engine: str, env: dict[str, str], root: Path) -> list[s
             version = VERSION_TAG.fullmatch(image_of(env))
             commit = version[1].split("-")[1] if version else "nogit"
             faults.append(f"the broker's image {broker} is not the one that this folder names. If the folder was "
-                          "updated, the way without internet is to put it back on the version that this server runs"
+                          "updated for a newer bundle: python3 scripts/server_upkeep.py upgrade --bundle DIR. Else the "
+                          "way without internet is to put it back on the version that this server runs"
                           + (f" (git checkout {commit})" if commit != "nogit" else ""))
     except NoAnswer:
         raise
