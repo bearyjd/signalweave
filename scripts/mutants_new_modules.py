@@ -217,7 +217,10 @@ EQUIVALENT: dict[str, str] = {
                      ":arith:turn(a, b, c) * turn(a, b, d)", ":arith:turn(c, d, a) * turn(c, d, b)",
                      ":cmp:turn(a, b, c) * turn(a, b, d) <= 0", ":cmp:turn(c, d, a) * turn(c, d, b) <= 0")},
     "lines:_only_legs:ret:return False#1": "None is as false for the caller",
-    "lines:_only_legs:cmp:line.beside(walk.foot) > 0#1": "a foot on the line itself, to the last digit",
+    "lines:_only_legs:cmp:line.beside(((was[0] + was[2]) / 2, was[3])) > 0#1":
+        "a foot on the line itself, to the last digit",
+    "lines:_only_legs:cmp:min(grew, grew * w / wide) >= 1 / less#1": "a quarter, to the last digit",
+    "lines:Counter._settles:cmp:abs(away) >= band#1": "the border of the band, to the last digit",
     "lines:maybe_in:const:1.0#1": "below the picture there is nothing: `box_masked` cuts that off",
     "lines:Counter.look:const:0#4": "the next look at that side sets it to 0, and at the other side begins anew",
     "lines:Counter._settles:cmp:away > 0#1": "a foot on the line itself is within the band",

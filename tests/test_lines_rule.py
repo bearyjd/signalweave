@@ -300,6 +300,24 @@ def test_a_box_that_grows_both_ways_came_nearer():
         assert rule._only_legs(LEVEL, was, flat) is rule._only_legs(LEVEL, flat, was) is False
 
 
+def test_a_change_of_the_height_or_of_the_shape_alone_is_no_sign_of_legs():
+    was = (0.45, 0.2, 0.55, 0.5)
+    narrow = (0.47, 0.35, 0.53, 0.65)  # as high as before, but something covers one side
+    assert not rule._only_legs(LEVEL, was, narrow) and not rule._only_legs(LEVEL, narrow, was)
+    was, near = (0.45, 0.35, 0.55, 0.55), (0.43, 0.3, 0.57, 0.65)  # much higher, and nearly as much wider
+    assert not rule._only_legs(LEVEL, was, near) and not rule._only_legs(LEVEL, near, was)
+
+
+def test_the_old_side_is_that_of_the_middle_of_the_old_box():
+    assert SLANTED.beside((0.7, 0.75)) < 0 < SLANTED.beside((0.7, 0.95))
+    assert rule._only_legs(SLANTED, (0.65, 0.4, 0.75, 0.75), (0.65, 0.4, 0.75, 0.95))
+
+
+def test_the_mean_of_a_box_goes_by_a_third_of_the_way_or_a_little_less():
+    assert rule._mixed(None, (0, 0, 1, 1)) == (0, 0, 1, 1)
+    assert rule._mixed((0, 0, 1, 1), (1, 0.5, 0, 1)) == pytest.approx((0.3, 0.15, 0.7, 1))
+
+
 def legs(slow, hz, r=None, shake=0.0):
     """Stands beyond the line [[.1,.7],[.9,.7]]. The lower edge of the box rises from .8 to .6 from 4 s on, and comes
     back from 9 s on, each within `slow` seconds."""
