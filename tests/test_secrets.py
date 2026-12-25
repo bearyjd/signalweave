@@ -165,3 +165,19 @@ def test_each_node_gets_its_own_command_key_and_may_only_read_its_own_commands(t
     (d / "commands" / "node-a.key").unlink()  # a deployment from before this feature gets a key on the next run
     assert run(d).returncode == 0 and (d / "commands" / "node-a.key").exists()
     assert run(d, "--revoke", "node-b").returncode == 0 and not (d / "commands" / "node-b.key").exists()
+
+
+def test_by_hand_it_does_not_run_beside_a_setup_or_an_upgrade(tmp_path):
+    """An upgrade can put the accounts back as they were: a node revoked meanwhile would have its access again."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import init_secrets
+    dest = tmp_path / "secrets"
+    assert run(dest, "--node", "porch").returncode == 0
+    before = {p: p.read_bytes() for p in dest.rglob("*") if p.is_file()}
+    with init_secrets.alone(dest):
+        for args in (["--revoke", "porch"], ["--node", "gate"]):
+            done = run(dest, *args)
+            assert done.returncode == 1 and init_secrets.BUSY in done.stderr
+            assert "Traceback" not in done.stderr
+    assert {p: p.read_bytes() for p in dest.rglob("*") if p.is_file()} == before
+    assert run(dest, "--revoke", "porch").returncode == 0 and not (dest / "porch.password").exists()

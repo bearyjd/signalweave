@@ -975,6 +975,147 @@ def test_a_restore_gives_a_new_project_the_same_data_and_secrets(server, made):
     core.close()
 
 
+@pytest.mark.parametrize("chosen", [False, True])
+def test_an_address_given_to_a_restore_is_a_choice_that_a_reissue_keeps(server, chosen):
+    si, new = su.si, server.tmp / "new.env"
+    with (server.tmp / "signalweave.env").open("a") as f:
+        f.write("SW_MQTT_BIND=192.168.1.50\nSW_API_BIND=192.168.1.50\n" + "SW_BIND_CHOSEN=192.168.1.50\n" * chosen)
+    assert cli(server, "backup")[0] == 0
+    server.old_volume, server.services = server.volume, {}
+    code, text = restore(server, backups(server)[0], "--bind", "10.0.0.5")
+    env = si.read_env(new)
+    assert code == 0 and {env[k] for k in ("SW_MQTT_BIND", "SW_API_BIND", "SW_BIND_CHOSEN")} == {"10.0.0.5"}, text
+
+    class Here(si.Host):
+        def lan_address(self):
+            return "192.168.1.99"
+
+        def own_address(self, addr):
+            return addr in ("192.168.1.99", "10.0.0.5")
+    for reissue in (False, True):
+        cfg = si.Config(secrets_dir=server.tmp / "s2", env_file=new, hosts=["10.0.0.5"], reissue=reissue)
+        assert si.listen_on(Here(), cfg).address == "10.0.0.5"
+
+
+def test_a_restore_without_an_address_keeps_the_one_that_was_chosen_while_it_is_here(server):
+    with (server.tmp / "signalweave.env").open("a") as f:
+        f.write("SW_MQTT_BIND=10.0.0.5\nSW_API_BIND=10.0.0.5\nSW_BIND_CHOSEN=10.0.0.5\n")
+    assert cli(server, "backup")[0] == 0
+    server.old_volume, server.services = server.volume, {}
+    assert restore(server, backups(server)[0])[0] == 0
+    cfg = su.si.Config(secrets_dir=server.tmp / "s2", env_file=server.tmp / "new.env", reissue=True)
+    host = su.si.Host()
+    host.lan_address = lambda: "192.168.1.99"
+    for here, wanted in ((True, "10.0.0.5"), (False, "192.168.1.99")):
+        host.own_address = lambda addr, here=here: here
+        assert su.si.listen_on(host, cfg).address == wanted
+
+
+def test_nothing_here_runs_beside_an_init(server, made):
+    before, new = tree(server.tmp), ["--project", "second", "--secrets", server.tmp / "s2"]
+    for path, args, env in (
+            (server.tmp / "signalweave.env", ["backup"], "signalweave.env"),
+            (server.tmp / "secrets", ["upgrade", "--image", NEW], "signalweave.env"),
+            (server.tmp / "secrets", ["rollback", made], "signalweave.env"),
+            (server.tmp / "new.env", ["restore", made, *new], "new.env"),
+            (server.tmp / "s2", ["restore", made, *new], "new.env")):
+        with su.si.alone(path):  # as an init has it
+            code, text = cli(server, *args, env=env)
+        assert code == 1 and su.init_secrets.BUSY in text, text
+    assert tree(server.tmp) == before
+
+
+@pytest.mark.parametrize("secrets,env", [("s2", "s2/new.env"), ("s2", "s2/a/b/new.env"), ("a/b/s2", "a/b/s2/new.env"),
+                                         ("a/b/s2", "a/new.env"), ("a/s2", "b/new.env"), ("a/s2", "a/s2.env")])
+def test_a_restore_into_folders_that_are_not_there_yet(server, made, secrets, env):
+    args = ["restore", made, "--project", "second", "--secrets", server.tmp / secrets]
+    before = tree(server.tmp)
+    assert cli(server, *args, "--dry-run", env=env)[0] == 0 and tree(server.tmp) == before
+    with su.si.alone(server.tmp / secrets):
+        assert cli(server, *args, env=env)[0] == 1 and tree(server.tmp) == before
+    code, text = cli(server, *args, "--api-port", 1, env=env)  # a port in use
+    assert code == 1 and "127.0.0.1:1 cannot be used" in text and tree(server.tmp) == before, text
+    code, text = cli(server, *args, env=env)
+    assert code == 0 and "Restore complete" in text, text
+    assert su.si.read_env(server.tmp / env)["SW_SECRETS"] == str(server.tmp / secrets)
+    assert (server.tmp / secrets / "ca.crt").exists()
+    after = tree(server.tmp)
+    code, text = cli(server, *args, env=env)  # what is there is still never written over
+    assert code == 1 and tree(server.tmp) == after
+
+
+def test_a_restore_needs_two_paths_that_a_settings_file_can_have(server, made):
+    before = tree(server.tmp)
+    for secrets, said in (("new.env", "the same path"), ("a #b", "cannot be written"), ("a\nb", "cannot be written")):
+        args = ["restore", made, "--project", "second", "--secrets", server.tmp / secrets]
+        code, text = cli(server, *args, env="new.env")
+        assert code == 1 and said in text and tree(server.tmp) == before, text
+
+
+def odd_backup(server, text):
+    """A backup as a version made it that did not look at how the settings file is written."""
+    env = server.tmp / "signalweave.env"
+    env.write_text(env.read_text() + text)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(su.si, "odd_lines", lambda text: [])
+        assert cli(server, "backup")[0] == 0
+    server.old_volume, server.services = server.volume, {}
+    return backups(server)[0]
+
+
+BOTH = "SW_API_BIND=10.0.0.5\nSW_MQTT_BIND=10.0.0.5\n"
+
+
+@pytest.mark.parametrize("lines,flags,kept,said,unsaid", [
+    # what the restore sets itself does not come back through a line of the backup
+    (BOTH + "SW_API_BIND = 0.0.0.0\n", ["--bind", "127.0.0.1"], [], [], ["ATTENTION"]),
+    ("export SW_IMAGE=x\nSW_API_PORT='1'\nSW_SECRETS =/x\n", ["--api-port", "9443"], [], [], ["ATTENTION"]),
+    # nor does one that a plain line below it had replaced
+    ("SW_API_BIND = 0.0.0.0\n" + BOTH, [], [], [], ["ATTENTION"]),
+    # the others stay, and it is said what they do
+    (BOTH + "SW_API_BIND = 0.0.0.0\n", [], ["SW_API_BIND = 0.0.0.0"],
+     ["Line {n} of the settings file is not", "an upgrade and a rollback stop, and a backup warns",
+      "the dashboard will listen on 0.0.0.0, which is not a private address, when somebody starts"], ["the broker "]),
+    ("SW_MQTT_BIND=${ADDR}\n", [], ["SW_MQTT_BIND=${ADDR}"], ["where the broker listens when somebody"],
+     ["the dashboard "]),
+    ("SW_NODE_RATE = 80 # x\n", [], ["SW_NODE_RATE = 80 # x"], ["Line {n} of"], ["listen on", "listens"]),
+    ("TZ='a\nexport SW_NODE_RATE=80\nSW_HOSTNAME=x\n", [], ["export SW_NODE_RATE=80", "TZ='a"], ["Lines {n}, {m} of"],
+     ["listen on"]),
+    # and so with a public address that is written plainly
+    ("SW_API_BIND=0.0.0.0\n", [], [], ["the dashboard listens on 0.0.0.0, which is not a private address"],
+     ["the broker ", "not written plainly", "will listen"]),
+    (BOTH, ["--bind", "8.8.4.4"], [], ["the dashboard listens on 8.8.4.4", "the broker listens on 8.8.4.4"], []),
+    (BOTH, [], [], [], ["ATTENTION"])])
+def test_a_restore_writes_a_clean_settings_file_and_says_what_is_not(server, lines, flags, kept, said, unsaid):
+    code, text = restore(server, odd_backup(server, lines), *flags)
+    new = (server.tmp / "new.env").read_text().splitlines()
+    odd = [n for n, line in enumerate(new, 1) if su.si.odd_lines("\n".join(new[:n]))[-1:] and line in kept]
+    assert code == 0 and new[len(new) - len(kept):] == kept and len(odd) == len(kept), text
+    assert not su.si.odd_lines("\n".join(new[:len(new) - len(kept)]))
+    at = dict(zip("nm", odd, strict=False))
+    assert all(s.format(**at) in text for s in said) and not any(s in text for s in unsaid), text
+    if "--bind" in flags:
+        assert su.si.by_compose("\n".join(new))["SW_API_BIND"] == flags[1]
+
+
+def test_a_restore_moves_the_path_in_a_line_that_is_not_plain_too(server):
+    """As compose read it on the old server, the key came from the secrets directory."""
+    code, text = restore(server, odd_backup(server, f"SW_COMMAND_KEY ={server.tmp}/secrets/commands/porch.key\n"))
+    assert code == 0 and f"SW_COMMAND_KEY ={server.tmp}/s2/commands/porch.key\n" in (server.tmp / "new.env").read_text()
+
+
+def test_a_settings_file_that_lies_with_the_secrets_is_in_the_backup(server):
+    inside = server.tmp / "secrets" / "own.env"
+    inside.write_bytes((server.tmp / "signalweave.env").read_bytes())
+    code, text = cli(server, "backup", env="secrets/own.env")
+    assert code == 0, text
+    assert (backups(server)[0] / "secrets" / "own.env").exists()
+
+
+def test_a_restore_without_an_address_chooses_none(server, made):
+    assert restore(server, made)[0] == 0 and "SW_BIND_CHOSEN" not in su.si.read_env(server.tmp / "new.env")
+
+
 def test_a_file_deep_in_the_secrets_directory_is_restored(server):
     deep = server.tmp / "secrets" / "custom" / "tls" / "more" / "site.conf"
     deep.parent.mkdir(parents=True)
@@ -1356,7 +1497,9 @@ def test_a_refused_write_at_any_step_of_an_upgrade(tmp_path, ready, monkeypatch,
         codes.add(code)
         if code == 3:  # the new version ran and may have stored events, and the way back needs the disk
             assert sick and "The new version is not in order" in text and "NEEDS ATTENTION" in text, text
-            assert "upkeep.py rollback" in text and h.started > 1, text
+            back = h.services["core"]["image"] == OLD and well(h) and (
+                "signalweave.env: OSError (No space left on device). The server was started" in text)
+            assert h.started > 1 and ("upkeep.py rollback" in text or back), text
         else:
             assert image_in_use(h) == (OLD if code else NEW) and ("Upgrade complete" in text) == (code == 0), text
             assert code == 1 or "disk did not confirm" in text
