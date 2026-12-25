@@ -376,6 +376,8 @@ def test_what_was_open_when_the_old_version_stopped_is_sent_and_proves_nothing(t
     lambda r: release(r, NEW, state_format=pi.STATE_FORMAT + 1),
     lambda r: release(r, NEW, state_format=None),
     lambda r: release(r, NEW, broker="elsewhere"),
+    lambda r: (r / "releases" / NEW / "apps/edge/signalweave_edge/x.so").write_bytes(b"x"),
+    lambda r: (r / "releases" / NEW / "apps/edge/signalweave_edge/x").symlink_to("/usr/lib"),
     lambda r: (r / "releases" / NEW / "runtime.json").unlink(),
     lambda r: (r / "releases" / NEW / "runtime.json").write_text("[]"),
     lambda r: shutil.rmtree(r / "releases" / NEW),
@@ -391,6 +393,16 @@ def test_a_version_that_may_not_run_is_refused_and_nothing_stops(root, monkeypat
     assert m.go()["reason"] == "refused"
     assert m.ended() == ("went_back", "refused") and not m.starts and ("stop",) not in [c[:1] for c in m.calls]
     assert pi.selected(root, "current") == before and m.running == OLD
+
+
+def test_an_empty_directory_and_files_beside_the_sources_do_no_harm(root, monkeypatch):
+    (root / "releases" / NEW / "apps/edge/empty").mkdir()
+    (root / "releases" / NEW / "venv").mkdir()
+    (root / "releases" / NEW / "venv/x.so").write_bytes(b"x")
+    m = Machine(root, monkeypatch)
+    m.ask()
+    m.go()
+    assert m.ended() == ("done", None)
 
 
 def test_a_version_that_would_not_start_is_refused_without_repeating_a_password(root, monkeypatch, capsys):
@@ -623,11 +635,10 @@ def test_a_disk_that_refuses_from_any_line_on_leaves_a_version_running(root, mon
     assert (("done", None) in seen) is (does == "works")
 
 
-@pytest.mark.parametrize("name", ["undo_settings", "settings_before", "forget_crashes", "to_undo", "end_trial"])
-@pytest.mark.parametrize("fault", [TypeError, RecursionError, sqlite3.DatabaseError, OSError])
+@pytest.mark.parametrize("name, fault", [
+    *((name, fault) for name in ("undo_settings", "settings_before", "forget_crashes")
+      for fault in (TypeError, RecursionError, sqlite3.DatabaseError, OSError)), ("end_trial", OSError)])
 def test_whatever_goes_wrong_on_the_way_back_the_old_version_runs(root, monkeypatch, name, fault):
-    if name == "to_undo" or name == "end_trial" and fault is not OSError:
-        pytest.skip("cannot raise that")
     m = Machine(root, monkeypatch, **{NEW: "crashes"})
     m.ask()
 

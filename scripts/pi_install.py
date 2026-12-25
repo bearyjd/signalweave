@@ -783,6 +783,14 @@ def go_back(root, service, s, why, tried=False):
     note(root, s, state="went_back")
 
 
+def unknown_files(directory):
+    """Whether something lies among the sources that the checksum does not cover, such as a compiled module. `stage`
+    puts nothing else there, and a node that runs writes nothing there."""
+    known = set(source_files(directory))
+    return any(path.is_symlink() or not path.is_dir() and path not in known
+               for part in PARTS for path in (directory / part).rglob("*"))
+
+
 def refuse_switch(root, s):
     """Why the switch cannot begin, for the log; None if it can. Changes nothing, while the node goes on."""
     try:
@@ -794,6 +802,8 @@ def refuse_switch(root, s):
         if not trial_file(root).parent.is_dir():
             return "this account has no directory in memory (XDG_RUNTIME_DIR)"
         runtime(root, s["from"], root.name)  # what it may have to come back to
+        if unknown_files(root / "releases" / s["to"]):
+            return "there are files in the version that did not come with it"
         validate(root, s["to"], root.name)
     except BadConfig:
         return "the version would not start with this edge.toml"  # the reason can repeat a password

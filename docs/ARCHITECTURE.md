@@ -1951,7 +1951,8 @@ is out of reach for the dashboard, so the change has to undo itself.
 1. *Off unless the node was installed with `--remote-updates`*, which needs its command key. It stays on until `--no-remote-updates`. Without it the
    node reports no version, takes no such command, and has no second unit.
 2. *Nothing is downloaded.* A person brings a version from a terminal (`--stage-only`) and it is only stored. The dashboard can name that one or the one
-   before. A command is `{"release": {"from", "to"}}`, alone, each `src-` and 12 hex digits of a checksum. It names both ends, so one that comes late, or
+   before. A command is `{"release": {"from", "to"}}`, alone, each `src-` and 12 hex digits. `pi_deploy.py` makes that name from a checksum; a name that a person
+   gives with `--release` is not compared with the content. It names both ends, so one that comes late, or
    twice, does nothing.
 3. *A second user unit carries it out*, `signalweave-switch-<node>`: the node cannot replace itself. The node writes `switch.json` and starts
    that unit, which runs a copy of the working version's own installer. The main unit is unchanged to the byte. The unit has the rights the node's
@@ -1965,12 +1966,13 @@ is out of reach for the dashboard, so the change has to undo itself.
    running for 30 seconds*. That it is the same process, and which version it is, is asked before and after the queue is read. The queue numbers its events, so
    "made since the switch" is a higher number. The plan had the time of the confirmation: a Pi without a clock battery can start with a wrong time,
    and an old confirmation would then have passed for a new one. The number is read after the old version has ended, so what that one still told
-   while it stopped (`last_events`) is below it: the new version sends it, but it proves nothing. If the program stops during that time, or if the queue is
+   while it stopped (`last_events`) is below it: the new version sends it, but it proves nothing. (That a stop puts it into the queue is new for every node, with or without `--remote-updates`.) If the program stops during that time, or if the queue is
    set aside as damaged and its numbers begin again, the old version comes back at once.
 6. *Only between versions that read the same files*: each has a number (`STATE_FORMAT`), raised when a file changes its meaning or an older version would ignore
    a setting that limits what is collected. Others need the terminal, where a person sees what happens.
-7. *Before each start of the new version* the number of its files, the checksums of both versions and the `edge.toml` are checked, also when the switch goes on after an
-   interruption. If that fails, the old one stays or comes back. The installer that carries it out is checked before the node says "applied", and a switch that has not begun after five
+7. *Before each start of the new version* its `STATE_FORMAT`, the checksum of the Python and JSON source files of both versions and the `edge.toml` are checked, also when the switch goes on after an
+   interruption. The installed packages are not covered. A new version with other files among its sources, such as a compiled module, is refused.
+   If a check fails, the old one stays or comes back. The installer that carries it out is checked before the node says "applied", and a switch that has not begun after five
    minutes is given up.
 8. *Settings.* `edge.toml` is not touched. If the new version did not work, a prepared choice that fell back in the crash is on trial again. Nothing else in `remote.json` is put
    back, so a sensor that was switched off meanwhile stays off. The record of crashes is cleared at each change, or the node would wait up to
