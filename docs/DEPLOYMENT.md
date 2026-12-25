@@ -38,11 +38,22 @@ name to the certificates (repeatable; the LAN address is always included); `--bi
 - **One at a time.** An init, and `server_upkeep.py` too, holds a lock on the settings file and the secrets directory from before it reads them until
   it ends; `init_secrets.py`, run by hand, holds the one on the secrets directory. A second run says that another one is working, changes nothing and ends with
   status 1. `--check` takes no lock. The locks are names that the Linux kernel keeps, not files: they are gone with the run, also if it is killed. They hold on
-  one computer: do not run two of these from two computers on a shared directory, nor one inside a container and one outside.
+  one computer: do not run two of these from two computers on a shared directory, nor one inside a container and one outside. Any account on the computer can
+  hold such a name. If nothing of yours runs and the message stays, `ss -xap | grep signalweave-` shows the process, with `sudo` also that of another user.
 - **The settings file is plain `NAME=value` lines.** The `--env-file` of podman-compose may hold more: spaces around the `=`, `export`, quotes, `${...}`, a
-  comment behind the value. Init, its check, `server_upkeep.py` and `pi_deploy.py` do not guess what such a line would mean to compose: if it has one of the `SW_`
-  names, or a quote that is left open, they name the line and stop. Quotes around the path in `SW_COMMAND_KEY` are fine. Of a name that is there twice the last counts, as
-  with compose. A restore takes a backup with such a line, and says so.
+  comment behind the value. The commands do not guess what such a line means if it has one of the `SW_` names, or a quote that is left open. They name the line:
+
+  | Command | With such a line |
+  |---|---|
+  | `signalweave_init.py`, also with `--check` | stops, nothing is changed |
+  | `server_upkeep.py upgrade`, `rollback` | stops before anything is changed. Once begun, also on the way back from an upgrade that failed, it goes by the settings it read at the start |
+  | `server_upkeep.py backup` | warns, makes the backup and ends with status 0. It stops only if the line has `SW_SECRETS`, or `SW_SECRETS` is below a quote that is left open |
+  | `server_upkeep.py restore` | leaves out the lines whose setting it writes itself, keeps the others at the end of the new file, does not use them, and says so |
+  | `pi_deploy.py` | stops only if it needs that setting (the address, port or secrets; not if you give them). Spaces are fine. `add` runs init, which stops |
+
+  Correct the line to `NAME=value`. Quotes around the path in `SW_COMMAND_KEY` are fine, comments on a line of their own too. Of a name that is there twice the last
+  counts, as with compose. A secrets directory whose own name has a space before a `#`, or `${`, cannot be written so: stop the server, rename the
+  directory, write the new path behind `SW_SECRETS=` (and `SW_COMMAND_KEY=`), and run init with the new path as `--secrets`.
 - **The first admin password** is 24 characters from the operating system's random source. It is handed to the API's account tool on its
   standard input (never a command line, so not in `ps`), stored only as the salted scrypt hash the API always uses, and printed once. If
   standard output is not a terminal (a pipe, a file, a log), no account is made and nothing is printed; run it again in a terminal. It
@@ -1002,7 +1013,9 @@ rollback ends with status 3.
 ### Back up
 1. `python3 scripts/server_upkeep.py backup --dry-run`, then the same without `--dry-run`.
 2. Read the last lines: the directory, the number of events and accounts. `--to DIR` chooses another place than `./backups`.
-3. Copy the directory to an encrypted place on another disk. Remove old ones on schedule: retention and deletion do not reach them.
+3. If the backup runs on a schedule, read what it prints: `ATTENTION: … Line N of the settings file is not written plainly` is a warning, with status 0, but an
+   upgrade will stop until that line is corrected. Status 1 means that no backup was made, 3 that the server needs attention.
+4. Copy the directory to an encrypted place on another disk. Remove old ones on schedule: retention and deletion do not reach them.
 
 Core and the dashboard stop while the files are copied (seconds for a small database); the broker keeps running, and the nodes keep
 what core has not confirmed. After a kill or a full disk the journal of the database can end in the middle of an entry. If nothing shows

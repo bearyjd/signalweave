@@ -1004,9 +1004,13 @@ def test_an_option_written_by_hand_with_a_slip_stops_no_install_and_is_not_shown
 def test_a_settings_file_that_compose_may_read_otherwise_is_not_guessed_at(tmp_path):
     import pi_deploy
     env = tmp_path / "signalweave.env"
-    assert pi_deploy.server_settings(env) == {}
+    used = {"SW_MQTT_BIND", "SW_MQTT_PORT"}
+    assert pi_deploy.server_settings(env, used) == {}
     env.write_text("# x\nSW_MQTT_BIND=10.0.0.5\n")
-    assert pi_deploy.server_settings(env) == {"SW_MQTT_BIND": "10.0.0.5"}
-    env.write_text("SW_MQTT_BIND=10.0.0.5\nSW_MQTT_PORT = 9883\n")
+    assert pi_deploy.server_settings(env, used) == {"SW_MQTT_BIND": "10.0.0.5"}
+    env.write_text("SW_MQTT_BIND=10.0.0.5\n SW_MQTT_PORT = 9883 \nSW_NODE_RATE='5'\n")  # as before; no guess in it
+    assert pi_deploy.server_settings(env, used)["SW_MQTT_PORT"] == "9883"
+    env.write_text("SW_MQTT_BIND=10.0.0.5\nexport SW_MQTT_PORT=9883\n")
     with pytest.raises(ValueError, match="Line 2 of the settings file is not written plainly"):
-        pi_deploy.server_settings(env)
+        pi_deploy.server_settings(env, used)
+    assert pi_deploy.server_settings(env, {"SW_MQTT_BIND"})["SW_MQTT_BIND"] == "10.0.0.5"  # the port was given

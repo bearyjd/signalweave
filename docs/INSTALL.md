@@ -384,7 +384,8 @@ Start with `check` and `status`. They name most of these themselves.
 | `running  NO`, with a reason | Mostly a slip in `edge.toml`. Correct it, then on the Pi: `systemctl --user restart signalweave-edge-porch` |
 | `server_image` WARN, or `ATTENTION, the server may run other code` | The server image is from another version of this folder. First install: add `--rebuild`. Server in use: `python3 scripts/server_upkeep.py upgrade` |
 | a sensor is `degraded` or `failed` | `logs` names the reason, for example a missing driver, an unplugged device, or a setting in `edge.toml` that this sensor cannot use |
-| `Another setup, or a backup, upgrade or restore, is working on this server` | Wait until the other one is done. Nothing was changed |
+| `Another server_upkeep.py, signalweave_init.py or init_secrets.py is working on this server` | Wait until the other one is done. Nothing was changed. If nothing runs, the command in the message shows what holds it |
+| `Line N of the settings file is not written plainly` | Open `signalweave.env` and write that line as `NAME=value`: no spaces around the `=`, no quotes, no `export`, a comment on a line of its own. Then run the command again. [Which commands stop for it](DEPLOYMENT.md) |
 | `Another command is working on this node` | Wait until the other one is done |
 | Nothing helps | [When a node does not report](DEPLOYMENT.md#when-a-node-does-not-report) goes through every link of the chain |
 

@@ -43,6 +43,11 @@ class NoLock(RuntimeError):
     """The system gives no lock, with its reason."""
 
 
+BUSY = ("Another server_upkeep.py, signalweave_init.py or init_secrets.py is working on this server now. Nothing was "
+        "changed. Run this again when it is done. To see which it is: ss -xap | grep signalweave- (with sudo if it is "
+        "of another user).")
+
+
 @contextmanager
 def alone(path: Path):
     """Hold the only right to change what is at `path` (it need not exist yet), or raise Busy at once. For whatever
@@ -53,27 +58,31 @@ def alone(path: Path):
     are started do not hold it. It holds on this computer, for every user,
     between processes of one network namespace."""
     name = hashlib.sha256(os.fsencode(os.path.realpath(path))).hexdigest()  # every user can list these names
-    with socket.socket(socket.AF_UNIX) as held:
+    held = fd = why = None
+    try:
         try:
+            held = socket.socket(socket.AF_UNIX)
             held.bind(f"\0signalweave-{name}")
-        except OSError as exc:
-            if exc.errno == errno.EADDRINUSE:
+        except (OSError, AttributeError) as exc:
+            if getattr(exc, "errno", None) == errno.EADDRINUSE:
                 raise Busy from None
-            raise NoLock(exc.strerror) from None
-        fd = None
-        try:
-            if os.path.isdir(path):  # an upkeep of an older version, from another source tree, locks the secrets so
-                with suppress(PermissionError):
-                    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-            if fd is not None:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    raise Busy from None
-            yield
-        finally:
-            if fd is not None:
-                os.close(fd)
+            why = getattr(exc, "strerror", None) or "there are none"
+        if os.path.isdir(path):  # an upkeep of an older version, from another source tree, locks the secrets so
+            with suppress(PermissionError):
+                fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        if fd is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Busy from None
+        elif why:
+            raise NoLock(f"this needs the abstract Unix sockets of Linux, and the system gave none ({why})")
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if held:
+            held.close()
 
 
 def openssl(*args: str) -> None:
@@ -289,8 +298,7 @@ def main() -> None:
                 revoke(a.dir, node)
             init(a.dir, a.node or ([] if a.revoke else ["node-a"]), a.host)
     except Busy:
-        raise SystemExit("A setup, or a backup, upgrade or restore, is working on this server now. Nothing was "
-                         "changed. Run this again when it is done.") from None
+        raise SystemExit(BUSY) from None
     except NoLock as exc:
         raise SystemExit(f"{a.dir} cannot be locked: {exc}. Nothing was changed.") from None
     print(f"secrets written to {a.dir}/ (never commit this directory)")

@@ -309,6 +309,8 @@ class Upkeep:
         self.well: tuple[str, ...] = ()       # of USING, what was healthy before
         self.recorded: str | None = None      # the profile in the backup that a rollback goes back to
         self.kind: str | None = None          # what `profile` found
+        self.env: dict[str, str] = {}         # the settings, as they were at the start
+        self.edited = ""                      # what was said of a change to them since
         self.wrote: dict[Path, tuple] = {}    # settings and secret files: (what was there, what this command made)
         self.named = ""                       # the image in the settings file before
         self.secrets = Path()                 # the directory that the settings file names
@@ -463,15 +465,45 @@ class Upkeep:
             raise Stop(f"This server's database is not at {DB_PATH} in its volume, so this command cannot handle it. "
                        "Nothing was changed.")
 
-    def settings(self) -> dict[str, str]:
+    def settings(self, backup: bool = False) -> dict[str, str]:
+        """Read once, before anything is changed. A backup goes on with lines that are not written plainly."""
         if not self.env_file.is_file():
             raise Stop(f"There is no settings file {self.env_file}. Give its path with --env-file; for an install made "
                        "by hand, scripts/signalweave_init.py --no-start writes one and keeps existing secrets. "
                        "Nothing was changed.")
+        text = self.env_file.read_text()
+        if odd := si.odd_lines(text):
+            why = f"{self.env_file}: {si.Unclear(odd)}"
+            if not backup:
+                raise Stop(f"{why} Nothing was changed.")
+            named = [n for n, line in enumerate(text.split("\n"), 1) if "SW_SECRETS" in line]
+            if any(o.name == "SW_SECRETS" or o.opens and any(n > o.line for n in named) for o in odd):
+                raise Stop(f"{why}\nWhere the secrets are cannot be told for sure, so no backup was made. Nothing was "
+                           "changed.")
+            self.say(f"ATTENTION: {why}\nThe backup goes on, but init, an upgrade and a rollback stop until that is "
+                     "corrected.")
+        self.env = si.pairs(text)
+        return self.env
+
+    def start_with(self, image: str) -> None:
+        """With the settings that were read at the start: somebody can have written anything into the file since, and a
+        server that is stopped has to start again all the same."""
+        self.up(self.env | {"SW_IMAGE": image})
+        self.say_if_edited()
+
+    def say_if_edited(self) -> None:
         try:
-            return si.read_env(self.env_file)
-        except si.Unclear as exc:
-            raise Stop(f"{self.env_file}: {exc}") from None
+            text = self.env_file.read_text()
+            odd, now = si.odd_lines(text), si.pairs(text) | {"SW_IMAGE": ""}
+            line = "was changed while this ran" if odd or now != self.env | {"SW_IMAGE": ""} else ""
+        except (OSError, ValueError):
+            odd, line = [], "cannot be read now"
+        if line:
+            line = (f"ATTENTION: {self.env_file} {line}. The server was started with the settings from before."
+                    + (f" {si.Unclear(odd)}" if odd else ""))
+        if line and line != self.edited:
+            self.say(f"  {line}")
+        self.edited = line
 
     def secrets_dir(self, env: dict[str, str]) -> Path:
         path = self.root / os.path.expanduser(env.get("SW_SECRETS", "secrets"))
@@ -479,9 +511,9 @@ class Upkeep:
             raise Stop(f"There are no secrets in {path}, which the settings file names. Nothing was changed.")
         return path
 
-    def an_install(self) -> tuple[dict[str, str], Path]:
+    def an_install(self, backup: bool = False) -> tuple[dict[str, str], Path]:
         self.need_podman()
-        env = self.settings()
+        env = self.settings(backup)
         self.refuse_postgres(env)
         secrets = self.secrets_dir(env)
         if self.ask("volume", "inspect", self.volume) is None:
@@ -503,8 +535,7 @@ class Upkeep:
             with si.alone(path):
                 yield
         except si.Busy:
-            raise Stop("Another server_upkeep.py or signalweave_init.py is working on this server. Nothing was "
-                       "changed.") from None
+            raise Stop(init_secrets.BUSY) from None
         except si.NoLock as exc:
             raise Stop(f"{path} cannot be locked: {exc}. Nothing was changed.") from None
 
@@ -842,7 +873,7 @@ class Upkeep:
     @staticmethod
     def reason_of(exc: Exception) -> str:
         """The text of an OSError can name a path below the secrets directory, that of others anything."""
-        return str(exc) if isinstance(exc, Stop | NeedsPerson) else type(exc).__name__ + (
+        return str(exc) if isinstance(exc, Stop | NeedsPerson | si.Unclear) else type(exc).__name__ + (
             f" ({exc.strerror})" if isinstance(exc, OSError) else "") + "."
 
     def check_copy(self, image: str, target: Path, manifest: dict) -> None:
@@ -857,7 +888,7 @@ class Upkeep:
                 raise Stop("A copy changed after it was made. Check the disk.")
 
     def backup(self, parent: Path) -> int:
-        env, secrets = self.an_install()
+        env, secrets = self.an_install(backup=True)
         with self.alone(secrets):
             self.say(f"Backup of the project {self.project}:")
             target, manifest = self.take(env, secrets, parent)
@@ -974,7 +1005,7 @@ class Upkeep:
 
     def switch(self, target: Path, manifest: dict, secrets: Path, old: str, new: str, active: dict[str, str]) -> int:
         def start():
-            self.up(self.settings())
+            self.start_with(new)
             if not self.moved_on(active):
                 raise Stop("podman-compose did not replace the containers")
         try:
@@ -995,6 +1026,7 @@ class Upkeep:
             self.say(f"  if it is not healthy: go back to {old}, with every event that was stored meanwhile")
             return 0
         if why is None:
+            self.say_if_edited()
             self.say(f"\nUpgrade complete. The server runs {new} and reports version "
                      f"{self.image_version(new) or 'unknown'}.\n  The backup from just before: {target}\n"
                      f"  To go back: {self.rollback_line(target)}\n"
@@ -1145,7 +1177,7 @@ class Upkeep:
             if not self.dry:
                 self.say_steps_lost(old)
             self.change(f"write the image {old} to {self.env_file}", lambda: self.set_image(old))
-            self.change("start that version", lambda: self.up(self.settings()))
+            self.change("start that version", lambda: self.start_with(old))
             if not self.change("wait until it is healthy", lambda: self.wait_healthy(USING, self.wait_s), True):
                 raise Stop(f"{old} did not get healthy in {self.wait_s:.0f} seconds.")
             if not self.dry and self.other_image(manifest["image_id"]):
@@ -1332,11 +1364,9 @@ class Upkeep:
                                f"{self.remove_line([secrets])}" if (path / UNFINISHED).exists() else ""))
         if not si.fits(secrets):
             raise Stop(si.NO_PLACE)
-        env, notes = self.moved_paths(kept, secrets, manifest)
-        if line := si.unclear_line(text):  # a backup must not become useless for that
-            notes.append(f"Line {line} of the settings in the backup is not written plainly, and compose may read it "
-                         f"otherwise than this program. Look through {self.env_file} before the next upgrade.")
-        env |= moved | {"SW_SECRETS": str(secrets)}
+        ours = moved | {"SW_SECRETS": str(secrets)}
+        env, odd, notes = self.taken_over(text, {*ours, "SW_IMAGE"}, secrets, manifest)
+        env |= ours
         for bind, port, default in (("SW_MQTT_BIND", "SW_MQTT_PORT", 8883), ("SW_API_BIND", "SW_API_PORT", 8443)):
             if start and not self.host.port_free(env.get(bind, "127.0.0.1"), int(env.get(port, default))):
                 raise Stop(f"{env.get(bind, '127.0.0.1')}:{env.get(port, default)} cannot be used: the port is taken "
@@ -1356,6 +1386,10 @@ class Upkeep:
             self.say("  The image that made this backup is not on this machine.")
             image = self.build()
         env["SW_IMAGE"] = image
+        text = "# Written by scripts/server_upkeep.py restore. Holds no secret.\n" + "".join(
+            f"{k}={v}\n" for k, v in env.items()) + "".join(f"{line}\n" for line in odd)
+        for note in self.about_settings(text, env):
+            self.say(f"  ATTENTION: {note}")
         has_tool = None if self.dry else self.has_tool(image)
         made: list = []
         try:
@@ -1364,8 +1398,7 @@ class Upkeep:
 
             def put_env():  # the last of it: a settings file says that the data is complete
                 self.env_file.parent.mkdir(parents=True, exist_ok=True)
-                write_new(self.env_file, ("# Written by scripts/server_upkeep.py restore. Holds no secret.\n" + "".join(
-                    f"{k}={v}\n" for k, v in env.items())).encode())
+                write_new(self.env_file, text.encode())
                 made.append(self.env_file)  # not before: another restore may have made that file meanwhile
 
             def make_volume():
@@ -1423,6 +1456,49 @@ class Upkeep:
                  "  What was deleted, withdrawn or changed after the backup is NOT known here: repeat it now "
                  "(docs/PI-OPERATIONS.md, After a restore). Events confirmed after the backup are not in it.")
         return 0
+
+    def taken_over(self, text: str, ours: set[str], secrets: Path, manifest: dict) -> \
+            tuple[dict[str, str], list[str], list[str]]:
+        """(settings, lines that are not plain, notes) for the new file, from the one in the backup. Lines without a =
+        and comments stay behind; so does a line that is not plain if the restore sets that name (one of `ours`) or a
+        plain line below it does. The others go to the end, those with an open quote last: there they can change
+        nothing that is written here."""
+        lines, odd = text.split("\n"), {o.line: o for o in si.odd_lines(text)}
+        plain = {n: line for n, line in enumerate(lines, 1) if n not in odd}
+        env, notes = self.moved_paths(si.pairs("\n".join(plain.values())), secrets, manifest)
+        last = {line.partition("=")[0]: n for n, line in plain.items() if "=" in line}
+        kept = []
+        for n, o in sorted(odd.items(), key=lambda item: item[1].opens):
+            if o.name not in ours and last.get(o.name, 0) < n:
+                got, more = self.moved_paths(si.pairs(lines[n - 1]), secrets, manifest)
+                notes += more
+                for line in (f"{k}={v}" for k, v in got.items()):
+                    if si.odd_lines(line):
+                        kept.append(line)
+                    else:  # the path in it was moved, and is written plainly now
+                        env |= got
+        return env, kept, notes
+
+    def about_settings(self, text: str, env: dict[str, str]) -> list[str]:
+        """What a person has to know of the settings file that a restore writes, and of the server that it starts."""
+        notes, odd, by_hand = [], si.odd_lines(text), si.by_compose(text)
+        if odd:
+            notes.append(f"{self.env_file}, which this restore writes: {si.Unclear(odd)} This restore does not use "
+                         "what is said there. Until it is corrected, init, its check, an upgrade and a rollback stop, "
+                         "and a backup warns.")
+        for name, what in (("SW_MQTT_BIND", "the broker"), ("SW_API_BIND", "the dashboard")):
+            now, later = env.get(name) or si.LOOPBACK, by_hand.get(name, "")
+            meant = f"If that is not meant, correct {name} in {self.env_file} and start the server again."
+            if si.is_public(now):
+                notes.append(f"{what} listens on {now}, which is not a private address: whoever can reach it can "
+                             f"connect. {meant}")
+            if later is None:
+                notes.append(f"where {what} listens when somebody starts the server by hand with this file cannot be "
+                             f"told: it can be open to everyone. Correct {name} in {self.env_file} before.")
+            elif (later := later or si.LOOPBACK) != now and si.is_public(later):
+                notes.append(f"{what} will listen on {later}, which is not a private address, when somebody starts the "
+                             f"server by hand with this file. {meant}")
+        return notes
 
     def moved_paths(self, kept: dict[str, str], secrets: Path, manifest: dict) -> tuple[dict[str, str], list[str]]:
         """The settings with every path that lay in the secrets directory of the source pointing into the new one, and
@@ -1526,7 +1602,7 @@ class Upkeep:
         """The last lines and the exit status. That the server is as it was is said, or meant by status 1, only after
         looking. If more than one thing went wrong, all of them are said."""
         stopped = not isinstance(exc, Exception)
-        text = "Interrupted." if stopped else str(exc) if isinstance(exc, Stop | NeedsPerson) else \
+        text = "Interrupted." if stopped else str(exc) if isinstance(exc, Stop | NeedsPerson | si.Unclear) else \
             f"Failed: {self.reason_of(exc)}"
         if self.unwell:
             text += f"\n{self.unwell}"

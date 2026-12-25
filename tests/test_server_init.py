@@ -1414,7 +1414,7 @@ def test_a_second_run_at_the_same_time_changes_nothing(tmp_path, monkeypatch, in
         return real(*a, **kw)
     monkeypatch.setattr(si, "write_env", other)
     assert run_main(h, tmp_path, "--host", "10.0.0.5", *ours, start=True)[0] == 0
-    assert [code for code, _ in said] == [1, 1, 1] and all("Another setup" in text for _, text in said)
+    assert [code for code, _ in said] == [1, 1, 1] and all("Another server_upkeep.py" in text for _, text in said)
     assert settings(tmp_path)["SW_API_BIND"] == "10.0.0.5"
 
 
@@ -1475,7 +1475,7 @@ def test_two_processes_and_the_lock_goes_with_the_one_that_is_killed(tmp_path):
         child = next(int(line) for line in first.stdout if line.strip().isdigit())
         before = tree(work)
         done = second()
-        assert done.returncode == 1 and "Another setup" in done.stdout and tree(work) == before, done
+        assert done.returncode == 1 and "Another server_upkeep.py" in done.stdout and tree(work) == before, done
         first.kill()
         first.wait()
         assert not (work / "b/s.env").exists()
@@ -1555,7 +1555,30 @@ def test_a_system_that_gives_no_lock_is_a_plain_refusal(tmp_path, monkeypatch):
             raise OSError(1, "Operation not permitted")
     monkeypatch.setattr(si.init_secrets.socket, "socket", Refuses)
     code, text = run_main(FakeHost(tmp_path), tmp_path)
-    assert code == 1 and "Operation not permitted. Nothing was changed." in text and not list(tmp_path.iterdir())
+    assert code == 1 and "needs the abstract Unix sockets of Linux" in text and "Operation not permitted" in text
+    assert "Nothing was changed." in text and not list(tmp_path.iterdir())
+    monkeypatch.undo()
+    monkeypatch.delattr(si.init_secrets.socket, "AF_UNIX")
+    with pytest.raises(si.NoLock, match="needs the abstract Unix sockets of Linux"), si.alone(tmp_path / "none"):
+        pass
+    with si.alone(tmp_path):  # a directory can be locked itself
+        with pytest.raises(si.Busy), si.alone(tmp_path):
+            pass
+
+
+@needs_openssl
+def test_the_way_out_for_a_server_whose_secrets_have_a_name_that_compose_cannot_read(tmp_path, monkeypatch):
+    h, env, old, new = FakeHost(tmp_path), tmp_path / "signalweave.env", tmp_path / "a #b", tmp_path / "ab"
+    with monkeypatch.context() as mp:  # as an init that did not look left it
+        mp.setattr(si, "odd_lines", lambda text: [])
+        assert run_main(h, tmp_path, "--secrets", str(old))[0] == 0
+    for extra in ([], ["--check"]):
+        code, text = run_main(h, tmp_path, "--secrets", str(old), *extra)
+        assert code == 1 and "stop the server, rename the directory, write the new path behind SW_SECRETS=" in text
+    old.rename(new)
+    env.write_text(env.read_text().replace(str(old), str(new)))
+    code, text = run_main(h, tmp_path, "--secrets", str(new), start=True)
+    assert code == 0 and settings(tmp_path)["SW_SECRETS"] == str(new) and (new / "ca.crt").exists(), text
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root may write anywhere")
@@ -1590,19 +1613,20 @@ def test_a_secrets_path_that_cannot_be_used_is_refused_before_anything_is_made(t
 
 PLAIN = ["SW_API_BIND=0.0.0.0", "SW_API_BIND=", "SW_SECRETS=/a b/it's#1", "SW_IMAGE=$HOME", "# SW_API_BIND = 1",
          "  # x", "", "   ", "TZ='a b'", 'TZ="a" # b', "MY = 5", "garbage", "export TZ=1", "SW_COMMAND_KEY='/a b/k'",
-         'SW_COMMAND_KEY="/a"', "SW_API_BIND=a\\nb", "TZ=it's"]
+         'SW_COMMAND_KEY="/a"', "SW_API_BIND=a\\nb", "TZ=it's", "SW_API_BIND", "SW_API_BIND: 1", "note: SW_API_BIND=1",
+         "\ufeffSW_API_BIND=0.0.0.0", "TZ='a' SW_API_BIND=0.0.0.0", "TZ='${SW_X}'", "don't touch", "SW_X # a=b"]
 ODD = ["SW_API_BIND = 0.0.0.0", "SW_API_BIND= 0.0.0.0", "SW_API_BIND =0.0.0.0", " SW_API_BIND=0.0.0.0",
        "SW_API_BIND=0.0.0.0 ", "export SW_API_BIND=0.0.0.0", "SW_API_BIND='0.0.0.0'", 'SW_API_BIND="0.0.0.0"',
-       "SW_API_BIND=0.0.0.0 # all", "SW_API_BIND=${ADDR}", "'SW_API_BIND'=0.0.0.0", "SW_API_BIND", "SW_API_BIND: 1",
-       "\ufeffSW_API_BIND=0.0.0.0", "TZ='a", 'TZ="a', "'TZ", "TZ='a' SW_API_BIND=0.0.0.0", "SW_COMMAND_KEY='/a\\'b'",
-       "SW_COMMAND_KEY='/a' # b", "SW_COMMAND_KEY='", "TZ='${SW_X}'"]
+       "SW_API_BIND=0.0.0.0 # all", "SW_API_BIND=${ADDR}", "'SW_API_BIND'=0.0.0.0", "SW_API_BIND='1' 2", "SW_MQTT_BIND",
+       "TZ='a", 'TZ="a', "'TZ", "'", "TZ='a\\'", "TZ='a\\\\'", "SW_COMMAND_KEY='/a\\'b'", "SW_COMMAND_KEY='/a' # b",
+       "SW_COMMAND_KEY='"]
 
 
 @pytest.mark.parametrize("line,odd", [(x, False) for x in PLAIN] + [(x, True) for x in ODD])
 def test_a_settings_file_that_compose_may_read_otherwise_is_refused_with_the_line(tmp_path, line, odd):
     h, env = FakeHost(tmp_path, own={"10.0.0.5"}), tmp_path / "signalweave.env"
     text = f"# first\nSW_MQTT_BIND=127.0.0.1\n{line}\nSW_NODE_RATE=5\n"
-    assert si.unclear_line(text) == (3 if odd else None)
+    assert [o.line for o in si.odd_lines(text)] == [3] * odd
     if not odd:
         return
     env.write_text(text)
@@ -1631,15 +1655,20 @@ def test_what_is_let_through_is_what_compose_reads(tmp_path, monkeypatch):
     bits = ["SW_A", "SW_B", "TZ", "=", "=", " ", "\t", "'", '"', "#", " #", "${SW_A}", "$", "\\", "1", "x", "export ",
             "\n", "\n", "\r\n", "\r", "\x0b", "\x85", "\ufeff", ":"]
     texts = [f"{a}\n{b}\n" for a in PLAIN + ODD for b in PLAIN + ODD]
+    texts += [f"SW_MQTT_BIND=1\n{a}\n" for a in PLAIN + ODD]
     texts += ["".join(rng.choice(bits) for _ in range(rng.randint(2, 14))) for _ in range(30000)]
     for text in texts:
         env.write_bytes(text.encode())
+        theirs = {k: v for k, v in dotenv.dotenv_values(env).items() if re.fullmatch(r"SW_\w+", k)}
         try:
-            ours = si.read_env(env)
-        except si.Unclear:
+            ours = {k: v for k, v in si.read_env(env).items() if re.fullmatch(r"SW_\w+", k)}
+        except si.Unclear as exc:
+            if not any(o.opens for o in exc.odd):  # what a person is warned of is what compose reads, or not known
+                told = si.by_compose(env.read_text())
+                assert told.keys() == {k for k in theirs if theirs[k] is not None or k in told}, repr(text)
+                assert all(v in (None, theirs[k] or "") for k, v in told.items()), repr(text)
             continue
-        theirs = dotenv.dotenv_values(env)
-        ours, theirs = ({k: v for k, v in d.items() if k.startswith("SW_")} for d in (ours, theirs))
+        theirs = {k: v for k, v in theirs.items() if v is not None}  # a name alone, which does nothing
         if key := ours.get("SW_COMMAND_KEY"):
             ours["SW_COMMAND_KEY"] = key.strip("'\"")
         assert ours == theirs, repr(text)

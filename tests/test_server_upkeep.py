@@ -1021,7 +1021,7 @@ def test_nothing_here_runs_beside_an_init(server, made):
             (server.tmp / "s2", ["restore", made, *new], "new.env")):
         with su.si.alone(path):  # as an init has it
             code, text = cli(server, *args, env=env)
-        assert code == 1 and "signalweave_init.py is working on this server" in text, text
+        assert code == 1 and su.init_secrets.BUSY in text, text
     assert tree(server.tmp) == before
 
 
@@ -1052,25 +1052,56 @@ def test_a_restore_needs_two_paths_that_a_settings_file_can_have(server, made):
         assert code == 1 and said in text and tree(server.tmp) == before, text
 
 
-def test_a_settings_file_that_compose_may_read_otherwise_stops_all_but_a_restore(server, made):
+def odd_backup(server, text):
+    """A backup as a version made it that did not look at how the settings file is written."""
     env = server.tmp / "signalweave.env"
-    env.write_text(env.read_text() + "export SW_API_BIND=0.0.0.0\n")
-    line, before = len(env.read_text().splitlines()), tree(server.tmp)
-    for args in (["backup"], ["upgrade", "--image", NEW], ["rollback", made]):
-        code, text = cli(server, *args)
-        assert code == 1 and f"Line {line} of the settings file is not written plainly" in text, text
-        assert tree(server.tmp) == before
-
-
-def test_a_backup_with_such_a_line_can_be_restored_and_it_is_said(server, monkeypatch):
-    env = server.tmp / "signalweave.env"
-    env.write_text(env.read_text() + "export SW_API_BIND=0.0.0.0\n")
-    with monkeypatch.context() as mp:  # as a version made it that did not look
-        mp.setattr(su.si, "unclear_line", lambda text: None)
+    env.write_text(env.read_text() + text)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(su.si, "odd_lines", lambda text: [])
         assert cli(server, "backup")[0] == 0
     server.old_volume, server.services = server.volume, {}
-    code, text = restore(server, backups(server)[0])
-    assert code == 0 and "of the settings in the backup is not written plainly" in text, text
+    return backups(server)[0]
+
+
+BOTH = "SW_API_BIND=10.0.0.5\nSW_MQTT_BIND=10.0.0.5\n"
+
+
+@pytest.mark.parametrize("lines,flags,kept,said,unsaid", [
+    # what the restore sets itself does not come back through a line of the backup
+    (BOTH + "SW_API_BIND = 0.0.0.0\n", ["--bind", "127.0.0.1"], [], [], ["ATTENTION"]),
+    ("export SW_IMAGE=x\nSW_API_PORT='1'\nSW_SECRETS =/x\n", ["--api-port", "9443"], [], [], ["ATTENTION"]),
+    # nor does one that a plain line below it had replaced
+    ("SW_API_BIND = 0.0.0.0\n" + BOTH, [], [], [], ["ATTENTION"]),
+    # the others stay, and it is said what they do
+    (BOTH + "SW_API_BIND = 0.0.0.0\n", [], ["SW_API_BIND = 0.0.0.0"],
+     ["Line {n} of the settings file is not", "an upgrade and a rollback stop, and a backup warns",
+      "the dashboard will listen on 0.0.0.0, which is not a private address, when somebody starts"], ["the broker "]),
+    ("SW_MQTT_BIND=${ADDR}\n", [], ["SW_MQTT_BIND=${ADDR}"], ["where the broker listens when somebody"],
+     ["the dashboard "]),
+    ("SW_NODE_RATE = 80 # x\n", [], ["SW_NODE_RATE = 80 # x"], ["Line {n} of"], ["listen on", "listens"]),
+    ("TZ='a\nexport SW_NODE_RATE=80\nSW_HOSTNAME=x\n", [], ["export SW_NODE_RATE=80", "TZ='a"], ["Lines {n}, {m} of"],
+     ["listen on"]),
+    # and so with a public address that is written plainly
+    ("SW_API_BIND=0.0.0.0\n", [], [], ["the dashboard listens on 0.0.0.0, which is not a private address"],
+     ["the broker ", "not written plainly", "will listen"]),
+    (BOTH, ["--bind", "8.8.4.4"], [], ["the dashboard listens on 8.8.4.4", "the broker listens on 8.8.4.4"], []),
+    (BOTH, [], [], [], ["ATTENTION"])])
+def test_a_restore_writes_a_clean_settings_file_and_says_what_is_not(server, lines, flags, kept, said, unsaid):
+    code, text = restore(server, odd_backup(server, lines), *flags)
+    new = (server.tmp / "new.env").read_text().splitlines()
+    odd = [n for n, line in enumerate(new, 1) if su.si.odd_lines("\n".join(new[:n]))[-1:] and line in kept]
+    assert code == 0 and new[len(new) - len(kept):] == kept and len(odd) == len(kept), text
+    assert not su.si.odd_lines("\n".join(new[:len(new) - len(kept)]))
+    at = dict(zip("nm", odd, strict=False))
+    assert all(s.format(**at) in text for s in said) and not any(s in text for s in unsaid), text
+    if "--bind" in flags:
+        assert su.si.by_compose("\n".join(new))["SW_API_BIND"] == flags[1]
+
+
+def test_a_restore_moves_the_path_in_a_line_that_is_not_plain_too(server):
+    """As compose read it on the old server, the key came from the secrets directory."""
+    code, text = restore(server, odd_backup(server, f"SW_COMMAND_KEY ={server.tmp}/secrets/commands/porch.key\n"))
+    assert code == 0 and f"SW_COMMAND_KEY ={server.tmp}/s2/commands/porch.key\n" in (server.tmp / "new.env").read_text()
 
 
 def test_a_settings_file_that_lies_with_the_secrets_is_in_the_backup(server):

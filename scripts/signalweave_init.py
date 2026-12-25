@@ -826,11 +826,12 @@ def set_env_timezone(path: Path, name: str) -> bool:
 
 def set_env_value(path: Path, key: str, value: str | None) -> bool:
     """Change only this setting in an existing settings file (None takes it out). True if the file changed."""
-    if read_env(path).get(key) == value:
+    text = path.read_text(errors="surrogateescape")  # however the other lines are written: a failed upgrade needs this
+    if pairs(text).get(key) == value:
         return False
-    lines = [ln for ln in path.read_text().removesuffix("\n").split("\n") if not ln.startswith(f"{key}=")]
+    lines = [ln for ln in text.removesuffix("\n").split("\n") if not ln.startswith(f"{key}=")]
     new = "\n".join(lines + ([f"{key}={value}"] if value is not None else [])) + "\n"
-    init_secrets.replace(path, new.encode(), 0o600)
+    init_secrets.replace(path, new.encode(errors="surrogateescape"), 0o600)
     return True
 
 
@@ -867,44 +868,101 @@ def write_env(cfg: Config, lan: str | None, replace: bool = False) -> str:
     return "kept" if path.read_text() == text else "differs"
 
 
-class Unclear(ValueError):
-    """A line of the settings file that compose may read otherwise than these scripts."""
-
-    def __init__(self, line: int):
-        super().__init__(f"Line {line} of the settings file is not written plainly, and compose could read it "
-                         "otherwise than this program. Write it as NAME=value: no space at the start or around the =, "
-                         "no export, no quotes, no ${...} and no comment behind the value.")
-        self.line = line
+@dataclass(frozen=True)
+class Odd:
+    """A line of the settings file that compose may read otherwise than `pairs`."""
+    line: int
+    name: str | None    # the SW_ name that it sets for compose
+    opens: bool         # a quote is not closed in this line, so compose can take the following ones as part of it
 
 
-def unclear_line(text: str) -> int | None:
-    """The first line that python-dotenv, with which podman-compose reads the file for a person who starts the server
-    by hand, may read otherwise than `pairs`, as far as it matters: for the SW_ names. Not a second reader of that
-    format: whatever is not plain is named. Of a doubled name both take the last."""
-    quoted = re.compile(r"""\s*(?:'[^'\\$]*'|"[^"\\$]*")\s*(?:#.*)?""")
-    for n, line in enumerate(text.split("\n"), 1):
-        key, equals, value = line.partition("=")
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        if not equals or not re.fullmatch(r"[\w.-]+", key):
-            plain = "SW_" not in line and not re.search("['\"]", line)  # a quote can take in the lines that follow
-        elif value.lstrip().startswith(("'", '"')):  # that one path is used without its quotes, here and by compose
-            plain = quoted.fullmatch(value) and (not key.startswith("SW_")
-                                                 or key == "SW_COMMAND_KEY" and value[0] + value[-1] in ("''", '""'))
-        else:
-            plain = not key.startswith("SW_") or value == value.strip() and not re.search(r"\s#|\$\{", value)
-        if not plain:
-            return n
-    return None
-
-
+RENAME = ("If the directory itself has such a name: stop the server, rename the directory, write the new path behind "
+          "SW_SECRETS= (and SW_COMMAND_KEY=, if it is there) in the settings file, and run signalweave_init.py with "
+          "the new path as --secrets.")
 NO_PLACE = ("The path of the secrets directory cannot be written into the settings file so that compose reads it (a "
             "line break, ${, or a space before # or at the end). Give another with --secrets. Nothing was changed.")
 
 
+class Unclear(ValueError):
+    """Lines of the settings file that compose may read otherwise than these scripts."""
+
+    def __init__(self, odd: list[Odd]):
+        many = len(odd) > 1
+        super().__init__(
+            f"Line{'s' * many} {', '.join(str(o.line) for o in odd)} of the settings file {'are' if many else 'is'} "
+            "not written plainly, and compose could read it otherwise than this program. Write it as NAME=value: no "
+            "space at the start or around the =, no export, no quotes, no ${...} and no comment behind the value."
+            + (f" {RENAME}" if any(o.name == "SW_SECRETS" for o in odd) else ""))
+        self.odd = odd
+
+
+# one statement of python-dotenv, with which podman-compose reads the file for a person who starts the server by hand:
+# the name, and what follows the = if there is one. A line that does not match, such as a comment, has no effect there.
+STATEMENT = re.compile(r"""\s*(?:export\s+)?(?:'([^']+)'|([^=#\s'][^=#\s]*))\s*(?:=\s*(.*)|\#.*)?""", re.S)
+QUOTED = re.compile(r"""(['"])((?:\\\1|(?!\1).)*)(?<!\\)\1(.*)""", re.S)
+OPEN_NAME = re.compile(r"\s*(?:export\s+)?'[^']*")
+
+
+@dataclass(frozen=True)
+class Statement:
+    """What compose makes of one line: a setting, or a name without a value, or nothing."""
+    name: str | None = None
+    sets: bool = False
+    value: str | None = None    # None too if it cannot be told from this line
+    opens: bool = False
+
+
+def statement(line: str) -> Statement:
+    if not (m := STATEMENT.fullmatch(line)):
+        return Statement(opens=bool(OPEN_NAME.fullmatch(line)))
+    name, value = m[1] or m[2], m[3]
+    if value is None:
+        return Statement(name)
+    if value.startswith(("'", '"')):
+        if not (q := QUOTED.fullmatch(value)):
+            return Statement(name, True, opens=True)
+        if not re.fullmatch(r"\s*(#.*)?", q[3], re.S):
+            return Statement()
+        return Statement(name, True, None if re.search(r"\\|\$\{", q[2]) else q[2])
+    value = re.sub(r"\s+#.*", "", value, flags=re.S).rstrip()
+    return Statement(name, True, None if "${" in value else value)
+
+
+def odd_lines(text: str) -> list[Odd]:
+    """The lines that compose and these scripts may read otherwise, and that matter to one of them. They are named and
+    not interpreted. What both pass over is not odd, and of a doubled name both take the last."""
+    odd, seen = [], set()
+    for n, line in enumerate(text.split("\n"), 1):
+        got, (key, equals, ours) = statement(line), line.partition("=")
+        known = bool(equals and re.fullmatch(r"SW_\w+", key))
+        name = got.name if got.name and re.fullmatch(r"SW_\w+", got.name) else key if known else None
+        if name and not got.sets and not known:  # a name alone does nothing, unless it takes back the value from above
+            same = name not in seen
+        elif name == "SW_COMMAND_KEY" and known and got.value and ours[1:-1] == got.value and ours[0] in "'\"":
+            same = True  # that path is used without its quotes, here and by compose
+        else:
+            same = name is None or known and ours == got.value
+        if got.sets:
+            seen.add(name)
+        if got.opens or not same:
+            odd.append(Odd(n, name, got.opens))
+    return odd
+
+
+def by_compose(text: str) -> dict[str, str | None]:
+    """The SW_ settings as compose reads them; None where that cannot be told, "" where it takes its own default. Only
+    to warn by: nothing is run with it."""
+    got = {}
+    for line in text.split("\n"):
+        s = statement(line)
+        if s.name and s.name.startswith("SW_") and (s.sets or s.name in got):
+            got[s.name] = s.value if s.sets else ""
+    return got
+
+
 def fits(path: Path) -> bool:
     """Whether a settings file can name this path: NO_PLACE if not."""
-    return not re.search(r"[\r\n]", str(path)) and unclear_line(f"SW_SECRETS={path}") is None
+    return not re.search(r"[\r\n]", str(path)) and not odd_lines(f"SW_SECRETS={path}")
 
 
 def pairs(text: str) -> dict[str, str]:
@@ -914,8 +972,8 @@ def pairs(text: str) -> dict[str, str]:
 def read_env(path: Path) -> dict[str, str]:
     """The settings, as compose reads them too, or Unclear."""
     text = path.read_text()
-    if line := unclear_line(text):
-        raise Unclear(line)
+    if odd := odd_lines(text):
+        raise Unclear(odd)
     return pairs(text)
 
 
@@ -1394,13 +1452,12 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
         return refuse("The secrets need a directory of their own: not the top of the file system, and not the settings "
                       "file. Give another path with --secrets. Nothing was changed.")
     if not fits(a.secrets.absolute()):
-        return refuse(NO_PLACE)
+        return refuse(NO_PLACE + (f" {RENAME}" if a.secrets.is_dir() else ""))
     try:  # before anything is read: what is decided from it has to hold until the end
         with alone(a.env_file or ROOT / "signalweave.env"), alone(a.secrets):
             return work(a, host, out, refuse)
     except Busy:
-        return refuse("Another setup, or a backup, upgrade or restore, is working on this server now. Nothing was "
-                      "changed. Run this again when it is done.")
+        return refuse(init_secrets.BUSY)
     except NoLock as exc:
         return refuse(f"The settings file or the secrets directory cannot be used: {exc}. Nothing was changed.")
 
