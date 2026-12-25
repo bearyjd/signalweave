@@ -26,7 +26,8 @@ ODD = {
     "quotes": 'SW_NODE_RATE="80"', "single quotes": "SW_NODE_RATE='80'", "export": "export SW_NODE_RATE=80",
     "comment behind": "SW_NODE_RATE=80 # more", "spaces": "SW_NODE_RATE = 80", "space before": " SW_NODE_RATE=80",
     "space behind": "SW_NODE_RATE=80 ", "variable": "SW_NODE_RATE=${RATE}", "name in quotes": "'SW_NODE_RATE'=80",
-    "address": "SW_API_BIND = 0.0.0.0", "value taken back": "SW_API_PORT", "open quote": "TZ='Europe/Berlin",
+    "address": "SW_API_BIND = 0.0.0.0", "byte order mark": "\ufeffSW_API_BIND=0.0.0.0",
+    "value taken back": "SW_API_PORT", "open quote": "TZ='Europe/Berlin",
     "open quote, ours": 'SW_NODE_RATE="80', "open name": "'TZ"}
 SECRETS = {"secrets in quotes": "SW_SECRETS='{secrets}'", "secrets, export": "export SW_SECRETS={secrets}",
            "secrets, comment": "SW_SECRETS={secrets} # here",
@@ -169,12 +170,12 @@ def test_a_failed_upgrade_starts_the_old_version_also_if_the_settings_cannot_be_
     assert all(c == ("broker" if s == "mqtt" else OLD, True) for s, c in running(server).items())
     copy = tu.backups(server)[0] / "settings.env"
     last = text[text.index("NEEDS ATTENTION"):]
-    assert f"could not be written to {conf}: " in last and f"cp -f {copy} {conf}" in last and "SW_IMAGE=" not in last
+    assert f"could not be written to {conf}: " in last and f"cp -fT {copy} {conf}" in last and "SW_IMAGE=" not in last
     # what is said works
     conf.parent.chmod(0o700)
     if how in ("link", "directory"):
         conf.unlink() if how == "link" else conf.rmdir()
-    subprocess.run(["cp", "-f", copy, conf], check=True)
+    subprocess.run(["cp", "-fT", copy, conf], check=True)
     server.images[NEW] = (*server.images[NEW][:2], True, None)
     monkeypatch.setattr(server, "sleep", real)
     assert cli(server, "upgrade", "--image", NEW, env="conf/s.env")[0] == 0
@@ -187,7 +188,7 @@ def test_a_rollback_by_hand_names_the_file_that_is_in_the_way(server, conf, how)
     copy, was = tu.backups(server)[0] / "settings.env", running(server)
     spoil(conf, how)
     code, text = cli(server, "rollback", copy.parent, env="conf/s.env")
-    assert str(conf) in text and f"cp -f {copy} {conf}" in text and "Failed: PermissionError.\n" not in text, text
+    assert str(conf) in text and f"cp -fT {copy} {conf}" in text and "Failed: PermissionError.\n" not in text, text
     assert code == 1 and running(server) == was, text
     assert ("the server runs as before" if how == "folder" else "Nothing was changed") in text
     if how == "folder":  # with nothing that could run on, the old version is started all the same
@@ -195,7 +196,7 @@ def test_a_rollback_by_hand_names_the_file_that_is_in_the_way(server, conf, how)
             c["running"] = False
         code, text = cli(server, "rollback", copy.parent, env="conf/s.env")
         assert code == 3 and running(server)["core"] == (OLD, True) and "NEEDS ATTENTION" in text, text
-        assert f"could not be written to {conf}: " in text and f"cp -f {copy} {conf}" in text
+        assert f"could not be written to {conf}: " in text and f"cp -fT {copy} {conf}" in text
 
 
 def test_the_way_out_names_the_image_if_the_copy_has_another(server, tmp_path):  # noqa: F811

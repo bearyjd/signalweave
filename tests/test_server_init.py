@@ -1614,12 +1614,14 @@ def test_a_secrets_path_that_cannot_be_used_is_refused_before_anything_is_made(t
 PLAIN = ["SW_API_BIND=0.0.0.0", "SW_API_BIND=", "SW_SECRETS=/a b/it's#1", "SW_IMAGE=$HOME", "# SW_API_BIND = 1",
          "  # x", "", "   ", "TZ='a b'", 'TZ="a" # b', "MY = 5", "garbage", "export TZ=1", "SW_COMMAND_KEY='/a b/k'",
          'SW_COMMAND_KEY="/a"', "SW_API_BIND=a\\nb", "TZ=it's", "SW_API_BIND", "SW_API_BIND: 1", "note: SW_API_BIND=1",
-         "\ufeffSW_API_BIND=0.0.0.0", "TZ='a' SW_API_BIND=0.0.0.0", "TZ='${SW_X}'", "don't touch", "SW_X # a=b"]
+         "\ufeffTZ=1", "\ufeff# SW_API_BIND=1", "TZ='a' SW_API_BIND=0.0.0.0", "TZ='${SW_X}'", "don't touch",
+         "SW_X # a=b"]
 ODD = ["SW_API_BIND = 0.0.0.0", "SW_API_BIND= 0.0.0.0", "SW_API_BIND =0.0.0.0", " SW_API_BIND=0.0.0.0",
        "SW_API_BIND=0.0.0.0 ", "export SW_API_BIND=0.0.0.0", "SW_API_BIND='0.0.0.0'", 'SW_API_BIND="0.0.0.0"',
        "SW_API_BIND=0.0.0.0 # all", "SW_API_BIND=${ADDR}", "'SW_API_BIND'=0.0.0.0", "SW_API_BIND='1' 2", "SW_MQTT_BIND",
        "TZ='a", 'TZ="a', "'TZ", "'", "TZ='a\\'", "TZ='a\\\\'", "SW_COMMAND_KEY='/a\\'b'", "SW_COMMAND_KEY='/a' # b",
-       "SW_COMMAND_KEY='"]
+       "SW_COMMAND_KEY='", "\ufeffSW_API_BIND=0.0.0.0", "\ufeffexport SW_API_BIND=0.0.0.0", "SW_API_BIND= # all",
+       "\ufeff'='"]
 
 
 @pytest.mark.parametrize("line,odd", [(x, False) for x in PLAIN] + [(x, True) for x in ODD])
@@ -1637,6 +1639,18 @@ def test_a_settings_file_that_compose_may_read_otherwise_is_refused_with_the_lin
     assert env.read_text() == text and [p.name for p in tmp_path.iterdir()] == [env.name]
 
 
+def test_a_public_address_behind_a_byte_order_mark_is_not_passed_over(tmp_path):
+    """Some editors write that mark at the start of a file. Newer versions of python-dotenv pass over it, so a server
+    that is started by hand would listen everywhere."""
+    h, env = FakeHost(tmp_path), tmp_path / "signalweave.env"
+    env.write_bytes(b"\xef\xbb\xbfSW_API_BIND=0.0.0.0\nSW_MQTT_BIND=127.0.0.1\n")
+    for extra in ([], ["--check"]):
+        code, said = run_main(h, tmp_path, *extra, start=True)
+        assert code == 1 and "Line 1 of the settings file is not written plainly" in said and not h.argv
+        assert "UTF-8 without BOM" in said
+    assert si.by_compose(env.read_text()) == {"SW_API_BIND": None, "SW_MQTT_BIND": "127.0.0.1"}
+
+
 def test_a_doubled_name_and_the_line_ends_of_windows_are_read_as_compose_does(tmp_path):
     env = tmp_path / "s.env"
     env.write_bytes(b"SW_API_BIND=127.0.0.1\r\nSW_NODE_RATE=5\r\nSW_API_BIND=0.0.0.0\r\n")
@@ -1648,14 +1662,15 @@ def test_a_doubled_name_and_the_line_ends_of_windows_are_read_as_compose_does(tm
 
 
 def test_what_is_let_through_is_what_compose_reads(tmp_path, monkeypatch):
-    """Against the parser itself, with the lines above and pieces of them in any order."""
+    """Against the parser itself, with the lines above and pieces of them in any order. Its versions differ in a byte
+    order mark at the start and in a # behind a space: the scripts have to be right with each."""
     monkeypatch.setattr(sys, "path", [*sys.path, "/usr/lib/python3/dist-packages"])  # where podman-compose has it
     dotenv = pytest.importorskip("dotenv")
     rng, seen, env = random.Random(7), 0, tmp_path / "s.env"
     bits = ["SW_A", "SW_B", "TZ", "=", "=", " ", "\t", "'", '"', "#", " #", "${SW_A}", "$", "\\", "1", "x", "export ",
             "\n", "\n", "\r\n", "\r", "\x0b", "\x85", "\ufeff", ":"]
     texts = [f"{a}\n{b}\n" for a in PLAIN + ODD for b in PLAIN + ODD]
-    texts += [f"SW_MQTT_BIND=1\n{a}\n" for a in PLAIN + ODD]
+    texts += [f"SW_MQTT_BIND=1\n{a}\n" for a in PLAIN + ODD] + [f"\ufeff{a}\n" for a in PLAIN + ODD]
     texts += ["".join(rng.choice(bits) for _ in range(rng.randint(2, 14))) for _ in range(30000)]
     for text in texts:
         env.write_bytes(text.encode())
@@ -1665,6 +1680,8 @@ def test_what_is_let_through_is_what_compose_reads(tmp_path, monkeypatch):
         except si.Unclear as exc:
             if not any(o.opens for o in exc.odd):  # what a person is warned of is what compose reads, or not known
                 told = si.by_compose(env.read_text())
+                if "\ufeff" in text:  # said to be not known, also where this version passes over it
+                    told = {k: v for k, v in told.items() if v is not None or k in theirs}
                 assert told.keys() == {k for k in theirs if theirs[k] is not None or k in told}, repr(text)
                 assert all(v in (None, theirs[k] or "") for k, v in told.items()), repr(text)
             continue
