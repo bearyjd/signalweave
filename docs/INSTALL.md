@@ -530,6 +530,7 @@ This is the only step that uses the internet. It downloads about 85 MB from PyPI
 and writes `signalweave-<version>` into your home folder: about 155 MB. With `--nodes-only` it is just the download. The Pi's packages are for the Python of the 2025 system (3.13, with a camera) and of the 2023 one
 (3.11, without). `--no-camera` leaves the camera packages and the detector model out (with `--nodes-only` it is then about 1 MB), `--node-python 3.14` adds
 another Python, `--out` names another place. Your own index or proxy (`pip.conf`, `PIP_…`, `https_proxy`) counts here; the hashes are asked for there too.
+A server that is busy or a connection that breaks is tried again a few times.
 
 At the end it shows the **fingerprint**, five groups of four characters. Write it down.
 
