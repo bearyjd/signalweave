@@ -67,6 +67,13 @@ BROKER_NAME = re.compile(re.escape(LOCAL_BROKER) + "([0-9a-f]{12})")
 FROM_COMMIT = re.compile(r"([0-9A-Za-z.]{1,20}-([0-9a-f]{12,40}))(?:-\w+)?")  # a version; the end: of a changed tree
 NOT_RUN = 125                  # podman's exit status when the container did not start
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+# For a server with a helper (server_helper.py, ADR-0042), in `state_dir`: that there is one, and how far a command got
+HELPER, JOURNAL = "helper.json", "upkeep.json"
+WRITTEN = (si.IMAGE_KEY, si.BROKER_KEY, si.PULL_KEY)  # the settings that these commands themselves write
+# What an upgrade or a way back takes from this folder beside the image. The helper refuses if it is not as it was
+GOES_ALONG = ("compose.secure.yml", "infrastructure/docker/mosquitto.secure.conf", "infrastructure/docker/edge.toml",
+              "scripts/server_helper.py", "scripts/server_upkeep.py", "scripts/signalweave_init.py",
+              "scripts/init_secrets.py", "scripts/core_snapshot.py", "apps/edge/signalweave_edge/setup_profile.py")
 IMAGE_RE = re.compile(r"[a-z0-9][A-Za-z0-9._/:-]{0,200}")  # `source_version` can end in a time, with a T
 
 # Run inside a container of the image. Fixed text; arguments follow as argv.
@@ -248,6 +255,13 @@ class Host(si.Host):
     def monotonic(self) -> float:
         return time.monotonic()
 
+    def home(self) -> Path:
+        return Path.home()
+
+    def boot(self) -> str:
+        """The number of this start of the machine."""
+        return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
 
 def sha256(path: Path) -> str:
     with path.open("rb") as f:
@@ -307,7 +321,49 @@ def sync_dir(path: Path) -> None:
         os.close(fd)
 
 
+def state_dir(host: Host, project: str) -> Path:
+    """What the helper of a server knows. In the home directory of the account, where no container comes."""
+    return host.home() / ".local/state/signalweave" / project
+
+
+def keep(path: Path, what: dict) -> None:
+    """In one step, and on the disk when this returns."""
+    init_secrets.replace(path, (json.dumps(what, indent=1, sort_keys=True) + "\n").encode(), 0o600)
+    sync_dir(path.parent)
+
+
+def kept(path: Path) -> dict:
+    """{} if it is not there or cannot be read."""
+    try:
+        got = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def journal(notes: Path) -> dict:
+    """How far the last command on this server got. `stage`: "stopped" (nothing else was done yet), "switching" (go back
+    to `backup`), "ended", or "person" (somebody has to look). One that is there and says nothing is for a person."""
+    got = kept(notes / JOURNAL)
+    if got.get("stage") in ("stopped", "switching", "ended", "person"):
+        return got
+    return {"stage": "person"} if os.path.lexists(notes / JOURNAL) else {}
+
+
+def unfinished(note: dict) -> bool:
+    return note.get("stage", "ended") != "ended"
+
+
+def along(root: Path, env: dict[str, str], but: tuple[str, ...] = (si.IMAGE_KEY,)) -> dict[str, str]:
+    """name -> checksum of what this folder adds to an image, and of the settings without those in `but`."""
+    said = json.dumps({k: v for k, v in env.items() if k not in but}, sort_keys=True)
+    return {"settings": hashlib.sha256(said.encode()).hexdigest()} | {
+        n: sha256(root / n) if (root / n).is_file() else "" for n in GOES_ALONG}
+
+
 class Upkeep:
+    by = ""  # for whom: "" is a person at a terminal, else the helper's word for it
+
     def __init__(self, host: Host, out, *, project: str, env_file: Path, root: Path = ROOT, wait_s: float = 180,
                  dry: bool = False):
         self.host, self.out, self.project, self.env_file, self.root = host, out, project, env_file.absolute(), root
@@ -340,6 +396,9 @@ class Upkeep:
         self.from_bundle = False              # whether it was installed from one, also if it may download now
         self.bundled = ""                     # what to do instead, if this server may not download
         self.logs_kept = False                # those of core and of the dashboard, before going back
+        self.notes = state_dir(host, project)       # where a helper looks, if this server has one
+        self.left: dict = {}                  # the journal of the command before
+        self.noted: dict = {}                 # what this command wrote there
 
     # -- talking ---------------------------------------------------------------------------------------
     def say(self, text: str) -> None:
@@ -739,6 +798,44 @@ class Upkeep:
     def trouble(self, text: str) -> None:
         self.unwell = f"{self.unwell}\n{text}" if self.unwell else text
 
+    # -- for the helper, if this server has one ----------------------------------------------------------
+    def begun(self, stage: str, **more) -> None:
+        """Written before the step: after a power cut the helper has to know whether the containers of before can simply
+        be started, or this server has to go back first."""
+        if self.dry or not (self.notes / HELPER).exists():
+            return
+        if not self.noted:
+            self.left = journal(self.notes)
+            if stage == "stopped" and unfinished(self.left):
+                return  # a backup does not end what an upgrade before it left
+        note = {"stage": stage, "by": self.by, "boot": self.host.boot(), "tries": self.left.get("tries", 0),
+                "along": along(self.root, self.env, WRITTEN), **more}
+        try:
+            keep(self.notes / JOURNAL, note)
+        except OSError as exc:
+            raise Stop(f"{self.notes / JOURNAL} could not be written: {self.reason_of(exc)} The helper needs "
+                       "that after a power cut.") from exc
+        self.noted = note
+
+    def over(self, status: int) -> None:
+        """How the command ended. One that a signal cut off can go on after the next start of the machine, which can be
+        where the signal came from."""
+        if not self.noted:
+            return
+        note = self.noted | {"stage": "ended", "status": status}
+        if status == 1 and unfinished(self.left):
+            note = self.left  # that is still to be done
+        elif status == 3 and self.noted["stage"] == "switching":
+            if self.signals.came:
+                return
+            note["stage"] = "person"
+        try:
+            keep(self.notes / JOURNAL, note)
+        except OSError:  # a full disk; and what is done must not be undone after the next start
+            if not unfinished(note):
+                with contextlib.suppress(OSError):
+                    (self.notes / JOURNAL).unlink()
+
     # -- stop and start --------------------------------------------------------------------------------
     def stop(self) -> None:
         found = [c["id"] for c in self.containers(*USING)]
@@ -998,6 +1095,7 @@ class Upkeep:
                     write_new(target / SECRETS / name, data)
                 write_new(target / SETTINGS, self.env_file.read_bytes())
             self.change(f"copy {len(files)} secret files and the settings file", keep_files)
+            self.begun("stopped")
             stopped = True
             self.change("stop core and the dashboard (the broker keeps running; nodes keep what is not confirmed)",
                         lambda: self.signals.whole(self.stop))
@@ -1395,6 +1493,7 @@ class Upkeep:
             if not self.moved_on(active):
                 raise Stop("podman-compose did not replace the containers")
         try:
+            self.begun("switching", backup=str(target))
             self.change("add the secret files and broker rules that the new version needs and that are missing (what "
                         "is there stays)", lambda: self.signals.whole(lambda: self.writing(
                             lambda: init_secrets.init(secrets, [], [], rotate=False))))
@@ -1826,6 +1925,7 @@ class Upkeep:
             if broker:
                 self.along[old], self.brokers[old] = before, broker
             self.need_space(source, self.room_for(self.probe(manifest["image_id"])), advice)
+            self.begun("switching", backup=str(source))
             with self.signals.held():
                 self.go_back(source, manifest, old, self.active())
                 self.signals.over = True  # done and verified
@@ -2244,18 +2344,22 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     return a
 
 
-def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> int:
+def main(argv: list[str] | None = None, host: Host | None = None, out=None, kind=None) -> int:
     a = parse(argv)
     out = out or sys.stdout
     before = os.umask(0o077)
-    work = Upkeep(host or Host(), out, project=a.project, env_file=a.env_file, wait_s=a.wait, dry=a.dry_run)
+    work = (kind or Upkeep)(host or Host(), out, project=a.project, env_file=a.env_file, wait_s=a.wait, dry=a.dry_run)
     handlers = {s: signal.signal(s, work.signals.note) for s in SIGNALS}
     try:
         with work.alone(work.env_file):  # before it is read; the secrets directory is known only then
-            return act(work, a)
+            status = act(work, a)
+            work.over(status)
+            return status
     except (Exception, KeyboardInterrupt, Interrupted) as exc:
         work.signals.over = True
-        return work.ended(exc, a.action == "restore")
+        status = work.ended(exc, a.action == "restore")
+        work.over(status)
+        return status
     finally:
         os.umask(before)
         for s, h in handlers.items():

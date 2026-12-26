@@ -90,9 +90,16 @@ class Podman(su.Host):
         self.busy_volume, self.fail, self.volumes, self.started, self.made = "", {}, set(), 0, 0
         self.labels: dict[str, str] = {}
         self.git = {"rev-parse": "a" * 12, "status": ""}
+        self.boot_id = "boot-1"
 
     def which(self, name):
         return None if name == "docker" else f"/fake/{name}"
+
+    def home(self):
+        return self.tmp / "home"
+
+    def boot(self):
+        return self.boot_id
 
     def now(self):
         return NOW + timedelta(seconds=self.clock)
