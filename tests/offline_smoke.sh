@@ -32,6 +32,7 @@
 # Needs git, openssl, podman, podman-compose, slirp4netns, nft, ip, curl, and Python with venv (PY=...). Nothing of the
 # machine's own podman is used or changed: stores, settings and processes are below one temporary folder, and the processes
 # are in a process namespace that ends with this script. It listens on no port of the machine.
+# SW_SMOKE_LOG=<file>: after a failure all logs are added to that file.
 set -Eeuo pipefail
 LAN=10.87.41.2 API_PORT=28741 MQTT_PORT=28742 P=sw-offline
 PATH=$PATH:/usr/sbin:/sbin
@@ -73,13 +74,14 @@ if [ "${1:-}" != --cut-off ]; then
     return 1
   }
   cleanup() {
-    local rc=$? home p
+    local rc=$? home p passed=
     trap - EXIT ERR INT TERM
     # The first process of the part without a network: with it all others there end, containers too. unshare ignores TERM.
     if [ -n "$launcher" ] && p=$(cat "$W/cut.pid" 2>/dev/null) && ours "$p"; then kill -9 "$p" 2>/dev/null || true; fi
     for p in $(jobs -pr); do ! ours "$p" || kill "$p" 2>/dev/null || true; done
     wait 2>/dev/null || true
-    [ $rc = 0 ] || [ -z "${SW_SMOKE_LOG:-}" ] || cat "$W"/log/* > "$SW_SMOKE_LOG" 2>/dev/null || true
+    [ $rc = 0 ] || [ -z "${SW_SMOKE_LOG:-}" ] || cat "$W"/log/* >> "$SW_SMOKE_LOG" 2>/dev/null || true
+    [ $rc != 0 ] || passed=$(cat "$W/log/passed")
     # files of the containers belong to other user ids: podman's own way in, once more
     apart cut podman unshare rm -rf "$W/server" "$W/nodes" "$W/second" "$W/maker/.local" 2>/dev/null || true
     for home in maker cut; do  # the process that keeps podman's user namespace: ours, if its home is
@@ -89,6 +91,7 @@ if [ "${1:-}" != --cut-off ]; then
     rm -rf "$W" || { echo "FAIL: left behind: $W"; rc=1; }
     for _ in 1 2 3 4 5; do p=$(grep -lzE "^HOME=$W/" /proc/[0-9]*/environ 2>/dev/null || true); [ -n "$p" ] || break; sleep 1; done
     [ -z "$p" ] || { echo "FAIL: still running: $p"; rc=1; }
+    [ $rc != 0 ] || { echo; echo "$passed"; }
     exit $rc
   }
   trap cleanup EXIT; trap 'exit 130' INT TERM
@@ -324,7 +327,9 @@ healthy() {  # runs, was not started again by podman, and passes a check of this
 }
 version() { on $now podman exec "$(cid $now $P api)" printenv SW_VERSION; }
 answers() { [ "$(curl -s -m 10 -o /dev/null -w '%{http_code}' --cacert "$where/signalweave/secrets/ca.crt" https://$LAN:$API_PORT/)" = 200 ]; }
+is=()  # what `up_is` asked for last
 up_is() {  # <version> <image id of the broker>
+  is=("$@")
   wait_until 120 healthy || die "the server is not healthy"
   wait_until 30 answers || die "the dashboard does not answer"
   [ "$(version)" = "$1" ] || die "the server runs $(version), not $1"
@@ -373,7 +378,8 @@ nodes_run() {  # <when>
     [ "$state" = "true 0" ] || die "$1: the node $n ended in between"
   done
 }
-all_there() {  # <when>: each node sends something new and is told that it is stored, nothing is missing, and nothing tried to leave
+all_there() {  # <when>: each node sends something new and is told that it is stored, the server still runs as it was started, nothing
+  # is missing, and nothing tried to leave
   local n before; local -A had
   for n in "${nodes[@]}"; do had[$n]=$(told "$n"); before=$(of_node "$n"); wait_until 120 more_from "$n" "$before" || die "$1: nothing new from $n"; done
   for _ in {1..15}; do
@@ -383,7 +389,7 @@ all_there() {  # <when>: each node sends something new and is told that it is st
     sleep 2
   done
   [ -z "$before" ] || die "$1: $before is not told any more that its events are stored"
-  nodes_run "$1"; compare "$1"; nothing_left "$1"; ok "$1: $(cat "$W/log/compared")nothing tried to leave"
+  nodes_run "$1"; up_is "${is[@]}"; compare "$1"; nothing_left "$1"; ok "$1: $(cat "$W/log/compared")nothing tried to leave"
 }
 node() {  # <name> <command of compose>: a node on another computer, with what an install gives it
   local name=$1 keys=$W/nodes/$1; shift
@@ -549,5 +555,4 @@ table; left=$(python3 "$W/account.py" "$W/log") || die "the count cannot be read
 [ -z "$left" ] || die "at the end: something tried to leave: $left"
 ok "from the first command without a network until all was stopped, nothing tried to leave but the $(wc -l < "$W/log/meant") tries that were meant"
 echo "known: questions to the DNS server of the site for the name mqtt, by the stops of the broker (docs/THREAT-MODEL.md, T32):"; cat "$W/log/stops"
-touch "$W/log/passed"
-echo; echo "PASS ($passed checks, $((SECONDS - begun)) s for the part without a network). Counted in a network namespace of this user, without sudo."
+echo "PASS ($passed checks, $((SECONDS - begun)) s for the part without a network). Counted in a network namespace of this user, without sudo." > "$W/log/passed"   # said when all is cleaned up
