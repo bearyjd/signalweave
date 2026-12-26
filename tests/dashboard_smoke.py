@@ -101,7 +101,7 @@ LEFTOVERS = """() => [
       "retention", "retentionmsg", "datamsg", "levelmsg", "consents", "consentmsg", "forgetmsg",
       "chain", "audit", "tokens", "tokenmsg", "tokentext", "tokencurl", "tokencopied",
       "accounts", "accountsmsg", "signinnote", "steptitle", "stepsaid", "stepasktext", "stepkeytext", "stepcodelist",
-      "stepmsg",
+      "stepmsg", "placessaid", "placestrouble", "placeslist", "placesnobody", "zoneseen",
       "lab", "maintnode", "maintmsg", "nodemsg", "diagnostic", "forgotten",
       "setupcount", "setupsteps", "setupnext",
       "watchgone", "watchmsg", "histwatched", "histtitle", "histstatus", "histnote", "histrows", "histmsg",
@@ -120,7 +120,8 @@ LEFTOVERS = """() => [
       ? ["attention buttons"] : []),
   ...(document.querySelector("#preview").hasAttribute("src") ? ["preview image"] : []),
   ...[...document.querySelectorAll(
-        "#data input, #zonename, #linename, #askform input, #histcover, #reportform input, #tokenform input")]
+        "#data input, #zonename, #linename, #askform input, #histcover, #reportform input, #tokenform input, "
+                                   + "#stepplaces input")]
       .filter((i) => (i.type === "checkbox" ? i.checked !== i.defaultChecked : i.value))
       .map((i) => "typed " + (i.name || i.id))]"""
 
@@ -2031,7 +2032,8 @@ def line_editor(page, tab) -> None:
 
     def drag(which, right: int, down: int, touch: bool = False) -> None:
         page.evaluate("document.querySelector('#zones-map').scrollIntoView({block: 'center'})")
-        box = which.locator(".grip").bounding_box()
+        while not (box := which.locator(".grip").bounding_box()):  # a refresh drew the map anew just then
+            page.wait_for_timeout(50)
         x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
         if touch:
             cdp = page.context.new_cdp_session(page)
@@ -3979,14 +3981,14 @@ def second_step(page, tab, signed_out: list[bool], bad_responses: list[tuple[int
 
         tab("Overview")
         tab("Admin")
-        reset = page.locator("#accounts tr", has_text=VIEWER).locator("button")
+        reset = page.locator("#accounts tr", has_text=VIEWER).locator("button:text-is('Reset')")
         reset.click()
         answer(PASSWORD, codes[2])
         expect(page.locator("#accountsmsg")).to_contain_text("is reset")
         phone_page.reload()
         expect(phone_page.locator("#login")).to_be_visible()
         check("second step: after a reset the lost phone is signed out", phone_page.locator("#tabs").is_hidden()
-              and page.locator("#accounts tr", has_text=VIEWER).locator("button").count() == 0)
+              and page.locator("#accounts tr", has_text=VIEWER).locator("button:text-is('Reset')").count() == 0)
         phone_page.fill("#login input[name=username]", VIEWER)
         phone_page.fill("#login input[name=password]", VIEWER_PASSWORD)
         phone_page.evaluate("() => askLoginCode(true)")  # as it was: the form still asks for a code of the lost phone
@@ -4015,6 +4017,190 @@ def second_step(page, tab, signed_out: list[bool], bad_responses: list[tuple[int
           page.locator("#tokenform .codefield").is_hidden() and answers(page, "/api/me")["second_step"] is False)
     page.reload()  # what was typed for a token
     page.wait_for_selector(TABS["Admin"])
+
+
+def limited_account(page, tab) -> None:
+    """An admin limits the viewer to a place, who signs in and sees only that; the editor warns before it is drawn
+    again; the limit is changed, which ends the session, and taken away in the end."""
+    places = [p for p in answers(page, "/api/accounts/places")["places"] if not p.get("line")]
+    if not places:
+        not_run("places: a viewer is limited, signs in and is let go", "no zone is shown to viewers")
+        return
+    node, sensor, zone = places[0]["node_id"], places[0]["sensor_id"], places[0]["place"]
+    window, form, said = page.locator("#stepbox"), page.locator("#stepplaces"), page.locator("#accountsmsg")
+    row, opener = page.locator("#accounts tr", has_text=VIEWER), f"[aria-label='Places of {VIEWER}']"
+    first = page.locator("#placeslist label", has_text=re.compile(f"^ ?{re.escape(zone)}")).first.locator("input")
+
+    def open_window() -> None:
+        tab("Overview")
+        tab("Admin")
+        page.click(opener)
+        expect(form).to_be_visible()
+
+    def answer(password: str = PASSWORD) -> None:
+        page.fill("#stepask input[name=password]", password)
+        page.click("#stepgo")
+
+    def focused() -> str:
+        return page.evaluate("document.activeElement?.getAttribute('aria-label')")
+
+    open_window()
+    check("places: an ordinary viewer has none ticked, and it says that it sees everything",
+          page.locator("#placeslist input:checked").count() == 0 and "sees everything" in form.inner_text()
+          and page.locator("#placeslift").is_hidden() and f"{node}/{sensor}" in form.inner_text())
+    page.click("#stepplaces > details > summary")
+    check("places: what is not promised", "Whoever has the server" in form.inner_text())
+    fits_phone(page, "places: the window", "places")
+    page.click("#stepclose")
+    expect(window).to_be_hidden()
+    check("places: closing gives the keyboard back to its button", focused() == f"Places of {VIEWER}", focused())
+    page.keyboard.press("Enter")
+    expect(form).to_be_visible()
+    first.focus()
+    page.keyboard.press("Space")
+    check("places: ticked with the keyboard, and counted", first.is_checked()
+          and "1 of" in page.locator("#placeslist summary").first.inner_text())
+    page.click("#placesgo")
+    text = page.inner_text("#stepasktext")
+    check("places: before the password it says what changes", f"will see only {zone}" in text
+          and "signed out" in text, text)
+    page.click("#stepback")
+    check("places: back to the list, with what was ticked", first.is_checked())
+    page.click("#placesgo")
+    answer(PASSWORD + "-wrong")
+    expect(page.locator("#stepmsg")).to_contain_text("Not confirmed")
+    answer()
+    expect(said).to_contain_text("now has 1 place")
+    check("places: the list of accounts says it", "viewer, 1 place" in row.inner_text(), row.inner_text())
+    check("places: the keyboard is at the button again, in the new list", focused() == f"Places of {VIEWER}", focused())
+
+    other = page.context.browser.new_context(viewport={"width": 390, "height": 700},
+                                             ignore_https_errors=os.environ.get("SW_IGNORE_TLS") == "1")
+    theirs = other.new_page()
+    errors: list[str] = []
+    theirs.on("pageerror", lambda e: errors.append(str(e)))
+    theirs.goto(URL + "/")
+    theirs.fill("#login input[name=username]", VIEWER)
+    theirs.fill("#login input[name=password]", VIEWER_PASSWORD)
+    theirs.click("#login button")
+    expect(theirs.locator("#placesnote")).to_contain_text(zone)
+    zones = answers(theirs, "/api/history/choices?since=2020-01-01T00:00:00Z&until=2099-01-01T00:00:00Z")["zones"]
+    check("places: the viewer signs in and has only that place", set(zones) <= {zone}
+          and theirs.locator("#tabs button:visible").all_inner_texts() == ["Overview", "Activity", "History"]
+          and theirs.request.get(URL + "/api/sensors").status == 403 and not errors, (zones, errors))
+
+    redrawn(page, tab, node, sensor, zone)
+
+    open_window()
+    check("places: what it has is ticked", first.is_checked() and "sees only the places" in form.inner_text())
+    seen: list[str] = []
+
+    def stale(route) -> None:  # as if another admin had changed it meanwhile: the server compares
+        body = json.loads(route.request.post_data)
+        seen.append(body["seen"])
+        route.continue_(post_data=json.dumps({**body, "seen": "0" * 32}))
+    page.route("**/api/accounts/places", lambda r: stale(r) if r.request.method == "PUT" else r.continue_())
+    everything = page.locator("#placeslist button:visible")
+    if everything.count():
+        everything.first.click()
+        shown_now = page.locator("#placeslist details").first.locator("input")
+        check("places: all of a camera at once", shown_now.evaluate_all("(n) => n.every((i) => i.checked)"))
+    else:
+        first.uncheck()
+    page.click("#placesgo")
+    answer()
+    expect(page.locator("#stepmsg")).to_contain_text("open it again")
+    check("places: a change by another admin meanwhile is not overwritten", bool(seen) and "viewer, 1 place"
+          in row.inner_text(), page.inner_text("#stepmsg"))
+    page.unroute("**/api/accounts/places")
+    answer()
+    expect(said).to_contain_text("is signed out")
+    theirs.reload()
+    expect(theirs.locator("#login")).to_be_visible()
+    check("places: after a change the viewer's page is signed out", theirs.locator("#tabs").is_hidden())
+
+    open_window()
+    page.click("#placeslift")
+    text = page.inner_text("#stepasktext")
+    check("places: taking the limit away says what is seen then", "every zone and line of every camera" in text, text)
+    answer()
+    expect(said).to_contain_text("sees all that every viewer sees")
+    theirs.fill("#login input[name=username]", VIEWER)
+    theirs.fill("#login input[name=password]", VIEWER_PASSWORD)
+    theirs.click("#login button")
+    expect(theirs.locator("#whoname")).to_contain_text(VIEWER)
+    check("places: and the viewer is an ordinary one again", theirs.request.get(URL + "/api/sensors").status == 200
+          and theirs.locator("#placesnote").is_hidden() and not errors, errors)
+    if os.environ.get("SW_CORE_DB"):  # made for this run: nothing on the page deletes an account
+        page.click("#accountnew")
+        expect(form).to_be_visible()
+        page.fill("#placesname", "smoke guest")
+        page.fill("#placespassword", PASSWORD + "2")
+        first.check()
+        fits_phone(page, "places: a new account", "places-new")
+        page.click("#placesgo")
+        page.click("#stepback")
+        check("places: back to the new account, with what was typed", page.input_value("#placesname") == "smoke guest"
+              and page.input_value("#placespassword") == PASSWORD + "2" and first.is_checked())
+        page.click("#placesgo")
+        answer()
+        expect(said).to_contain_text("The account smoke guest is made")
+        theirs.context.clear_cookies()
+        theirs.reload()
+        theirs.fill("#login input[name=username]", "smoke guest")
+        theirs.fill("#login input[name=password]", PASSWORD + "2")
+        theirs.click("#login button")
+        expect(theirs.locator("#placesnote")).to_contain_text(zone)
+        check("places: a new account is limited at its first sign-in",
+              theirs.request.get(URL + "/api/sensors").status == 403
+              and not page.locator("input").evaluate_all(
+                  "(n, typed) => n.some((i) => i.value === typed)", PASSWORD + "2"))
+    else:
+        not_run("places: a new account is limited at its first sign-in", "SW_CORE_DB is not set")
+    other.close()
+
+
+def redrawn(page, tab, node: str, sensor: str, zone: str) -> None:
+    """The place of the limited account is drawn in another way. What is sent goes no further than here."""
+    tab("Overview")
+    sent: list[dict] = []
+
+    def on_push(route) -> None:
+        sent.append(json.loads(route.request.post_data))
+        route.fulfill(content_type="application/json", body='{"seq": 77, "state": "pending"}')
+    shape = {"zones": [{"name": zone, "polygon": [[0.1, 0.1], [0.4, 0.1], [0.4, 0.4]]}], "lines": [], "sent": [],
+             "unknown": {"lines": "unsaid"}, "stamps": {"zones": "z"}}
+    page.route("**/api/zones/drawn*", lambda r: r.fulfill(content_type="application/json", body=json.dumps(shape)))
+    page.route("**/api/nodes/*/settings", on_push)
+    page.select_option("#zonecam", f"{node}/{sensor}")
+    page.click("#zoneedit")
+    expect(page.locator("#zonedraft")).to_be_visible()
+    warning = page.locator("#zoneseen")
+    check("places: the editor says nothing before something is drawn", warning.is_hidden())
+    page.click("#zonelist button")
+    check("places: nor when the zone is only taken away", warning.is_hidden())
+    page.select_option("#zonepreset", index=1)
+    page.click("#zonepresetplace")
+    page.fill("#zonename", zone)
+    page.click("#zoneadd")
+    expect(warning).to_contain_text(f"{zone} is among the places of {VIEWER}")
+    snapshot(page, "places-redrawn")
+    asked: list[str] = []
+
+    def refuse(dialog) -> None:
+        asked.append(dialog.message)
+        dialog.dismiss()
+    page.once("dialog", refuse)
+    page.click("#zonesend")
+    expect(page.locator("#zonemsg")).to_have_text("Not sent.")
+    check("places: drawing it again asks first, and names the account", len(asked) == 1 and VIEWER in asked[0]
+          and not sent, asked)
+    page.once("dialog", lambda d: d.accept())
+    page.click("#zonesend")
+    expect(page.locator("#zonemsg")).to_contain_text("(command 77)")
+    check("places: and is sent when that is meant", len(sent) == 1 and page.locator("#zonedraft").is_hidden())
+    page.unroute("**/api/zones/drawn*")
+    page.unroute("**/api/nodes/*/settings")
 
 
 def main() -> None:
@@ -4287,6 +4473,10 @@ def main() -> None:
             second_step(page, tab, signed_out, bad_responses)
         else:
             not_run("second step: turned on, used and turned off", "SW_WRITE_TESTS is not 1")
+        if WRITE and VIEWER and VIEWER_PASSWORD:
+            limited_account(page, tab)
+        else:
+            not_run("places: a viewer is limited, signs in and is let go", "no SW_WRITE_TESTS or no viewer")
         token = api_tokens(page, tab) if WRITE else not_run("tokens: made, used and revoked", "SW_WRITE_TESTS is not 1")
         signed_out[0] = True
         page.click("#logout")
@@ -4351,6 +4541,7 @@ def main() -> None:
                     (403, "/api/tokens"),  # the wrong password that api_tokens sees refused
                     (403, "/api/account/second-step"), (403, "/api/account/second-step/confirm"),  # by second_step
                     (409, "/api/accounts/second-step-rule"), (500, "/api/account"),
+                    (403, "/api/accounts/places"), (409, "/api/accounts/places"),  # by limited_account
                     (500, "/api/alerts"),  # made up by saved_alerts
                     *(b for b in bad_responses if b[0] == 409 and b[1].endswith("/settings")),  # made up by line_editor
                     (422, "/api/alerts/delivery"),  # the address that delivery_settings sees refused

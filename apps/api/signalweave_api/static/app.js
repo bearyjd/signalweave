@@ -320,6 +320,7 @@ function dropPreview() {  // no frame to show or to draw behind the editor
 function showDraft() {
   $("#zonecam").disabled = !!zoneDraft;  // it names the camera that is being edited
   $("#zonedraft").hidden = !zoneDraft;
+  $("#zoneseen").textContent = zoneDraft ? sayRedrawn(zoneDraft) : "";
   if (!zoneDraft) return;
   // /api/preview is one frame from one camera, with no node or sensor: offer it only when there is one camera to edit
   $("#zoneoverlayrow").hidden = !previewUrl || $("#zonecam").options.length > 1;
@@ -459,12 +460,12 @@ $("#zoneedit").onclick = () => {
   const camera = $("#zonecam").value, [node, sensor] = camera.split("/"), n = ++zoneOpening, chosen = mapCamera;
   // what is drawn on and its stamps come in one answer, so that no change can lie between them
   Promise.all([api(`/api/zones/drawn?${new URLSearchParams({ node, sensor })}`), zonePresets.length ? zonePresets : api("/api/zones/presets"),
-    api("/api/lines"), api("/api/lines/cameras")]).then(([now, presets, allLines, able]) => {
+    api("/api/lines"), api("/api/lines/cameras"), seersOn(node, sensor)]).then(([now, presets, allLines, able, seers]) => {
     if (n !== zoneOpening) return;  // another camera was chosen, or the editor closed
     zonePresets = presets; fillPresets();
     const here = (l) => l.node_id === node && l.sensor_id === sensor, closed = whyClosed(now.unknown, camera);
     if (closed) { $("#zonemsg").textContent = closed; return; }  // what is sent replaces every zone, so it must start from what is there
-    zoneDraft = { node, sensor, points: [], zones: now.zones.map((z) => ({ zone: z.name, polygon: z.polygon })),
+    zoneDraft = { node, sensor, seers, points: [], zones: now.zones.map((z) => ({ zone: z.name, polygon: z.polygon })),
       lines: now.lines.map((l) => ({ line: l.name, points: l.points })), stamps: now.stamps,
       others: allLines.filter((l) => !here(l)).map((l) => l.line),
       can: now.stamps.lines ? "yes" : able.find((c) => here(c) && c.can !== "yes")?.can ?? "older" };
@@ -516,6 +517,11 @@ $("#zonesend").onclick = async () => {
   }
   const body = JSON.stringify(draftToSend(draft));
   try {
+    draft.seers = await seersOn(draft.node, draft.sensor);  // another admin may have given a place since
+    if (zoneDraft !== draft) return;
+    const seen = sayRedrawn(draft);
+    $("#zoneseen").textContent = seen;
+    if (seen && !confirm(`${seen} Send it?`)) { $("#zonemsg").textContent = "Not sent."; return; }
     const out = await api(`/api/nodes/${encodeURIComponent(draft.node)}/settings`, { method: "POST", body });
     const changed = all() !== before;  // while it was sent: the editor stays open with that
     if (zoneDraft === draft && !changed) closeDraft();
@@ -1574,7 +1580,9 @@ async function pollPending() {
 }
 
 async function revertPush(c) {
-  if (!confirm(`Put back what ${c.node_id} had before change ${c.seq}? This sends a new command; it does not repeat the old one.`)) return;
+  let seen;
+  try { seen = await sayPutBack(c); } catch (e) { if (!(e instanceof SignedOut)) $("#cmdmsg").textContent = e.message; return; }
+  if (!confirm(`Put back what ${c.node_id} had before change ${c.seq}? This sends a new command; it does not repeat the old one.${seen}`)) return;
   const send = (more) => api(`/api/nodes/${encodeURIComponent(c.node_id)}/settings/revert`, { method: "POST",
     body: JSON.stringify({ seq: c.seq, ...more }) });
   const sent = (out) => { $("#cmdmsg").textContent = `Revert sent (command ${out.seq}); waiting for the node.`; load("Admin"); };

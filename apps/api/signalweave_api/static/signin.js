@@ -122,12 +122,12 @@ function clockNote() {  // no code fits if the clocks are apart, and nobody woul
 function clearStep() {
   ["#stepkeytext", "#stepcodelist", "#stepmsg", "#stepsaid", "#stepasktext", "#steptitle", "#stepwhy"].forEach((s) => $(s).replaceChildren());
   $("#steplink").removeAttribute("href");
-  $("#stepask").reset(); $("#stepkey").reset();
+  $("#stepask").reset(); $("#stepkey").reset(); clearPlaces();
   $("#stepkept").checked = false; $("#stepdone").disabled = true;
 }
 function showStep(part, title) {
   clearStep();
-  ["home", "ask", "key", "codes"].forEach((p) => ($(`#step${p}`).hidden = p !== part));
+  ["home", "ask", "key", "codes", "places"].forEach((p) => ($(`#step${p}`).hidden = p !== part));
   document.querySelectorAll("#stepbox button:not(#stepdone)").forEach((b) => (b.disabled = false));
   $("#stepclose").hidden = part === "codes";
   $("#steptitle").textContent = title;
@@ -136,11 +136,13 @@ function showStep(part, title) {
   $("#steptitle").focus();
 }
 function closeStep() {  // also for who signs out, or leaves the page
-  stepGen++; step = null;
+  stepGen++; step = picking = null;
   clearStep();
   if ($("#stepbox").open) $("#stepbox").close();
+  focusBack();
 }
 function resetSecondStep() {
+  askedFrom = null;
   closeStep(); accountsGen++;
   codeFields(false); askLoginCode(false);
   $("#login").reset();
@@ -165,11 +167,12 @@ async function stepRun(form, work) {
       : `Not known whether this was done: ${e.message}. Close this and look before you try again.`;
   } finally { if (n === stepGen) button.disabled = false; }
 }
-// Asks for the password, and the code if there is a second step, and sends both with `body`.
-function askPerson({ title, text, go, method = "POST", path, body = {}, then }) {
+// Asks for the password, and the code if there is a second step, and sends both with `body`. `back`: to what was asked before.
+function askPerson({ title, text, go, method = "POST", path, body = {}, then, back }) {
   stepGen++;
   showStep("ask", title);
   $("#stepasktext").textContent = text; $("#stepgo").textContent = go;
+  $("#stepback").hidden = !back; $("#stepback").onclick = back ?? null;
   step = { ask: async (form, current) => {
     const given = { password: form.password.value, code: form.code.value };
     const got = await api(path, { method, body: JSON.stringify({ ...body, ...given }) });
@@ -300,6 +303,7 @@ async function loadAccounts() {
   const n = ++accountsGen, got = await api("/api/accounts");
   if (n !== accountsGen) return;
   accountsNow = got;
+  const held = $("#accounts").contains(document.activeElement) ? labelOf(document.activeElement) : null;
   table($("#accounts"), ["Name", "Role", "Second step", ""], got.accounts.map((a) => {
     const td = el("td");
     if (a.on && a.name !== me?.name) {
@@ -309,16 +313,18 @@ async function loadAccounts() {
         path: "/api/accounts/second-step-reset", body: { name: a.name }, then: () => accountsChanged(`The second step of ${a.name} is reset.`) });
       td.append(b);
     }
-    const role = "places" in a ? `${a.role}, only ${a.places} place${a.places === 1 ? "" : "s"}` : a.role;
-    // an older version has set its password: only the command on the server helps (ADR-0041)
-    return [a.name, a.shut ? el("td", `${role}. Cannot sign in: look at it with "places" on the server`, "error") : role, el("td", a.on ? "on" : "off", a.on ? "good" : "muted"), td];
+    if (a.role === "viewer" || "places" in a) td.append(td.firstChild ? " " : "", placesButton(a));
+    const role = "places" in a ? `${a.role}, ${counted(a.places)}` : a.role;
+    return [a.name, a.shut ? el("td", `${role}. Cannot sign in: "Places..." says why, and what to do`, "error") : role, el("td", a.on ? "on" : "off", a.on ? "good" : "muted"), td];
   }), "There is no account.");
+  if (held) focusOn(held);
   $("#ruleform").rule.value = got.rule;
 }
 async function accountsChanged(said) {
   closeStep();
   try { await loadAccounts(); } catch (e) { if (e instanceof SignedOut) return; said += ` The list could not be loaded again: ${e.message}.`; }
   $("#accountsmsg").textContent = said;
+  focusBack();
 }
 function ruleText(rule, accounts) {
   if (rule === "nobody") return "Nobody has to have a second step any more. Whoever has one keeps it.";
@@ -341,6 +347,7 @@ function setUpSecondStep() {
   $("#stepkept").onchange = (ev) => { $("#stepdone").disabled = !ev.target.checked; };
   $("#stepdone").onclick = () => { const after = step?.after; closeStep(); Promise.resolve(after?.()).catch(ownFailed); };
   $("#stepclose").onclick = closeStep;
+  setUpPlaces();
   $("#stepbox").oncancel = (ev) => { if (!$("#stepcodes").hidden && !$("#stepkept").checked) ev.preventDefault(); };
   $("#stepbox").onclose = () => {  // also with the Escape key, which a browser does not let a page refuse twice
     const after = step?.after;
