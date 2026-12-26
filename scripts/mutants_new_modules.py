@@ -883,7 +883,7 @@ EQUIVALENT: dict[str, str] = {
         "without the audit record both are taken back",
     "places:Limits.lift:swap:db.execute('DELETE FROM sessions WHERE name=?', (name,))#1":
         "without the audit record both are taken back",
-    "places:Limits.lift:swap:_same(db, name, seen)#1":
+    "places:Limits.lift:swap:same(db, name, seen)#1":
         "two refusals, and which of them is told first when both are true",
     "places:Limits.change:swap:db.execute('INSERT INTO limited VALUES (?,?)', (name, salt))#1":
         "different tables, in one transaction",

@@ -4411,8 +4411,11 @@ def manage_accounts(page, tab) -> None:
         theirs.route("**/api/account/password", lambda r: held.append((r, r.fetch())))
 
     def release() -> None:
-        while not held:
+        for _ in range(200):
+            if held:
+                break
             theirs.wait_for_timeout(50)
+        assert held, "the new password was not sent"
         held[0][0].fulfill(response=held[0][1])
         theirs.unroute("**/api/account/password")
     old = [True]
@@ -4428,15 +4431,15 @@ def manage_accounts(page, tab) -> None:
     hold()
     theirs.route("**/api/me", me_once)
     change_own(own + "2", own + "3")
-    theirs.evaluate("() => { api('/api/me').then((m) => { window.asked = m.name; }); }")
+    theirs.evaluate("() => { api('/api/me').then((m) => { window.toldMe = m.name; }); }")
     theirs.wait_for_timeout(300)
-    waits = theirs.evaluate("window.asked === undefined") and theirs.locator("#login").is_hidden()
+    waits = theirs.evaluate("window.toldMe === undefined") and theirs.locator("#login").is_hidden()
     release()
-    theirs.wait_for_function("window.asked !== undefined")
+    theirs.wait_for_function("() => window.toldMe !== undefined")
     expect(theirs.locator("#stepmsg")).to_contain_text("Your password is changed")
     theirs.unroute("**/api/me")
     check("accounts: the own password is changed, and this page stays signed in with a new session",
-          waits and theirs.evaluate("window.asked") == name and theirs.request.get(URL + "/api/me").status == 200
+          waits and theirs.evaluate("window.toldMe") == name and theirs.request.get(URL + "/api/me").status == 200
           and not errors, errors)
     # the window closed before the answer: what came of it is said all the same
     note = theirs.locator("#signinnote")
