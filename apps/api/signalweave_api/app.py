@@ -433,7 +433,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                                       lambda: record("auth.new_password_asked", {"user": name, "from": ip}))
             raise CodeNeeded(401, "An admin gave you this password and knows it. Choose one of your own.", "password")
         if trouble := password_trouble(new):
-            raise CodeNeeded(401, trouble.replace("a password", "Your own password", 1) + ".", "password")
+            raise CodeNeeded(401, trouble.replace("a password", "Your own password") + ".", "password")
         if new == given:
             raise CodeNeeded(401, "Choose another password than the one you were given.", "password")
 
@@ -692,7 +692,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     def new_password_in(body: dict) -> str:
         if trouble := password_trouble(new := body.get("new_password")):
-            raise HTTPException(422, trouble.replace("a password", "the new password", 1))
+            raise HTTPException(422, trouble.replace("a password", "the new password"))
         return new
 
     def new_name_in(body: dict) -> str:

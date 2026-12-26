@@ -893,6 +893,15 @@ EQUIVALENT: dict[str, str] = {
         "what is taken and what is added are never the same place",
     "accounts:AuthStore.set_user:swap:db.execute('INSERT OR REPLACE INTO users VALUES (?,?,?,?)', (name, rol#1":
         "different tables, in one transaction",
+    "people:Accounts.role:swap:db.execute('UPDATE users SET role=? WHERE name=?', (role, name))#1":
+        "different tables, in one transaction",
+    "people:Accounts.role:swap:db.execute('DELETE FROM sessions WHERE name=?', (name,))#1":
+        "different tables, in one transaction",
+    "people:Accounts.delete:swap:self._role(db, name, seen)#1":
+        "two refusals, and which of them is told first when both are true",
+    "names:<module>:const:128#1": "the character beside it is no letter, or is in the other range",
+    "names:allowed:cmp:set(name) <= LETTERS | SIGNS#1":
+        "a name of 64 characters never has all of the letters and signs",
     "second_step:<module>:const:20#3":
         "how many used steps are kept: any number above the three that are taken",
     "second_step:Wrong.__init__:drop:super().__init__(text)#1":

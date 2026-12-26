@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -37,7 +38,7 @@ NEW, OWN = "a password that was given", "a password of my own"
 GATE, YARD = ("pi", "cam", "Gate"), ("pi", "cam", "Yard")
 STATIC = Path(__file__).resolve().parents[1] / "apps/api/signalweave_api/static"
 KINDS = ("account.added", "account.password", "account.role", "account.deleted", "account.signed_out",
-         "account.limited", "auth.password_changed", "auth.password_chosen", "auth.new_password_asked")
+         "account.limited", "auth.password_changed", "auth.password_chosen")
 BY = {"by": "ada", "from": "testclient"}
 ALL = " UNION ALL ".join((
     "SELECT 'u', name, role, hex(salt), hex(hash) FROM users", "SELECT 'p', * FROM places",
@@ -169,10 +170,20 @@ def test_an_admin_makes_an_account_whose_owner_chooses_a_password(boss, site):
         assert r.status_code == 200 and r.json()["role"] == role and works(r.client)
         assert site.login(f"new {role}", password=NEW).status_code == 401
         assert site.login(f"new {role}", password=OWN).status_code == 200
-    assert site.audited(*KINDS)[:3] == [
+    assert site.audited(*KINDS)[:2] == [
         ("account.added", {"user": "new viewer", "role": "viewer", "given": True, **BY}),
-        ("auth.new_password_asked", {"user": "new viewer", "from": "testclient"}),
         ("auth.password_chosen", {"user": "new viewer", "from": "testclient"})]
+
+
+def test_who_uses_a_given_password_and_stops_there_is_recorded_once_a_day(boss, site):
+    boss.ask("password", "vic", new_password=NEW)
+    for _ in range(3):
+        assert site.login("vic", password=NEW).json()["need"] == "password"
+    said, end = [], time.monotonic() + 10
+    while not said and time.monotonic() < end:  # it is written beside the answer
+        said = site.audited("auth.new_password_asked")
+    assert said == [("auth.new_password_asked", {"user": "vic", "from": "testclient"})]
+    assert not [d for _, d in site.audited("auth.failed")]
 
 
 def test_a_new_password_from_an_admin(boss, site):
@@ -299,6 +310,21 @@ def test_a_list_that_is_out_of_date(boss, site, what):
         assert r.status_code == 409 and "changed since" in r.json()["detail"] and boss.rows() == before
     for r in (boss.ask(kind, name, **more, seen=None), boss.ask(kind, 7, **more, seen="x")):
         assert r.status_code == 422
+
+
+def test_a_role_that_does_not_exist(boss):
+    for kind, name in (("make", "new"), ("role", "vic")):
+        for role in ("root", None, ["admin"], "Admin"):
+            r = boss.ask(kind, name, role=role, new_password=NEW)
+            assert (r.status_code, r.json()["detail"]) == (422, "role must be one of viewer, operator, admin")
+
+
+def test_the_list_is_of_one_moment(site, monkeypatch):
+    """Else it could show the old role with the `seen` of the new one, and a change from it would not be refused."""
+    inside, seen = [], Limits.seen
+    monkeypatch.setattr(Limits, "seen", lambda self, db: (inside.append(db.in_transaction), seen(self, db))[1])
+    Accounts(site.auth).listed()
+    assert inside == [True]
 
 
 def test_a_request_sent_again_after_a_lost_answer_does_nothing_twice(boss, site):
@@ -472,10 +498,10 @@ def test_a_new_limited_account_chooses_its_password_too(site):
 
 # -- names ------------------------------------------------------------------------------------------------------------
 def test_what_a_new_name_may_be(boss):
-    for name in ("ann", "Ann Lee", "j.doe@site", "O'Hara", "José", "Łukasz", "a", "9", "n" * 64, "a+b_c-d"):
+    for name in ("ann", "Ann Lee", "j.doe@site", "O'Hara", "José", "Łukasz", "a", "9", "À", "ž", "n" * 64, "a+b_c-d"):
         assert names.allowed(name), name
     bad = ("", " ann", "ann ", "-ann", ".ann", "n" * 65, "a\nb", "a\0b", "a\u200bb", "a\u202eb", "a\u00a0b", "аnn",
-           "ann\u0301", "ａnn", "a/b", "<b>", "x\ud800", 7, None, ["a"], "×")
+           "ann\u0301", "ａnn", "a/b", "<b>", "x\ud800", 7, None, ["a"], "×", "aſ", "aƀ", "a|")
     for name in bad:
         r = boss.ask("make", name, role="viewer", new_password=NEW)
         assert r.status_code == 422 and "Latin letters" in r.json()["detail"], name
@@ -550,8 +576,8 @@ def test_the_command_has_the_same_rules(site, monkeypatch, capsys):
     assert "Latin letters" in refused("add", "a\nb")
     assert "no account" in refused("delete", "nobody")
     refused("delete", "vic", "--given")
-    assert [k for k, _ in site.audited(*KINDS)] == ["account.password", "auth.new_password_asked", "account.password",
-                                                  "account.added", "account.deleted"]
+    assert [k for k, _ in site.audited(*KINDS)] == ["account.password", "account.password", "account.added",
+                                                  "account.deleted"]
 
 
 def test_the_command_lets_in_again_when_nobody_can_sign_in(site, monkeypatch, capsys):
