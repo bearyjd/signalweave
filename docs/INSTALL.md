@@ -27,7 +27,8 @@ a Pi fresh from the SD card were not tried.
 
 Contents: [What you need](#1-what-you-need) · [Server](#2-the-server) · [Dashboard](#3-open-the-dashboard) ·
 [Pi](#4-the-pi) · [Real sensors](#5-real-sensors) · [Look after it](#6-look-after-it) ·
-[When something is wrong](#7-when-something-is-wrong) · [Remove it](#8-remove-it)
+[When something is wrong](#7-when-something-is-wrong) · [Without internet](#8-without-internet) ·
+[Remove it](#9-remove-it)
 
 ## 1. What you need
 
@@ -43,12 +44,12 @@ or the broker cannot be stopped.
 
 **Pi:** Raspberry Pi OS, 64-bit, 2023 (Bookworm) or later. Turn SSH on in Raspberry Pi Imager when you write the card. It needs
 about 300 MB of free space, or 1 GB with a camera (which needs the 2025 system, Trixie, or later), and internet access while it is installed (without it, see
-[A Pi without internet](#a-pi-without-internet)).
+[Without internet](#8-without-internet)).
 
 **Network:** give both a fixed address in your router. The server's address is written into its certificate and into each
 Pi, so a server that changes its address loses its nodes until you [move them](#the-server-has-a-new-address). The Pi has to reach port 8883 on the server. If the server has a
 firewall, open 8883 and 8443 for your own network only. Never forward them from the internet. No router, or one without internet? See
-[A network without internet or router](#a-network-without-internet-or-router).
+[Without internet](#8-without-internet).
 
 ## 2. The server
 
@@ -342,7 +343,7 @@ python3 scripts/server_upkeep.py upgrade
 python3 scripts/pi_deploy.py --host user@192.168.1.60 --node porch      # with --vision if it has a camera
 ```
 
-Without internet: [from a bundle](#update-a-server-without-internet). The server's upgrade makes a backup first and goes back by itself if the new version is not healthy. On the Pi your settings and
+Without internet: [from a bundle](#update-from-a-bundle). The server's upgrade makes a backup first and goes back by itself if the new version is not healthy. On the Pi your settings and
 waiting events stay, the version before is kept for `rollback`, and older ones are deleted. A version from before the lines (ADR-0038) counts
 at none. When it next saves its settings it also loses the lines that the server sent, and that some were taken away: send them again after the
 next update. `rollback` names the cameras this is about. Running the command twice
@@ -357,7 +358,7 @@ when it starts, and going back, is then a button.
 2. Bring the new version to the Pi without starting it:
    `python3 scripts/pi_deploy.py --stage-only --host user@192.168.1.60 --node porch --also garden=user@192.168.1.61`
    (`--also` for each further node; `--vision` as at the install if they have a camera). For Pis without internet add
-   `--bundle ~/signalweave-<version>`, with a bundle made from the new version ([how](#a-pi-without-internet)). If the server itself was installed from a bundle and the Pi has internet, `--online` in its place. The switch itself needs no internet.
+   `--bundle ~/signalweave-<version>`, with a bundle made from the new version ([how](#make-the-bundle)). If the server itself was installed from a bundle and the Pi has internet, `--online` in its place. The switch itself needs no internet.
    With `--vision` the packages are prepared, but not the detector model: a version that needs another model has to be installed with the usual command.
 3. In the dashboard, Admin, **Versions**, press **Switch to**. It asks for your password, and for a code if you have a second step. The same card has **Go back to** afterwards.
 
@@ -386,7 +387,7 @@ scp user@192.168.1.60:.local/share/signalweave/porch/remote.json porch-remote.js
 The Pi starts by itself if `status` says so under "after a reboot". The server **does not**: sign in and run
 `python3 scripts/signalweave_init.py` again (with `--allow-public-bind` if the server listens on a public address or on `0.0.0.0`). It changes nothing and starts what is stopped. Nothing is lost meanwhile, because the
 nodes keep their events. There is [an example for starting it at boot](DEPLOYMENT.md#after-a-host-reboot), not tested yet.
-If the server went back after an [upgrade from a bundle](#update-a-server-without-internet), the command can say that the broker of this folder is not on this machine: do the `git checkout` that it gives, then run it again.
+If the server went back after an [upgrade from a bundle](#update-from-a-bundle), the command can say that the broker of this folder is not on this machine: do the `git checkout` that it gives, then run it again.
 
 ### Once in two years
 
@@ -406,7 +407,7 @@ Start with `check` and `status`. They name most of these themselves.
 | `the server's certificate is not made out for …` | The server got another address or name: run the command it shows |
 | `does not belong to this ca.crt` | `secrets/` was made anew. Install again with `--replace-credentials` |
 | `refusing to redirect an enrolled node` | The server's address or port changed. [Move the node](#the-server-has-a-new-address) |
-| `the Python packages could not be installed` | The Pi has no internet access. See [below](#a-pi-without-internet) |
+| `the Python packages could not be installed` | The Pi has no internet access. See [Without internet](#8-without-internet) |
 | `The bundle … is damaged or not complete` | `added by macOS`: delete those files (`find <folder> -name '._*' -delete`). Else copy it again from where it was made. If the same file is named again, make a new one |
 | `The bundle … does not fit this folder` | It was made from another version of SignalWeave. The message says how to bring the folder there; else make a new bundle |
 | `the clock is not synchronised` | Wait a few minutes after the start. If it stays, `timedatectl` on the Pi says more |
@@ -433,26 +434,103 @@ The first command makes certificates for the new address and restarts the server
 keeps its settings and waiting events. It is refused if the Pi belongs to another server. `rollback` does not go back
 across a move.
 
-### A network without internet or router
+### By hand on the Pi
 
-**Not tried on a real closed network, nor with a Pi there.** Only the setup command was tested, on a computer cut off from every network.
-The first install still needs internet, because it downloads. So install the server while it has internet, then take it to its place.
+The node keeps a copy of the installer, so the Pi can be looked after without the server:
 
-**1. Fixed addresses.** Without a router nobody hands out addresses. Give each machine its own in its network settings: the same first
+```sh
+cd ~/.local/share/signalweave/porch
+python3 -I current/scripts/pi_install.py status --node porch    # also: logs, sensor, rollback, remove
+```
+
+| File | What it is |
+|---|---|
+| `edge.toml` | the node's sensors; change it, then restart the service |
+| `spool.db` and the files beside it | events and counters: do not delete them |
+| `releases/`, `current`, `previous`, `staged` | the installed versions: the one that runs, the one before, and one that waits for the dashboard |
+| `updates`, `switch.json`, `switcher.py` | only with `--remote-updates`: that it is on, how far the last switch got, and the installer that carries it out |
+| `mqtt.password`, `command.key` | this node's secrets |
+| `remote.json` | what was changed or chosen from the dashboard |
+| `remote.json.unreadable` | only if that file could not be read once: the node then switched its real sensors off. If only its owner or rights were wrong, stop the service, put them right, rename it back and start the service. What was changed from the dashboard since then is undone, so look at the sensors in Admin afterwards. To start afresh, delete both files |
+
+## 8. Without internet
+
+**Experimental, for a server on amd64 (x86_64); the Pi's side is hardware-dependent.** Everything that a server and its Pis would download is collected once, on a computer
+with internet, in a folder: the *bundle*. From then on nothing is fetched from the internet.
+
+| | |
+|---|---|
+| Tried, on one amd64 computer | `tests/offline_smoke.sh`: check, install, two nodes with simulated sensors, an update, a version that fails, a backup, and a restore into an empty podman. It runs in a network that leads nowhere and counts what tries to leave: nothing did. Every event that a node was told is stored was on the server |
+| Tried on a Pi | only what [HARDWARE-BENCHMARKS.md](../research/HARDWARE-BENCHMARKS.md) lists |
+| **Not tried** | a real closed network, a Pi together with a server in one, setting the clocks as described here, a computer that never had internet |
+
+The order for a new site, each step explained below: [what each computer needs before](#before-you-go-there) · [make the bundle](#make-the-bundle) ·
+[carry and compare it](#carry-it-and-compare-the-fingerprint) · [addresses](#addresses-without-a-router) and [clocks](#clocks-without-internet) ·
+[the server](#the-server-from-a-bundle) · [each Pi](#a-pi-from-a-bundle). Later: [update](#update-from-a-bundle) · [restore](#restore-from-a-bundle) · [when there is internet](#when-the-server-gets-internet).
+
+**Only the Pis have no internet?** Make the bundle with `--nodes-only` on any computer or on the server, and leave out the step for the server. **Only the router is missing, and the server
+was installed with internet?** Then you need just the addresses and the clocks.
+
+### Before you go there
+
+These come from each computer's own system and are not in the bundle:
+
+- **Server:** what [What you need](#1-what-you-need) lists, on Ubuntu with the step for the broker.
+- **Pi:** the package `python3-venv` (`sudo apt install python3-venv`). `pi_deploy.py check` says if it is missing.
+- **All:** a way to the right time, see [clocks](#clocks-without-internet). `chrony` for the server has to be installed now.
+
+### Make the bundle
+
+On an amd64 computer with internet, git, `python3-venv` and podman; for `--nodes-only` any computer will do, without podman. For a server that runs already, the source has to be in the version that the server shall have; for `--nodes-only`,
+in the one that it has (`git -C ~/signalweave rev-parse HEAD` on the server shows it).
+
+```sh
+git clone https://github.com/bearyjd/signalweave.git && cd signalweave
+git checkout <version>                          # leave this out for the newest
+python3 scripts/offline_bundle.py make          # only for Pis: make --nodes-only
+```
+
+This is the only step that uses the internet. It downloads about 85 MB from PyPI and GitHub, builds the server's image from the committed files, fetches the broker's, adds the source with its history,
+and writes `signalweave-<version>` into your home folder: about 155 MB. With `--nodes-only` it is just the download. The Pi's packages are for the Python of the 2025 system (3.13, with a camera) and of the 2023 one
+(3.11, without). `--no-camera` leaves the camera packages and the detector model out (with `--nodes-only` it is then about 1 MB), `--node-python 3.14` adds
+another Python, `--out` names another place. Your own index or proxy (`pip.conf`, `PIP_…`, `https_proxy`) counts here; the hashes are asked for there too.
+
+At the end it shows the **fingerprint**, five groups of four characters. Write it down.
+
+If you stop it while it builds, podman keeps its working containers (`podman ps -a --external` lists them) and a folder `buildah*` in `/var/tmp`. When no build
+runs, `podman unshare rm -rf` with the path of that folder removes it. A folder ending in `.unfinished` has to go before the next try; `make` says so.
+
+### Carry it, and compare the fingerprint
+
+Copy the bundle to the server's own disk, from a USB stick or with `scp -r`. The fingerprint goes there **another way**, on paper or by phone: on the same stick it would prove nothing.
+
+```sh
+cd ~/signalweave-<version> && sha256sum SHA256SUMS     # the first 20 characters are the fingerprint
+sha256sum --quiet -c SHA256SUMS                        # says nothing if every file is whole
+```
+
+Everything hangs on this: the programs that check the bundle later come out of it, and no check can say who made it. If the fingerprint is another one, or you have none to compare with, do not
+go on. `START.txt` in the bundle has the steps from here too.
+
+### Addresses without a router
+
+With a router that works without internet, give fixed addresses there and go on with the clocks. Without one nobody hands out addresses. Give each machine its own in its network settings: the same first
 three numbers, a different last one (`192.168.1.50` and `192.168.1.60`, mask 24), and leave the gateway empty. `ip -4 -brief address` shows what a machine has.
 
-**2. Tell the server its address.** Without a gateway the setup command cannot find out by itself which address counts. A server that was
-installed elsewhere is moved with:
+Without a gateway the setup command cannot find out by itself which address counts, so add `--bind 192.168.1.50` at the install. Without it, a `--host` that is an address of this computer is taken; if
+there is none, the command stops before it makes or changes anything of the server (a file asked for with `--save-profile` is written all the same). `--bind 127.0.0.1` is for a trial on this computer alone: no Pi can connect.
+
+A server that was installed elsewhere is moved with:
 
 ```sh
 python3 scripts/signalweave_init.py --bind 192.168.1.50 --reissue-certs
 ```
 
 Repeat every `--host` name that you gave at the install, or the new certificates lack it. Then [tell each Pi](#the-server-has-a-new-address) that has a node already. If the address is the one the server had before, nothing has to be moved.
-For a first install add `--bind 192.168.1.50` to the usual command. Without it, a `--host` that is an address of this computer is taken; if
-there is none, the command stops before it makes or changes anything of the server (a file asked for with `--save-profile` is written all the same). `--bind 127.0.0.1` is for a trial on this computer alone: no Pi can connect.
 
-**3. The same time on all machines.** They normally get it from the internet. Without it clocks drift apart, and most Pis have no
+### Clocks without internet
+
+Computers normally get the time from the internet. Without it clocks drift apart, and most Pis have no
 battery for theirs, so after a power cut they start with an old time. What goes wrong then:
 
 | Wrong clock | What you see |
@@ -486,48 +564,30 @@ Ways to set it, the best first:
 Set the server's clock **before** you make certificates. `timedatectl` on a Pi shows whether it is synchronised, and so does
 `pi_deploy.py check`. On a server that is itself the source, the setup check can go on saying `ntp` WARN. These settings are the usual ones of the two programs; they were not tried with SignalWeave.
 
-### A Pi without internet
-
-**Experimental, hardware-dependent.** Tried on an ordinary computer cut off from every network. What was measured on a Pi is in
-[HARDWARE-BENCHMARKS.md](../research/HARDWARE-BENCHMARKS.md); what is not there was not shown.
-
-Everything that a Pi needs from the internet, also for a camera, is collected once in a folder, the *bundle*. The server sends
-it to each Pi. For a server that has no internet either, see [the next section](#a-server-without-internet).
-
-**Before a Pi goes where there is no internet:** it needs the system's package `python3-venv`, which the bundle does not have. Try it with
-`pi_deploy.py check` while there is still a connection. If it is missing: `sudo apt install python3-venv` on the Pi.
-
-**1. Make it**, on a computer with internet, git and `python3-venv` (it can be the server), from a SignalWeave folder in the
-**same version** as the one on the server, without changes of your own. On the server, `git -C ~/signalweave rev-parse HEAD` shows the
-version. On the other computer:
+### The server from a bundle
 
 ```sh
-git clone https://github.com/bearyjd/signalweave.git && cd signalweave
-git checkout <what the server showed>
-python3 scripts/offline_bundle.py make --nodes-only
+git clone ~/signalweave-<version>/source.bundle ~/signalweave && cd ~/signalweave
+python3 scripts/signalweave_init.py --check --bundle ~/signalweave-<version>
+python3 scripts/signalweave_init.py --node porch --timezone Europe/Berlin --bundle ~/signalweave-<version>
 ```
 
-This is the only step that uses the internet. It downloads about 85 MB from PyPI and GitHub and writes
-`signalweave-<version>` into your home folder, for the Python of the 2025 system (3.13, with a camera) and of the 2023 one
-(3.11, without). `--no-camera` leaves the camera packages and the detector model out (then it is about 1 MB), `--node-python 3.14` adds
-another Python, `--out` names another place. At the end it shows the **fingerprint**, five groups of four characters. Write it down.
+Every problem is named before anything is changed. After a cut, repeat the command.
+If it was cut off while it loaded an image, also with Ctrl-C, podman can leave large files in `/var/tmp` (`container_images_*`, `podman*`). If no podman command
+runs, you can delete those of your user.
 
-**2. Carry it** to the server on a USB stick or with `scp -r`, and copy it from the stick to the server's own disk. Take the
-fingerprint there **another way**, on paper or by phone. On the same stick it would prove nothing.
+**From then on nothing is downloaded without being asked.** `signalweave.env` has the line `SW_PULL=never`. What would download stops before it changes
+anything and says so: an update or a restore without `--bundle` whose images are not here, `pi_deploy.py` without `--bundle`. Backups work as usual.
+If podman lost an image, for example after `podman system prune`, run the setup again with the same bundle. A server that was upgraded since keeps its own image and gets only the broker's from there. If its own image is
+lost too, get that back first: run the setup without `--bundle`, and it says how. For the bundle, the folder has to stay on the bundle's version for that. It also has to fit what the server runs: if you updated the folder and a start now says that the broker's image is not the one that this folder names, finish
+the update below, or go back with the `git checkout` that the message gives.
 
-**3. Look at it**, on the server:
+### A Pi from a bundle
 
-```sh
-cd ~/signalweave-<version> && sha256sum SHA256SUMS     # the first 20 characters are the fingerprint
-cd ~/signalweave && python3 scripts/offline_bundle.py check ~/signalweave-<version>
-```
-
-`check` names every file that is damaged, missing or too many, and says whether the bundle is for this folder's version. It cannot
-say who made it: only the fingerprint can, if you compare it.
-
-**4. Use it** with the usual commands and `--bundle`:
+On the server, whose folder has to be in the bundle's version, with the usual commands and `--bundle`:
 
 ```sh
+python3 scripts/offline_bundle.py check ~/signalweave-<version>
 python3 scripts/pi_deploy.py check --host user@192.168.1.60 --node porch --vision --bundle ~/signalweave-<version>
 python3 scripts/pi_deploy.py --host user@192.168.1.60 --node porch --vision --bundle ~/signalweave-<version>
 ```
@@ -540,67 +600,21 @@ between the two.
 
 - `add` runs the server's setup to make the account. So it stops, before the Pi is changed, if `signalweave.env` has a line
   [that is not written plainly](DEPLOYMENT.md), or if the server's address is not private (add `--allow-public-bind` if that is meant).
-- **After each update** of the server's folder you need a new bundle, made from that version.
 - **After a cut** (power, network, a closed laptop) repeat the command. What was left is cleared before anything is sent. A connection that falls silent
   while the packages are sent is given up after a minute and keeps no other install waiting.
-- **Your own index or proxy** (`pip.conf`, `PIP_…`, `https_proxy`) counts for `make` and for installs with internet; the hashes are asked for there
-  too. With `--bundle` or `--wheels` every such setting of the Pi is ignored, and pip looks nowhere else.
-- A Pi without internet has no time either: see [the clocks](#a-network-without-internet-or-router).
+- With `--bundle` or `--wheels` every setting of the Pi for another index or proxy is ignored, and pip looks nowhere else.
 - **Without the server at hand:** copy the bundle's `wheels` folder to the Pi and use `--wheels /home/user/wheels`, its full path
   there, in place of `--bundle`; with `--vision` also copy `model/yolox_nano.onnx` of the bundle into `models/` of the
   SignalWeave folder you work from. The hashes are checked, with `add` before the account is made. A folder that you collected with `pip download` as an earlier version of this guide said is refused, because it
   has other versions: make a bundle.
 - If the Pi already has an environment with the packages, use `--python /path/to/venv/bin/python`. Those are not checked.
 
-### A server without internet
+### Update from a bundle
 
-**Experimental.** For an amd64 (x86_64) computer with rootless podman. What was tried: the images of a bundle were made, loaded into
-an empty podman and given their names, on one computer. A start on a computer without a network was not tried yet. [Updating](#update-a-server-without-internet) and
-[restoring](#restore-a-server-without-internet) from a bundle were tried with real images on that computer, also with a version and a broker that fail, a cut in the middle and a restore into an empty podman. That computer had a network, but podman's way to the registries was blocked.
+Make a new bundle from the new version and carry it as before, with its fingerprint: the third line below runs programs that came with it. If the server has internet and only the Pis have none, update it
+[as usual](#update) and do only the last line, with a bundle in the server's new version.
 
-**Before the computer goes where there is no internet:** it needs `git`, `openssl`, `podman`, `podman-compose` and Python 3.11 or later
-from its own system. They are not in the bundle.
-
-**1. Make the bundle** as for a Pi, but without `--nodes-only`, on an amd64 computer with podman and with the whole history of the folder:
-
-```sh
-python3 scripts/offline_bundle.py make
-```
-
-It also builds the server's image from the committed files, downloads the broker's, and adds the source with its history. It is then about 155 MB, and has what the Pis need too.
-If you stop it while it builds, podman keeps its working containers (`podman ps -a --external` lists them) and a folder `buildah*` in `/var/tmp`. When no build
-runs, `podman unshare rm -rf` with the path of that folder removes it. A folder ending in `.unfinished` has to go before the next try; `make` says so.
-
-**2. Carry it, and compare the fingerprint** as for a Pi, before anything else. Here everything hangs on it: the programs that check the bundle
-come out of it. If the fingerprint is another one, or you have none to compare with, do not go on. `START.txt` in it has these steps too.
-
-```sh
-cd ~/signalweave-<version> && sha256sum SHA256SUMS     # the first 20 characters are the fingerprint
-sha256sum --quiet -c SHA256SUMS                        # says nothing if every file is whole
-```
-
-**3. Install:**
-
-```sh
-git clone ~/signalweave-<version>/source.bundle ~/signalweave && cd ~/signalweave
-python3 scripts/signalweave_init.py --check --bundle ~/signalweave-<version>
-python3 scripts/signalweave_init.py --node porch --timezone Europe/Berlin --bundle ~/signalweave-<version>
-```
-
-Every problem is named before anything is changed. Without a router add `--bind` with this computer's address
-([why](#a-network-without-internet-or-router)). After a cut, repeat the command. Then install the Pis with `--bundle`, as above.
-If it was cut off while it loaded an image, also with Ctrl-C, podman can leave large files in `/var/tmp` (`container_images_*`, `podman*`). If no podman command
-runs, you can delete those of your user.
-
-**From then on nothing is downloaded without being asked.** `signalweave.env` has the line `SW_PULL=never`. What would download stops before it changes
-anything and says so: an update or a restore without `--bundle` whose images are not here, `pi_deploy.py` without `--bundle`. Backups work as usual.
-If podman lost an image, for example after `podman system prune`, run the setup again with the same bundle. A server that was upgraded since keeps its own image and gets only the broker's from there. If its own image is
-lost too, get that back first: run the setup without `--bundle`, and it says how. For the bundle, the folder has to stay on the bundle's version for that. It also has to fit what the server runs: if you updated the folder and a start now says that the broker's image is not the one that this folder names, finish
-the update below, or go back with the `git checkout` that the message gives.
-
-#### Update a server without internet
-
-First carry the new bundle, compare its fingerprint and look for damage, as in step 2: the third line below runs programs that came with it. Then the folder, the server, and each Pi:
+First the folder, then the server, then each Pi:
 
 ```sh
 cd ~/signalweave
@@ -627,12 +641,13 @@ If such a server was stopped after the folder was moved, the upgrade asks for a 
 
 If git says that the folder is a *shallow clone* (made with `--depth`), the upgrade cannot compare the versions. It says so, and what helps.
 
-#### Restore a server without internet
+### Restore from a bundle
 
-**Keep the last bundle beside the backup.** Only together are they a server. The last line of `backup` names the version of the bundle that is needed, or a newer one. On the new computer, after steps 1 and 2 and the
-`git clone` of step 3:
+**Keep the last bundle beside the backup.** Only together are they a server. The last line of `backup` names the version of the bundle that is needed, or a newer one. On the new computer carry and compare the bundle
+as above, then:
 
 ```sh
+git clone ~/signalweave-<version>/source.bundle ~/signalweave && cd ~/signalweave
 python3 scripts/server_upkeep.py restore <backup> --bundle ~/signalweave-<version>
 ```
 
@@ -641,7 +656,7 @@ server was: then only the form of the database is compared, and a line with ATTE
 (`SW_BROKER_IMAGE`), the restored one gets that of the bundle, and a line says so. The rest is as in
 [Restore](DEPLOYMENT.md#restore).
 
-#### When the server gets internet
+### When the server gets internet
 
 ```sh
 python3 scripts/signalweave_init.py --online           # downloads the broker's image first, then restarts the server for a moment
@@ -654,26 +669,7 @@ server had none, `pi_deploy.py` takes `--online`. For a backup of such a server 
 
 Do not start such a server with `podman-compose up` by hand if an image may be missing: without `--no-build`, compose itself would try to build it.
 
-### By hand on the Pi
-
-The node keeps a copy of the installer, so the Pi can be looked after without the server:
-
-```sh
-cd ~/.local/share/signalweave/porch
-python3 -I current/scripts/pi_install.py status --node porch    # also: logs, sensor, rollback, remove
-```
-
-| File | What it is |
-|---|---|
-| `edge.toml` | the node's sensors; change it, then restart the service |
-| `spool.db` and the files beside it | events and counters: do not delete them |
-| `releases/`, `current`, `previous`, `staged` | the installed versions: the one that runs, the one before, and one that waits for the dashboard |
-| `updates`, `switch.json`, `switcher.py` | only with `--remote-updates`: that it is on, how far the last switch got, and the installer that carries it out |
-| `mqtt.password`, `command.key` | this node's secrets |
-| `remote.json` | what was changed or chosen from the dashboard |
-| `remote.json.unreadable` | only if that file could not be read once: the node then switched its real sensors off. If only its owner or rights were wrong, stop the service, put them right, rename it back and start the service. What was changed from the dashboard since then is undone, so look at the sensors in Admin afterwards. To start afresh, delete both files |
-
-## 8. Remove it
+## 9. Remove it
 
 **A Pi:**
 

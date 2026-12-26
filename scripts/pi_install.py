@@ -436,8 +436,8 @@ def from_folder(args):
     here = "{}.{}".format(*sys.version_info[:2])
     found, missing = select(files, (SOURCE / LOCK).read_text(), names(args.vision), processor(), here, glibc())
     why = ("no file with the listed version and hash, under its own name, for: "
-           + ", ".join(missing) + ". Make the folder anew with scripts/offline_bundle.py (docs/INSTALL.md, A Pi "
-           "without internet)")
+           + ", ".join(missing) + ". Make the folder anew with scripts/offline_bundle.py (docs/INSTALL.md, "
+           "Without internet)")
     return f"Python {here} on {processor()}", {path: files[path] for path in found}, why if missing else ""
 
 
@@ -489,7 +489,7 @@ def fill(python, dest, wanted, wheels=None):
         said = [line for line in done.stderr.splitlines() if line.startswith("ERROR:")]
         why = ("They came from the folder given" if wheels else
                "The Pi needs internet access for this step, or use --bundle")
-        raise ValueError(f"the Python packages could not be installed. {why} (docs/INSTALL.md, A Pi without internet). "
+        raise ValueError(f"the Python packages could not be installed. {why} (docs/INSTALL.md, Without internet). "
                          "pip said: " + (said or ["nothing"])[-1][:300])
 
 

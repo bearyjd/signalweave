@@ -74,6 +74,9 @@
 - Server backup, upgrade, rollback and restore: `tests/server_upkeep_smoke.sh` (podman, about 10 minutes, ports 28701/28702, builds and
   removes `signalweave:upkeep-smoke-*`). Run it after changing `scripts/server_upkeep.py`, `core_snapshot.py`, `storage.py`, the image or the
   compose file. Never test `scripts/server_upkeep.py` on a real install: it stops the server.
+- Without internet, for real: `tests/offline_smoke.sh` (podman, no sudo, about 5 minutes; needs a clean commit, slirp4netns, nft and `PY=` with venv).
+  Makes two bundles of the last commit (downloads), then installs, updates and restores in a network namespace that counts what tries to
+  leave; own podman stores in `TMPDIR` (5 GB), no port of the machine. Run it after changing the bundle, `--bundle`, or what a start may download.
 - Isolated plugins: `tests/container_plugin_smoke.sh` and, for the full TLS stack, `tests/compose_plugin_smoke.sh`
   (podman, ports 28401/28402). Run them after changing `signalweave_sdk/sandbox.py`, `child.py`, `isolated.py` or the image.
 

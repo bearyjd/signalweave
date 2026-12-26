@@ -14,7 +14,7 @@ a private directory on the Pi, which is deleted at the end. There `scripts/pi_in
   one that was only staged (`--stage-only`); older ones are deleted after a successful switch.
 - **Packages.** Installed in the exact versions and hashes of `infrastructure/docker/requirements-vision.txt`, which the container
   image uses too. System packages stay visible, because SoapySDR comes only from there. With `--bundle` or `--wheels`
-  they come from a folder, in the same versions and with the same hashes ([A Pi without internet](INSTALL.md#a-pi-without-internet), experimental).
+  they come from a folder, in the same versions and with the same hashes ([Without internet](INSTALL.md#8-without-internet), experimental).
   With `--python` the versions are yours to choose: keep the old interpreter while you may want to roll back.
 - **Room.** An install is received in a directory of its own, `.unpacked.…` below the node's, not in `/tmp`, which is often kept in memory. It is
   removed at the end. What a power cut leaves there, with the node's password in it, is cleared before the next install is sent,
