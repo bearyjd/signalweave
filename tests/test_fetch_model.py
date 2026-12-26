@@ -7,6 +7,7 @@ import ssl
 import sys
 import threading
 import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -36,8 +37,8 @@ def site(monkeypatch):
         def log_message(self, *a):
             pass
     answers, asked, waited = [], [], []
-    for name in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
-        monkeypatch.delenv(name, raising=False)
+    for name in ("no_proxy", "NO_PROXY"):  # read at each request, also by an opener that knows a proxy already
+        monkeypatch.setenv(name, "*")
     monkeypatch.setattr(fm.time, "sleep", waited.append)
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
@@ -84,8 +85,10 @@ def test_a_wrong_file_is_not_tried_again(site, tmp_path):
 
 
 @pytest.mark.parametrize("fault, tries", [(ssl.SSLCertVerificationError("certificate has expired"), 1),
-                                          (ConnectionRefusedError("refused"), 3)])
-def test_a_certificate_that_is_refused_stays_refused(monkeypatch, fault, tries):
+                                          (ConnectionRefusedError("refused"), 3),
+                                          (OSError("Tunnel connection failed: 407 refused"), 1),
+                                          (OSError("Tunnel connection failed: 503 refused"), 3)])
+def test_a_refused_certificate_or_proxy_password_stays_refused(monkeypatch, fault, tries):
     asked = []
 
     def urlopen(request, timeout):
@@ -118,3 +121,20 @@ def test_run_as_a_program_it_writes_to_models(monkeypatch, tmp_path):
     with pytest.raises(SystemExit, match="checksum mismatch"):
         runpy.run_path(fm.__file__, run_name="__main__")
     assert (tmp_path / "models").is_dir()
+
+
+def test_each_try_through_a_proxy_asks_for_the_same_tunnel(monkeypatch):
+    asked = []
+
+    class Busy(urllib.request.HTTPSHandler):
+        def https_open(self, request):
+            asked.append((request.type, request.host, request._tunnel_host))
+            raise urllib.error.URLError(ConnectionResetError("reset"))
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(fm.time, "sleep", lambda s: None)
+    monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(
+        urllib.request.ProxyHandler({"https": "http://127.0.0.1:9"}), Busy()))
+    with pytest.raises(OSError, match="reset"):
+        fm.get("https://example.invalid/m")
+    assert asked == [("https", "127.0.0.1:9", "example.invalid")] * 3

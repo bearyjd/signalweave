@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import http.client
+import re
 import ssl
 import sys
 import time
@@ -23,13 +24,16 @@ def again(exc: Exception) -> bool:
     """Can the same download succeed a little later?"""
     if isinstance(exc, urllib.error.HTTPError):
         return exc.code in PASSING
-    return not isinstance(getattr(exc, "reason", exc), ssl.SSLCertVerificationError)
+    reason = getattr(exc, "reason", exc)
+    if refused := re.match(r"Tunnel connection failed: (\d+)", str(reason)):  # a proxy's answer has no type of its own
+        return int(refused[1]) in PASSING
+    return not isinstance(reason, ssl.SSLCertVerificationError)
 
 
 def get(url: str) -> bytes:
     """What is at `url`. A busy server or a lost connection gets two more tries; the error names the address."""
-    request = urllib.request.Request(url, headers={"User-Agent": "signalweave"})
     for pause in (*PAUSES, None):
+        request = urllib.request.Request(url, headers={"User-Agent": "signalweave"})  # anew: a proxy changes it
         try:
             with urllib.request.urlopen(request, timeout=60) as r:
                 return r.read()
