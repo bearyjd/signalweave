@@ -45,7 +45,7 @@ sequenceDiagram
 | Directory | Contents | State |
 |---|---|---|
 | `apps/edge` | Config, supervisor, privacy filter, spool, MQTT transport | proven in simulation + containers |
-| `apps/core` | Ingest, store, retention sweep, hash-chained audit, rate limit, Home Assistant states | proven in simulation + containers; HA checked once |
+| `apps/core` | Ingest, store, retention sweep, hash-chained audit, rate limit, Home Assistant states | proven in simulation + containers; HA tried with made-up data |
 | `apps/api` | Local accounts, roles, queries, export/delete, metrics, dashboard | tested; headless-browser checked |
 | `apps/lab` | Consent store, synthetic fixtures, experiments | tested |
 | `adapters/gps` | sim, `gpsd` | gpsd tested against a fake server |
@@ -1214,6 +1214,15 @@ can be made to connect to other things.
 10. *Failure.* Tried again after 30 seconds, then with growing pauses up to 10 minutes, each time with what is true then.
     After three failures operators and admins see it under "Worth a look", with a fixed reason (name not found, address
     not allowed, no connection, certificate, refused with status). A lost answer can cause a repeat.
+    *Changed on 2026-12-26:* an alert goes only to a receiver that core has reached for 2 minutes, with no try unanswered since. To any other core first only connects.
+    Home Assistant answers 200 from its first second on and drops what comes until it has started (seen with 2026.12.3), so a retry in those seconds
+    lost the message. Since when it has been reached is kept in memory only, by the steady clock,
+    for each host and port. So no save, clock jump or full disk can shorten the wait, and after a start of core every receiver is unknown (after a power cut both start at once). A
+    stored state was tried first and dropped: each way to lose or misread it was a way to send too early. The price is 2 minutes for the first alert after each outage,
+    each start of core and each new address. A message holds what arrived in the last 24 hours; what is due when core reaches the receiver is kept
+    for a day, so no limit ends in the wait or in quiet hours that begin in it, also if the receiver is there only for moments. Each try without an answer drops from it what is older than 2 days.
+    What is kept is stored, as a time of arrival and an end. While the store takes nothing it is known in memory only: if core is restarted then, an alert can be lost, or one from more than 2 days ago be sent. `Sender` in `delivery.py` lists what holds, and `tests/test_alert_delivery_model.py` tries random sequences against it. Not covered: a receiver
+    that was off only between two tries, and one behind a proxy that answers in its place.
 11. *After a restore delivery is paused* until an admin turns it on again, because a copy of a server must not send as if
     it were the server (`server_upkeep.py restore`; by hand `core_snapshot.py restore --pause-alerts`). Upgrade and rollback leave it as it was.
 
@@ -1234,7 +1243,7 @@ receiver can fan out.
 
 **Tried.** A throwaway script on 2026-12-23 with Python's standard library: a connection pinned to a checked address with TLS
 verified by name, an unknown and a wrong certificate refused, a redirect not followed, an answer of one byte per second cut
-off at the limit, an oversized header refused. Not tried: from inside a container, and against Home Assistant or ntfy.
+off at the limit, an oversized header refused. Since then tried against ntfy and Home Assistant: docs/ALERTS.md, "What was tried".
 
 **Tests it needs.** A receiver that hangs, redirects, drips or changes its name to a public address; a mask, a deletion and a sweep
 between match and send; two threads and a restart in a cooldown; a clock set back; quiet hours; a restore; and that events are

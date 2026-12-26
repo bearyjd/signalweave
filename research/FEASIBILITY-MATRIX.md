@@ -23,7 +23,7 @@ Nothing is *proven* on real hardware.
 | GPS via gpsd | hardware-dependent | fake server |
 | Clock discipline via chrony, PPS | hardware-dependent | not integrated |
 | Enrolled household presence | experimental | fixture neighbour table; real phones sleep and may be missed |
-| Home Assistant discovery | proven-sim | Home Assistant 2026.12.2 over TLS, same host, synthetic events |
+| Home Assistant discovery | proven-sim | Home Assistant 2026.12.2 and 2026.12.3 over TLS, same host, synthetic events (`tests/homeassistant_smoke.py`) |
 | Prometheus metrics; separate server and edge stacks | proven-sim | `compose_profiles_smoke.sh`, one host |
 | Rain/dry arrival comparison | experimental | synthetic weather; no control for weekday or season |
 | Lab synthetic experiments | proven-sim | toy models |

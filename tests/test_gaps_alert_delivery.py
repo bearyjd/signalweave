@@ -265,7 +265,8 @@ def test_what_was_not_sent_for_a_day_is_left_out(site):  # noqa: F811
     site.store(**CAR)
     site.answer = ("connection", None)
     assert len(site.after(seconds=15)) == 1
-    assert len(site.after(hours=24, seconds=-5)) == 1
+    assert site.after(hours=24, seconds=-5 - delivery.BACK_S) == []  # it takes connections again
+    assert len(site.after(seconds=delivery.BACK_S)) == 1
     assert site.after(minutes=11) == []
 
 
@@ -305,6 +306,7 @@ def test_a_restart_remembers_that_the_clock_was_set_back(site):  # noqa: F811
     site.now += timedelta(minutes=2)
     site.sender._drop()
     site.restart()
+    site.known()
     assert len(site.after(minutes=30)) == 1
 
 
@@ -326,15 +328,16 @@ def test_failures_are_counted_right_through_restarts(site):  # noqa: F811
     site.use(RULE)
     site.sender._drop()
     site.restart()
+    site.known()
     site.now += timedelta(minutes=1)
     site.store(**CAR)
     site.answer = ("status", 503)
     assert len(site.after(seconds=15)) == 1 and site.settings.report(site.now)["failures"] == 1
     site.sender._drop()
     site.restart()
-    assert site.after() == []  # restarted at the same moment
+    assert site.after() == []  # it only connects
     site.answer = (None, 200)
-    assert len(site.after(seconds=30)) == 1 and site.settings.report(site.now)["failures"] == 0
+    assert len(site.after(minutes=2)) == 1 and site.settings.report(site.now)["failures"] == 0
 
 
 def test_a_failing_store_is_told_by_the_rules_that_are_sent(site):  # noqa: F811
