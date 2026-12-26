@@ -825,10 +825,12 @@ def troubles(service, lines, since=None):
 
 def prune(root):
     """Delete versions that ran before the previous one: with the camera packages each takes 250 MB. One that was
-    prepared and never ran has no mark, and stays."""
+    prepared and never ran has no mark, and stays. So does a copy that somebody made of one: it has the mark too, but
+    neither a name made from the content nor, in its record, an environment of its own."""
     keep = {selected(root, "current"), selected(root, "previous"), selected(root, "staged")}
     for old in (root / "releases").iterdir():
-        if old.name not in keep and RELEASE.fullmatch(old.name) and not old.is_symlink() and (old / RAN).is_file():
+        if old.name not in keep and RELEASE.fullmatch(old.name) and not old.is_symlink() and (old / RAN).is_file() and (
+                CONTENT_NAME.fullmatch(old.name) or (record(old) or {}).get("python") == str(old / "venv/bin/python")):
             discard(old)
 
 

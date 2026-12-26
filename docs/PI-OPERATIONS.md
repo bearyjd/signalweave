@@ -12,6 +12,7 @@ a private directory on the Pi, which is deleted at the end. There `scripts/pi_in
 - **Versions.** Each is a directory in `releases/`, named after its content, with its own Python environment. `current` and
   `previous` are links. A version that ran and whose source was changed is refused, not repaired; one that never ran is made again if it is damaged (below) or its packages do not load. The version before the active one is kept, and
   one that was only staged (`--stage-only`); older ones are deleted after a successful switch.
+  A copy that you made of one in `releases/` stays, as does an older version that you gave both a name (`--release`) and `--python`: delete these yourself.
 - **Packages.** Installed in the exact versions and hashes of `infrastructure/docker/requirements-vision.txt`, which the container
   image uses too. System packages stay visible, because SoapySDR comes only from there. With `--bundle` or `--wheels`
   they come from a folder, in the same versions and with the same hashes ([Without internet](INSTALL.md#8-without-internet), experimental).

@@ -4,6 +4,7 @@ import io
 import json
 import logging
 import os
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -497,16 +498,31 @@ def test_a_camera_keeps_its_packages(installer, monkeypatch):
 
 def test_old_versions_go_and_staged_ones_stay(installer):
     pi, args, root, calls = installer
-    for name in ("v1", "v2"):
-        args.release = name
+    names = [f"src-0123456789a{n}" for n in range(5)]
+    for args.release in names[:2]:
         active(pi, args)
-    args.release, args.stage_only = "next", True
+    args.release, args.stage_only = names[4], True
     pi.install(args)
-    args.release = "v3"
+    for args.release in names[2:4]:
+        active(pi, args)
+    assert sorted(p.name for p in (root / "releases").iterdir()) == names[2:]
+
+
+def test_a_copy_that_somebody_made_of_an_old_version_stays(installer):
+    pi, args, root, calls = installer
+    old, named = "src-0123456789ab", root / "releases/v1"
     active(pi, args)
-    args.release = "v4"
+    record = json.loads((named / "runtime.json").read_text())
+    (named / "runtime.json").write_text(json.dumps(record | {"python": str(named / "venv/bin/python")}))
+    args.release = old
     active(pi, args)
-    assert sorted(p.name for p in (root / "releases").iterdir()) == ["next", "v3", "v4"]
+    for name in ("v1", old):
+        shutil.copytree(root / "releases" / name, root / "releases" / f"{name}.mine")
+    for args.release in ("src-0123456789ac", "src-0123456789ad"):
+        active(pi, args)
+    assert sorted(p.name for p in (root / "releases").iterdir()) == [
+        f"{old}.mine", "src-0123456789ac", "src-0123456789ad", "v1.mine"]
+    assert pi.record(root / "releases/v1.mine") and pi.record(root / "releases" / f"{old}.mine")
 
 
 def test_only_the_same_server_may_move(installer, monkeypatch):

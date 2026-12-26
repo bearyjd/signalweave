@@ -523,7 +523,9 @@ class Upkeep:
             if not self.env_file.is_file():
                 raise Stop(f"{self.env_file} is not a file. Nothing was changed.{way}")
             text = self.env_file.read_text()
-        except (OSError, UnicodeDecodeError) as exc:
+        except UnicodeDecodeError:
+            raise Stop(f"{self.env_file} {si.NOT_TEXT} Nothing was changed.{way}") from None
+        except OSError as exc:
             raise Stop(f"The settings file {self.env_file} cannot be read: {self.reason_of(exc)} Nothing was "
                        f"changed.{way}") from None
         if odd := si.odd_lines(text):

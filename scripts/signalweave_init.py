@@ -1125,17 +1125,21 @@ NO_PLACE = ("The path of the secrets directory cannot be written into the settin
             "line break, ${, or a space before # or at the end). Give another with --secrets. Nothing was changed.")
 
 
+NOT_TEXT = "is not UTF-8 text, so it cannot be read. If an editor saved it as UTF-16, save it as UTF-8 without BOM."
+
+
 class Unclear(ValueError):
     """Lines of the settings file that compose may read otherwise than these scripts."""
 
     def __init__(self, odd: list[Odd]):
-        many = len(odd) > 1
+        many, marked = len(odd) > 1, [str(o.line) for o in odd if o.mark]
         super().__init__(
             f"Line{'s' * many} {', '.join(str(o.line) for o in odd)} of the settings file {'are' if many else 'is'} "
             "not written plainly, and compose could read it otherwise than this program. Write it as NAME=value: no "
             "space at the start or around the =, no export, no quotes, no ${...} and no comment behind the value."
-            + (" It begins with a byte order mark, which editors do not show: save the file as UTF-8 without BOM."
-               if any(o.mark for o in odd) else "")
+            + (f" Line{'s' * (len(marked) > 1)} {', '.join(marked)} begin{'s' * (len(marked) == 1)} with a byte order "
+               "mark, which editors do not show: save the file as UTF-8 without BOM, or delete the whole line and type "
+               "it again." if marked else "")
             + (f" {RENAME}" if any(o.name == "SW_SECRETS" for o in odd) else ""))
         self.odd = odd
 
@@ -1177,7 +1181,8 @@ def unmarked(line: str) -> Statement:
         if not (q := QUOTED.fullmatch(value)):
             return Statement(name, True, opens=True)
         if not re.fullmatch(r"\s*(#.*)?", q[3], re.S):
-            return Statement()
+            # python-dotenv from 1.2.3 on can end the quote at another place, and then it is a setting
+            return Statement(name, True) if "\\" in q[2] else Statement()
         return Statement(name, True, None if re.search(r"\\|\$\{", q[2]) else q[2])
     value = re.sub(r"\s+#.*", "", value, flags=re.S).rstrip()
     return Statement(name, True, None if "${" in value else value)
@@ -1968,6 +1973,8 @@ def work(a: argparse.Namespace, host: Host, out, refuse) -> int:
         read_env(env_file)
     except Unclear as exc:
         return refuse(f"{exc} Nothing was changed.")
+    except UnicodeDecodeError:
+        return refuse(f"{'The settings file' if a.json else env_file} {NOT_TEXT} Nothing was changed.")
     except (OSError, ValueError):  # none, or not readable: said below
         pass
     try:

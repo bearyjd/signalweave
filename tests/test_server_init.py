@@ -1371,10 +1371,9 @@ def test_a_settings_file_or_a_route_that_makes_no_sense_ends_in_no_guess(tmp_pat
     h = FakeHost(tmp_path, lan=None, own={"10.0.0.5", "10.0.0.6"})
     env.write_text("SW_MQTT_BIND=10.0.0.6\nSW_API_BIND=10.0.0.5\n")
     assert checked(h, tmp_path)["data"]["address"] == "10.0.0.5"
-    for content in (b"\xff\xfe\x00=", b"SW_MQTT_BIND=0.0.0.0\nSW_API_BIND=0.0.0.0\n"):
-        env.write_bytes(content)
-        row = checked(h, tmp_path)
-        assert row["status"] == "warn" and row["data"]["address"] is None
+    env.write_text("SW_MQTT_BIND=0.0.0.0\nSW_API_BIND=0.0.0.0\n")
+    row = checked(h, tmp_path)
+    assert row["status"] == "warn" and row["data"]["address"] is None
     assert checked(h, tmp_path, "--reissue-certs")["status"] == "fail"
 
 
@@ -1622,7 +1621,7 @@ ODD = ["SW_API_BIND = 0.0.0.0", "SW_API_BIND= 0.0.0.0", "SW_API_BIND =0.0.0.0", 
        "SW_API_BIND=0.0.0.0 # all", "SW_API_BIND=${ADDR}", "'SW_API_BIND'=0.0.0.0", "SW_API_BIND='1' 2", "SW_MQTT_BIND",
        "TZ='a", 'TZ="a', "'TZ", "'", "TZ='a\\'", "TZ='a\\\\'", "SW_COMMAND_KEY='/a\\'b'", "SW_COMMAND_KEY='/a' # b",
        "SW_COMMAND_KEY='", "\ufeffSW_API_BIND=0.0.0.0", "\ufeffexport SW_API_BIND=0.0.0.0", "SW_API_BIND= # all",
-       "\ufeff'='"]
+       "\ufeff'='", 'SW_API_BIND = "\\"#" z']
 
 
 @pytest.mark.parametrize("line,odd", [(x, False) for x in PLAIN] + [(x, True) for x in ODD])
@@ -1648,8 +1647,24 @@ def test_a_public_address_behind_a_byte_order_mark_is_not_passed_over(tmp_path):
     for extra in ([], ["--check"]):
         code, said = run_main(h, tmp_path, *extra, start=True)
         assert code == 1 and "Line 1 of the settings file is not written plainly" in said and not h.argv
-        assert "UTF-8 without BOM" in said
+        assert "Line 1 begins with a byte order mark" in said and "UTF-8 without BOM, or delete the whole line" in said
     assert si.by_compose(env.read_text()) == {"SW_API_BIND": None, "SW_MQTT_BIND": "127.0.0.1"}
+
+
+def test_the_line_with_the_mark_is_named_wherever_it_is(tmp_path):
+    """A restore puts such lines last, where saving the file without a mark changes nothing."""
+    (tmp_path / "signalweave.env").write_text("SW_X = 1\nSW_NODE_RATE=5\n\ufeffSW_API_BIND=10.0.0.5\n")
+    said = run_main(FakeHost(tmp_path), tmp_path, "--check")[1]
+    assert "Lines 1, 3 of the settings file are" in said and "Line 3 begins with a byte order mark" in said
+
+
+def test_a_settings_file_in_utf_16_is_refused_with_its_name_and_what_to_do(tmp_path):
+    h, env = FakeHost(tmp_path), tmp_path / "signalweave.env"
+    env.write_bytes("SW_API_BIND=127.0.0.1\n".encode("utf-16"))
+    for extra in ([], ["--reissue-certs"], ["--check"], ["--check", "--json"]):
+        code, said = run_main(h, tmp_path, *extra, start=True)
+        assert code == 1 and "save it as UTF-8 without BOM. Nothing was changed." in said and not h.argv
+        assert (str(env) in said) == ("--json" not in extra) and "lan_address" not in said
 
 
 def test_a_doubled_name_and_the_line_ends_of_windows_are_read_as_compose_does(tmp_path):
@@ -1669,7 +1684,7 @@ def test_what_is_let_through_is_what_compose_reads(tmp_path, monkeypatch):
     dotenv = pytest.importorskip("dotenv")
     rng, seen, env = random.Random(7), 0, tmp_path / "s.env"
     bits = ["SW_A", "SW_B", "TZ", "=", "=", " ", "\t", "'", '"', "#", " #", "${SW_A}", "$", "\\", "1", "x", "export ",
-            "\n", "\n", "\r\n", "\r", "\x0b", "\x85", "\ufeff", ":"]
+            "\n", "\n", "\r\n", "\r", "\x0b", "\x85", "\ufeff", ":", '"\\"#" z', "'\\'#' z"]
     texts = [f"{a}\n{b}\n" for a in PLAIN + ODD for b in PLAIN + ODD]
     texts += [f"SW_MQTT_BIND=1\n{a}\n" for a in PLAIN + ODD] + [f"\ufeff{a}\n" for a in PLAIN + ODD]
     texts += ["".join(rng.choice(bits) for _ in range(rng.randint(2, 14))) for _ in range(30000)]
@@ -1681,7 +1696,7 @@ def test_what_is_let_through_is_what_compose_reads(tmp_path, monkeypatch):
         except si.Unclear as exc:
             if not any(o.opens for o in exc.odd):  # what a person is warned of is what compose reads, or not known
                 told = si.by_compose(env.read_text())
-                if "\ufeff" in text:  # said to be not known, also where this version passes over it
+                if "\ufeff" in text or "\\" in text:  # said to be not known, also where this version passes over it
                     told = {k: v for k, v in told.items() if v is not None or k in theirs}
                 assert told.keys() == {k for k in theirs if theirs[k] is not None or k in told}, repr(text)
                 assert all(v in (None, theirs[k] or "") for k, v in told.items()), repr(text)

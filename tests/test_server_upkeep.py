@@ -1656,6 +1656,13 @@ def test_the_settings_of_the_shell_do_not_reach_compose(server, tmp_path, monkey
         assert text == f"{env}\n"
 
 
+def test_a_settings_file_in_utf_16_is_refused_with_what_to_do(server):
+    env = server.tmp / "signalweave.env"
+    env.write_bytes(env.read_text().encode("utf-16"))
+    code, text = cli(server, "backup")
+    assert code == 1 and f"{env} is not UTF-8 text" in text and "save it as UTF-8 without BOM" in text
+
+
 @pytest.mark.parametrize("content", [None, b"SW_IMAGE=\xff\n"])
 def test_a_dotenv_file_that_cannot_be_read_is_no_matter(tmp_path, monkeypatch, content):
     monkeypatch.setenv("SW_IMAGE", "signalweave:1-abc")

@@ -505,6 +505,15 @@ def test_a_late_older_report_stops_the_editing_until_the_next_report(site):
     assert not uncertain(site) and previous(site) == ["Drive", "Porch"]
 
 
+def test_a_report_with_fewer_zones_is_not_put_back_before_it_is_all_here(site):
+    """The others may be on their way, and Revert would take them away."""
+    site.report(60, "Porch", "Drive")
+    site.report(1, "Drive")
+    assert previous(site) is None
+    site.ok(0)  # a node delivers in order: Porch is gone
+    assert previous(site) == ["Drive"]
+
+
 def test_a_late_report_that_says_the_same_changes_nothing(site):
     site.report(60, "Porch", "Drive")
     site.report(90, "Porch", "Drive", arrived=50)
