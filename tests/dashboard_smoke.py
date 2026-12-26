@@ -2304,12 +2304,13 @@ def preview_editor(page, tab, signed_out: list[bool]) -> None:
 
     # two refreshes at once, the newer one's frame arriving first: the older frame must not replace it
     mode[0] = "hold"
-    refresh()
-    refresh()
-    for _ in range(50):
-        if len(held) >= 2:
-            break
-        page.wait_for_timeout(100)
+    # one after the other: a refresh that is overtaken before it asks for its frame never asks (see `Superseded`)
+    for count in (1, 2):
+        refresh()
+        for _ in range(150):  # up to 15 s, as in `settle`
+            if len(held) >= count:
+                break
+            page.wait_for_timeout(100)
     # (a third is the 10 s timer's refresh, if it fired meanwhile: the last request is still the newest)
     check("preview editor: two preview requests are in flight", len(held) >= 2, len(held))
     if len(held) >= 2:
