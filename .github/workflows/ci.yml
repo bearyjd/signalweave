@@ -76,6 +76,22 @@ jobs:
       - run: PATH="$HOME/pc/bin:$PATH" XDG_RUNTIME_DIR="/run/user/$(id -u)" SW_SMOKE_LOG="$PWD/upkeep.log" tests/server_upkeep_smoke.sh
       - if: failure()   # synthetic data and throwaway accounts only
         run: tail -n 400 upkeep.log
+  offline:   # only making the bundles downloads; the rest runs in a network that leads nowhere, and counts what tries to leave
+    runs-on: ubuntu-latest
+    timeout-minutes: 40   # the script gives itself 10 and 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: { fetch-depth: 0 }   # a bundle has the whole history
+      - run: python3 -m venv ~/pc && ~/pc/bin/pip install -q podman-compose==1.5.0 && podman --version
+      - run: sudo apt-get install -yq --no-install-recommends slirp4netns nftables python3-venv
+      - run: |   # as in the job above
+          if [ -e /etc/apparmor.d/mosquitto ]; then
+            printf 'signal (receive) peer=crun,\nsignal (receive) peer=podman,\n' | sudo tee -a /etc/apparmor.d/local/mosquitto
+            sudo apparmor_parser -r /etc/apparmor.d/mosquitto
+          fi
+      - run: PATH="$HOME/pc/bin:$PATH" PY=/usr/bin/python3 SW_SMOKE_LOG="$PWD/offline.log" tests/offline_smoke.sh
+      - if: failure()   # synthetic data and throwaway accounts only
+        run: tail -n 400 offline.log
   postgres:   # four parts at once: as one it takes over half an hour here
     runs-on: ubuntu-latest
     timeout-minutes: 45

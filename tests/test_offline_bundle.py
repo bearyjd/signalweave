@@ -525,3 +525,27 @@ def test_what_a_mac_adds_is_told_as_that(folder, tmp_path):
 def test_the_start_text_says_what_a_pi_needs_before_the_trip(folder, tmp_path):
     text = (made(tmp_path).path / ob.START).read_text()
     assert "sudo apt install python3-venv" in text and "pi_deploy.py check --host" in text
+
+
+def test_the_clone_of_the_guide_does_not_ask_the_network_for_the_name_of_the_computer(tmp_path):
+    """git writes down who moved a folder. Without an address it makes one, and asks DNS for the computer's name."""
+    root = Path(ob.__file__).parents[1]
+    texts = (root / "docs/INSTALL.md").read_text(), Path(ob.__file__).read_text()
+    lines = [line.strip() for text in texts for line in text.splitlines()
+             if "git clone" in line and "source.bundle ~/signalweave" in line]
+    assert len(lines) == 3
+    clean = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def git(*words, **env):
+        subprocess.run(["git", *words], check=True, capture_output=True, env=clean | env)
+    git("init", "-q", str(tmp_path / "source"))
+    who = {f"GIT_{x}_{y}": "a@b" for x in ("AUTHOR", "COMMITTER") for y in ("NAME", "EMAIL")}
+    git("-C", str(tmp_path / "source"), "commit", "-q", "--allow-empty", "-m", "one", **who)
+    git("-C", str(tmp_path / "source"), "bundle", "create", str(tmp_path / "source.bundle"), "HEAD")
+    for number, line in enumerate(lines):
+        options = line.split("git clone ")[1].split(" ~/")[0].split()
+        here = tmp_path / f"clone{number}"
+        git("clone", "-q", *options, str(tmp_path / "source.bundle"), str(here))
+        git("-C", str(here), "checkout", "-q", "-B", "main")  # as the later commands: the folder keeps the address
+        written = (here / ".git/logs/HEAD").read_text().splitlines()
+        assert len(written) == 2 and all("<signalweave@localhost>" in entry for entry in written)
