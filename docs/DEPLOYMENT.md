@@ -639,8 +639,8 @@ You do not have to find out first what the thief did. Do these steps in this ord
    podman exec -it signalweave_api_1 python -m signalweave_api.users only-admin 'NAME'
    ```
 
-   If your name has an apostrophe in it, put it in double quotes: `"o'x"`. The command asks for the new password twice, and says "the only one who can sign in". If it also says ATTENTION, there was no account of this name: look at the spelling, and do it again with the right name. If it says that nothing was
-   changed, do it again until it says the first. From that moment every other password, every session and every API token is worthless, all at once. You are an admin, whatever the thief made of your account. Your second step is off and nobody has to have one, because a thief may have set
+   If your name has an apostrophe in it, put it in double quotes: `"o'x"`. The command asks for the new password twice, and says "the only one who can sign in". If it also says ATTENTION, there was no account of this name. Look at the spelling, and if it was wrong do it again with the right name; if it was right, the thief had deleted your account, and you go on with the new one.
+   If it says that nothing was changed, it says why: do what it says. If the accounts are "in use", `podman restart signalweave_api_1` and do it again at once. From that moment every other password, every session and every API token is worthless, all at once. You are an admin, whatever the thief made of your account. Your second step is off and nobody has to have one, because a thief may have set
    them up. The other accounts keep their roles and places, and wait for a new password from you.
 2. **Sign in, and go through the list of accounts** under **Admin, Sign-in and accounts**:
    - **Delete** the accounts that you do not know (**Change...**, *Delete the account*).
@@ -664,7 +664,7 @@ podman exec signalweave_api_1 python -m signalweave_api.users places NAME       
 podman exec -it signalweave_api_1 python -m signalweave_api.users add NAME --given --role viewer  # a new password, and the role that it should have
 ```
 
-Steps 3 to 5 need the dashboard. If somebody keeps you out with wrong tries, let only your own computer reach its port until you are done (a rule in the firewall, or `SW_API_BIND`).
+Steps 3 to 5 need the dashboard. If somebody keeps you out with wrong tries, let only your own computer reach its port until you are done, with a rule in the server's firewall.
 
 **A backup from before step 1 has the old passwords**, the thief's too. If you restore one, do step 1 again before anybody can reach the server.
 

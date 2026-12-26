@@ -12,6 +12,7 @@ viewer that was not), `--remove` takes one away, `--limited` only limits it, and
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import os
 import shlex
@@ -141,18 +142,19 @@ def only_admin(store: AuthStore, a: argparse.Namespace) -> None:
         n = Accounts(store).only_admin(a.name, new_password(twice=True), record=done.extend)
     except ValueError as exc:
         sys.exit(f"{exc}. Nothing was changed.")
+    said = []
     if n.get("new"):
-        with store._db() as db:
-            alike = names.like(db, a.name)
-        print(f"ATTENTION: there was no account {a.name}, so it was made now."
-              + (f" It looks like {alike}, which is shut out like all others." if alike else "")
-              + " If you meant another one, do this again with its name.")
-    print(f"{a.name} is an admin with the new password, and the only one who can sign in. It sees everything and has "
-          "no second step, and nobody has to have one now.",
-          f"The other accounts ({n['accounts']}) keep their roles and places. Nobody can sign in to them until you "
-          "give them new passwords.",
-          f"All sessions ({n['sessions']}) and API tokens ({n['tokens']}) have ended.",
-          sep="\n", flush=True)  # it is done, and the record can take a while
+        alike = " and ".join(n["alike"])
+        said.append(f"ATTENTION: there was no account {a.name}, so it was made now. "
+                    + (f"Its name looks like that of {alike}, shut out like all others. " if alike else "")
+                    + "If you meant another one, do this again with its name.")
+    said += [f"{a.name} is an admin with the new password, and the only one who can sign in. It sees everything and "
+             "has no second step, and nobody has to have one now.",
+             f"The other accounts ({n['accounts']}) keep their roles and places. Nobody can sign in to them until you "
+             "give them new passwords.",
+             f"All sessions ({n['sessions']}) and API tokens ({n['tokens']}) have ended."]
+    with contextlib.suppress(OSError):  # nobody reads it any more: the record is needed all the more
+        print(*said, sep="\n", flush=True)  # it is done, and the record can take a while
     print(recorded(a.core_db, *done),
           f"Next: sign in as {a.name}, delete the accounts that you do not know, compare the roles and places of the "
           "others, and give them new passwords. The same here: `second-steps` lists the accounts, `delete NAME`, "

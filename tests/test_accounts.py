@@ -649,8 +649,9 @@ def test_only_admin_and_a_name_that_was_not_meant(site, monkeypatch, capsys, tmp
     assert not SecondStep(AuthStore(empty)).accounts()[1]
 
     said = run("Ada")
-    assert said.startswith("ATTENTION: there was no account Ada") and "It looks like ada" in said
+    assert said.startswith("ATTENTION: there was no account Ada") and "looks like that of ada," in said
     assert site.audited("account.only_admin")[-1][1]["new"] is True
+    assert "looks like that of Ada and ada" in run("ADA")
     said = run("zoe")
     assert "ATTENTION" in said and "looks like" not in said
     said = run("ada")  # the way out
@@ -668,6 +669,16 @@ def test_only_admin_says_that_it_is_done_before_it_waits_for_the_audit_log(site,
         said = on_the_server(monkeypatch, capsys, site, "only-admin", "ada")
     assert "perhaps it is not there. The change is made" in said and "Next: sign in as ada" in said
     assert works(site.login("ada", password=MINE).client)
+
+    class Closed(io.StringIO):  # as `| true` or a connection that ended leave it
+        def write(self, _text):
+            raise BrokenPipeError
+    records = len(site.audited("account.only_admin"))
+    with monkeypatch.context() as gone:
+        gone.setattr(sys, "stdout", Closed())
+        with pytest.raises(BrokenPipeError):  # of the last words
+            on_the_server(gone, capsys, site, "only-admin", "ada")
+    assert len(site.audited("account.only_admin")) == records + 1
 
     def locked(*_a, **_k):
         raise sqlite3.OperationalError("database is locked")

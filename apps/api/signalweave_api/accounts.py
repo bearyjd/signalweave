@@ -128,13 +128,13 @@ class Accounts:
             if not rehearse:
                 record([("account.signed_out", {"user": name, "sessions": ended})])
 
-    def only_admin(self, name: str, password: str, *, record: Record = lambda records: None) -> dict[str, int]:
+    def only_admin(self, name: str, password: str, *, record: Record = lambda records: None) -> dict:
         """For the day on which a password was stolen, from the command only: after this one transaction nothing that
         anybody knew or had opens anything but `password`, and no request that is under way can change that, because
         each looks at its session again as it writes. `name`, new or not, is an admin that sees everything, without a
         second step (a thief may have set it), and nobody has to have one. Every other account keeps its role, places
         and second step, and waits for an admin to give it a password. Returns how many `accounts` wait, and how many
-        `sessions` and `tokens` ended, with `new` if the account was not there."""
+        `sessions` and `tokens` ended; if the account was not there, `new` and the names that look `alike`."""
         if len(name) > names.LONGEST:  # an older command could make one
             raise ValueError(f"nobody can sign in with a name of more than {names.LONGEST} characters. Take another")
         with self._writing(lambda db: None, False) as db:
@@ -167,7 +167,7 @@ class Accounts:
             db.execute("INSERT OR REPLACE INTO sign_in_rules VALUES ('second_step', 'nobody')")
             done = {"accounts": len(others), **ended, **({} if name in there else {"new": True})}
             record([("account.only_admin", {"user": name, **done})])
-        return done
+        return {**done, "alike": [] if name in there else [n for n in others if names.look(n) == names.look(name)]}
 
     def own(self, name: str, password: str, session: str, *, record: Record = lambda records: None) -> str | None:
         """See `AuthStore.renew`."""
