@@ -309,12 +309,13 @@ function listLines() {
 }
 
 function dropPreview() {  // no frame to show or to draw behind the editor
+  const had = previewUrl || detBoxes.length;
   URL.revokeObjectURL($("#preview").src);
   $("#preview").removeAttribute("src");
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = null;
   detBoxes = []; detGen++;
-  if (zoneDraft) showDraft();
+  if (zoneDraft && had) showDraft();  // else nothing changes, and the map must not be drawn anew under somebody's hand
 }
 
 function showDraft() {
