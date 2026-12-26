@@ -100,8 +100,8 @@ def test_a_refused_revert_raises_push_refused_like_any_refused_push(core):
 
 def test_the_result_words_are_a_closed_list():
     assert set(PUSH_RESULTS) == {"applied", "refused", "no_answer", "timed_out", "replaced"}
-    assert set(REVERT_REFUSALS) == {"not_found", "not_applied", "no_previous", "already_reverted", "superseded",
-                                    "other_choice"}
+    assert set(REVERT_REFUSALS) == {"not_found", "not_applied", "no_previous", "version", "already_reverted",
+                                    "superseded", "other_choice"}
     for text in [*PUSH_RESULTS.values(), *REVERT_REFUSALS.values()]:
         assert "{" not in text and text[0].isupper()
 

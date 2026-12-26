@@ -207,6 +207,9 @@ widen collection beyond what the node's owner set up on the node:
 **Widened by ADR-0031** (experimental, only for a node whose installer asked for it): a command may also choose, by name,
 between settings that were prepared on the node.
 
+**Widened by ADR-0037** (experimental, only for a node installed with `--remote-updates`): a command may also name the version of the
+software that the node changes to, out of those that are already on it.
+
 **Cost of reversing.** Low for the code (delete the key files); the protocol is versioned (`v`).
 **Residual risk.** Whoever holds an admin session can turn provisioned sensors on or off. The key per node
 is shared with core, so a compromise of core can sign commands. A stolen node password can publish a false
@@ -851,7 +854,8 @@ commands per node, so the window in which a command can be republished is not le
 were allowed, would open the very hole above. A revert is therefore queued like any push: a fresh sequence number,
 a fresh expiry, a fresh signature, an audit record `node.command.queued` naming the sequence number it undoes
 (`reverts`) and its own `node.command.result`. Its settings are the values the node had before the push: its last
-report, overlaid with its own applied commands that the report may not show yet. A command still waiting is
+report, overlaid with its own applied commands that the report may not show yet (lines: not if the command had run out before that report,
+ADR-0038 item 10). A command still waiting is
 never overlaid: it may be refused or expire, so a push queued while an earlier one on the same sensors waits has no
 `previous` and cannot be reverted (`previous`, captured when the push is queued and kept with the command: adapter on/off, or the camera's property
 zones as last reported; never a mask). Revert goes through the same validation, the same admin-only route and the
@@ -1937,6 +1941,74 @@ A clock that is set back while somebody is in view can still lose an exit, as be
 
 **Cost of reversing.** Low: compare with the last box only, and raise the version again. Nothing is stored.
 
+### ADR-0037: A node changes to a version that is already on it, and comes back by itself
+Built (2026-12-24), experimental, off by default. **Widens ADR-0010**, so the owner should agree before it is merged. Tested with a stand-in for
+systemd; **never run on a Raspberry Pi**.
+
+**Context.** A new version of a node, and the way back, needed a terminal (ROADMAP.md, item 3). A node that does not come back after an update
+is out of reach for the dashboard, so the change has to undo itself.
+
+**Decision.**
+1. *Off unless the node was installed with `--remote-updates`*, which needs its command key. It stays on until `--no-remote-updates`. Without it the
+   node reports no version, takes no such command, and has no second unit.
+2. *Nothing is downloaded.* A person brings a version from a terminal (`--stage-only`) and it is only stored. The dashboard can name that one or the one
+   before. A command is `{"release": {"from", "to"}}`, alone, each `src-` and 12 hex digits. `pi_deploy.py` makes that name from a checksum; a name that a person
+   gives with `--release` is not compared with the content. It names both ends, so one that comes late, or
+   twice, does nothing.
+3. *A second user unit carries it out*, `signalweave-switch-<node>`: the node cannot replace itself. The node writes `switch.json` and starts
+   that unit, which runs a copy of the working version's own installer. The main unit is unchanged to the byte. The unit has the rights the node's
+   account has already, and it runs at each start of the machine to finish what was cut off.
+4. *While the new version is tried, `current` stays at the one that worked.* That the other is on trial says a small file in the account's directory in memory
+   (`XDG_RUNTIME_DIR`), with the number of this start of the machine. So the way back needs no write to the disk, which can be full or read-only by then: the file
+   is deleted and the unit started again. After a reboot in the middle of it the old version starts by itself. `current` moves only when the new one has proved itself. How far it is, is in
+   `switch.json`: `asked`, `trying`, `delivered`, `done`, or `returning`, `went_back`. After a kill it goes on from there. A version that is
+   interrupted twice is given up, and one that a reboot interrupted at once. An account without such a directory is refused.
+   *If the second unit is told to stop* (SIGTERM, SIGINT or SIGHUP), systemd takes that for a clean end and would start nothing again. So it ends the trial, orders
+   systemd to start the node, and ends; it does not wait, because systemd first lets a unit end that is being stopped. The node then starts that unit again, which finishes the way back.
+   A new version that was confirmed already stays. The same holds for a person's command that ends a switch and is cut off.
+   *A person who stops the node itself during a trial* ends the trial, and the old version is started: from here that looks the same as a version that ended by itself. To keep it
+   stopped, stop it again afterwards.
+5. *A version is good once the server has confirmed an event that this version made*, within five minutes by the monotonic clock, *and the same process has gone on
+   running for 30 seconds*. That it is the same process, and which version it is, is asked before and after the queue is read. The queue numbers its events, so
+   "made since the switch" is a higher number. The plan had the time of the confirmation: a Pi without a clock battery can start with a wrong time,
+   and an old confirmation would then have passed for a new one. The number is read after the old version has ended, so what that one still told
+   while it stopped (`last_events`) is below it: the new version sends it, but it proves nothing. (That a stop puts it into the queue is new for every node, with or without `--remote-updates`.) If the program stops during that time, or if the queue is
+   set aside as damaged and its numbers begin again, the old version comes back at once.
+6. *Only between versions that read the same files*: each has a number (`STATE_FORMAT`), raised when a file changes its meaning or an older version would ignore
+   a setting that limits what is collected. Others need the terminal, where a person sees what happens. It is 2 since the lines (ADR-0038): a version
+   before them drops the lines from `remote.json` at its next command, also the empty list that took away those of `edge.toml`, and they would be counted again later.
+7. *Before each start of the new version* its `STATE_FORMAT`, the checksum of the Python and JSON source files of both versions and the `edge.toml` are checked, also when the switch goes on after an
+   interruption. The installed packages are not covered. A new version with other files among its sources, such as a compiled module, is refused.
+   If a check fails, the old one stays or comes back. The installer that carries it out is checked before the node says "applied", and a switch that has not begun after five
+   minutes is given up. Until then the node asks systemd for the second unit once a minute: one refusal can be a busy moment.
+8. *Settings.* `edge.toml` is not touched. If the new version did not work, a prepared choice that fell back in the crash is on trial again. Nothing else in `remote.json` is put
+   back, so a sensor that was switched off meanwhile stays off. If that file is gone, it comes back as it was seen last: it is read every two seconds during the trial. So what was switched off since stays
+   off, and a command that was answered since is not accepted again (one from the last two seconds could be). The number of the last command is believed only up to a day after the
+   switch was asked for, because a command lives no longer: a number that a broken version made up would have the node refuse every new one. Only a command
+   changes what is on or off: whatever was off before the trial or during it is off afterwards, unless that number has gone up so and the sensor is now on by name, whether the file is gone or a broken version
+   rewrote it. Commands at a terminal have to wait during a switch and do not write this file. Nothing else is corrected in a file that is still there, also not a number that is too high. The record of crashes is cleared at each change, or the node would wait up to
+   five minutes before it starts the other version.
+9. *In the API*: admins only, the password again (and a code, with a second step: ADR-0034), audited, and only what the node has reported. Shut to API tokens (ADR-0033). A switch that waits is dropped when an "off" goes ahead of
+   it, and is not sent again by itself. "Applied" means that it has begun; how it ended is in the node's next report.
+
+10. *Together with installs that are received and cleared* (ADR-0039). Until a switch is finished, both its versions count as in use: they are not cleared, not counted as room and
+   not made again, also in the seconds in which the unit was killed and nobody holds the lock. `--stage-only` is refused then, because it can hold the lock for minutes while the node
+   is stopped; any other command of a person ends the switch first. A version gets the mark `ran` when it has proved itself, not when it is tried. So one that failed can be made again, if it is
+   damaged or has files that did not come with it, and is offered as before. The offer (`staged`) is taken away before the version is deleted and comes back when it is whole.
+   An install hands its lock to each program that it starts; a switch does not, because one that hangs would keep the next run of the unit waiting. Whether the sources are whole is asked in one
+   way everywhere: the checksum in the version's record.
+
+**Rejected.** Switching inside the node's own process: it would have to survive its own end. A change of the main unit (`OnFailure=`): existing installs would differ. Downloading a
+version: it needs a signing key and a source, which is a decision of the owner.
+
+**Limits.** "It delivers" is all that is checked: a version that counts wrongly passes. A node that cannot reach the server for those five minutes goes back
+although nothing is wrong with the version. So does one with so many waiting events that the first new one is not confirmed in time. During the switch nothing is
+collected for some seconds, and longer if the new version does not start. A damaged queue ends the switch.
+If the disk takes no writes at all, the old version runs, but the journal cannot say so: the dashboard shows "Switching" until there is room again. A kill in the moment between two
+steps can end a switch that nothing was wrong with ("interrupted"); it can be asked for again.
+
+**Cost of reversing.** Low: `--no-remote-updates` on each node, then drop `software.py`, the switch part of the installer, the event and the card.
+
 ### ADR-0038: Somebody counts at a line once they are clearly on its other side
 
 **Accepted** (2026-12-24), experimental: nothing is counted until somebody defines a line. Item 6 of the roadmap, first part (node, protocol, core, API). Builds on ADR-0010,
@@ -1953,7 +2025,9 @@ the line or turn back on it. And near a masked place a wrong lower edge would te
    of that step.
 3. *Joins and splits* (ADR-0036): what a track has seen of a line belongs to the track. While the tracker is guessing, it holds the sightings back and gives them to the rule
    afterwards, so a passage is told late but once, with the right time. After a fault of the tracker, a stop or a new line the count begins anew: what was under way is lost, not
-   told twice.
+   told twice. But a restart, and so a switch of version (ADR-0037), can also add a false passage, mostly where legs are hidden or a step ends just over the line, because
+   the new tracker does not know how high the person was before. A reviewer stopped the count at 11,402 moments (made-up tracks, 8 pictures a second, "hard"): after 306 stops
+   more was counted than without the stop, and in 305 of them more than really happened.
 4. *Legs.* Legs that go out of sight, or come into it, move the lower edge over the line though nobody walked. So the box on the new side is compared with the box on the old side:
    from one sighting to the next, and once more, by the mean of the last clear ones on each side, when the new side settles or the track ends. If the height changed by a quarter or
    more, and the height divided by the width did so too in the same direction, and the feet would still be on the old side with the height that goes with the width, nobody passed.
@@ -1984,7 +2058,7 @@ the line or turn back on it. And near a masked place a wrong lower edge would te
    visits, with nothing watched and `no_camera`. The other way round, if a line becomes a zone of the same name, viewers still get the old passages: the name is shown to them now. Viewers are not told when a line was drawn: for the time before it they read 0.
 9. *The version of the camera stays 0.0.3*: no count without a line moves.
 10. *The editor* (`static/lines.js`) offers a line only for a camera that says how many it has, 0 included (`GET /api/lines/cameras`). It cannot tell "no lines" from "too old" by
-    anything else: a node does not send its version, and the version of the camera did not change. For the comparison of two reports a count of 0 is the same as none, so the zones
+    anything else: only a node with `--remote-updates` names its version (ADR-0037), and that is a checksum, which does not say what it can. The version of the camera did not change. For the comparison of two reports a count of 0 is the same as none, so the zones
     stay certain over an update. It is an event of its own because an older core refuses a whole event with a field it does not know: a new field in `node.status` or
     `sensor.adapter` would lose that whole report, and this loses only itself. Only what was changed is sent, so a node that is too old still takes zones.
     The change replaces all lines or zones, so it may only start from what is known. `GET /api/zones/drawn` gives the editor what one camera has, with a stamp for zones and one
@@ -2001,6 +2075,10 @@ the line or turn back on it. And near a masked place a wrong lower edge would te
     *One's own change without an answer* is what the editor starts from: it shows it and says so. Two windows of one person are therefore told apart too: the second is refused.
     The report of a change comes before the node's answer to it, so a change is waiting or reported, never neither. All this holds for zones as well, which had the same holes.
     A client that sends no stamps is served as before.
+    *A switch of the node's version* (ADR-0037) changes none of this. It is no change of zones or lines, so it leaves none waiting, and whichever version runs in the end
+    reports what the camera has at its start. A version from before this item says nothing of a camera without lines, so none can be drawn there until it is updated. One from
+    before the lines, which only a terminal can go back to, loses them: a draft from before is refused then, and Revert puts back
+    what the camera reported, not lines whose command had run out before that report.
     *On the map* "in" and "out" are texts of their own, each with its whole box on its side of its line, off every arrow, line and other text. The map shows one camera at a
     time, because two pictures have no place in common; its choice is that of the editor and the walk test too. They are placed for all lines of the map together: an arrow
     touches no other line, the word nearest to its head is its own "in", and each word is nearer to its own arrow than to any other. An arrow and its "in" come together or not
@@ -2138,7 +2216,7 @@ walks towards the zone is missed more often than who comes from it: what was see
 
 **Rejected.** *Leave out only a foot that is in the zone:* see above. *Tell of a passage at the step over the line:* who sways on it counts again and again. *A `track_id` in the
 event:* it would tie the passage to a visit, and nothing needs it. *In minus out as "inside":* every miss stays in that sum. *A version number of the
-node, to tell which can count at lines:* more than the question needs, and a motion camera of a new node cannot either. (A report of no lines from every camera was rejected here at
+node, to tell which can count at lines* (that of ADR-0037 is a checksum, and most nodes do not send it)*:* more than the question needs, and a motion camera of a new node cannot either. (A report of no lines from every camera was rejected here at
 first, because an older core refuses it. It is what the editor goes by now: one refused event an hour, and no figure changes, tried with the core of before ADR-0038.)
 
 **Limits.** Made-up boxes are not a detector. Who is first seen just before the line, is out of sight for longer than the tracker waits, or passes in under about 2 s is missed. At
