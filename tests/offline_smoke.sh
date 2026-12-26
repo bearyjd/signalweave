@@ -351,14 +351,14 @@ confirmed() {  # what the nodes were told is stored, kept over the whole run: a 
   local n folder state
   for n in "${nodes[@]}"; do
     state=$(on nodes podman inspect -f '{{.State.Running}}' "$(cid nodes "$P-$n" edge)")
-    if [ "$state" = true ]; then sent "$n" > "$W/log/sent-$n"
+    if [ "$state" = true ]; then sent "$n" > "$W/log/sent-$n" || return 1   # a node that just began has no queue yet
     else  # stopped: a copy of its queue
-      folder=$(mktemp -d "$W/tmp/queue.XXXXXX"); on nodes podman cp "$(cid nodes "$P-$n" edge):/data/." "$folder" > /dev/null
+      folder=$(mktemp -d "$W/tmp/queue.XXXXXX"); on nodes podman cp "$(cid nodes "$P-$n" edge):/data/." "$folder" > /dev/null || return 1
       python3 -c "import json,sqlite3,sys;print(json.dumps(sqlite3.connect(sys.argv[1]).execute('select event_id, outcome, sent from spool').fetchall()))" \
-        "$folder/spool.db" > "$W/log/sent-$n"
+        "$folder/spool.db" > "$W/log/sent-$n" || return 1
     fi
     python3 -c "import json,sys;[print(i) for i, outcome, sent in json.load(sys.stdin) if sent and outcome in ('accepted', 'duplicate')]" \
-      < "$W/log/sent-$n" >> "$W/log/told-$n"
+      < "$W/log/sent-$n" >> "$W/log/told-$n" || return 1
     sort -u -o "$W/log/told-$n" "$W/log/told-$n"
   done
 }
@@ -394,8 +394,8 @@ all_there() {  # <when>: each node makes something new and is told that it is st
   # is missing, and nothing tried to leave
   local n since old end=$((SECONDS + 120)); since=$(date -u +%Y-%m-%dT%H:%M:%S)
   while :; do
-    confirmed; old=
-    for n in "${nodes[@]}"; do fresh "$n" "$since" || old=$n; done
+    old="a node"; ! confirmed 2> "$W/log/queue" || old=
+    [ -n "$old" ] || for n in "${nodes[@]}"; do fresh "$n" "$since" || old=$n; done
     [ -n "$old" ] || break
     [ $SECONDS -lt $end ] || die "$1: nothing that $old made since $since is stored and confirmed"
     sleep 2
