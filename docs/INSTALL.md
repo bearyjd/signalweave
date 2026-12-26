@@ -556,7 +556,7 @@ between the two.
 
 **Experimental.** For an amd64 (x86_64) computer with rootless podman. What was tried: the images of a bundle were made, loaded into
 an empty podman and given their names, on one computer. A start on a computer without a network was not tried yet. [Updating](#update-a-server-without-internet) and
-[restoring](#restore-a-server-without-internet) from a bundle were tried only in tests with a simulated podman.
+[restoring](#restore-a-server-without-internet) from a bundle were tried with real images on that computer, also with a version and a broker that fail, a cut in the middle and a restore into an empty podman. That computer had a network, but podman's way to the registries was blocked.
 
 **Before the computer goes where there is no internet:** it needs `git`, `openssl`, `podman`, `podman-compose` and Python 3.11 or later
 from its own system. They are not in the bundle.
