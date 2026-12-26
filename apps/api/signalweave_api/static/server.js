@@ -19,6 +19,7 @@ const SERVER_WHY = {
   failed: "a step did not work. The log on the server says which",
   unhealthy: "the new version did not work",
   interrupted: "the server was cut off or stopped meanwhile",
+  unwritten: "it is done, but the server's disk did not take a note of that, so a restart of the machine would undo it. Make room there",
 };
 const SERVER_DID = { backup: "The backup", upgrade: "The switch to the prepared version", back: "The way back" };
 const SERVER_ENDED = {

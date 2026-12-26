@@ -61,6 +61,8 @@ class Machine(Quick):
             self.unit_runs = "restart" in cmd or self.unit_runs and "disable" not in cmd
             return (1, "Failed to connect to bus") if self.fail.get("systemctl") else (0, "")
         if cmd[:2] == ["podman", "inspect"] and "Dependencies" in cmd[3]:
+            if ".Dependencies" in self.fail:
+                return self.fail[".Dependencies"](self)
             service = cmd[-1].rpartition("-")[0]
             return 0, json.dumps([self.services[s]["id"] for s in self.needs.get(service, ()) if s in self.services])
         got = super().run(cmd, *args, **kw)
@@ -368,7 +370,9 @@ def test_a_service_without_a_container_does_not_hold_the_others_up(server):
     server.power()
     del server.services["edge"]
     one = turns(server, 3)
-    assert up(server) == {"mqtt", "core", "api"} and not one.starting and "Without a container" in log(server)
+    assert up(server) == {"mqtt", "core", "api"} and one.starting
+    turns(server, 40, one)
+    assert not one.starting and "Without a container, so not started: edge" in log(server)
 
 
 def test_podman_that_does_not_answer_is_asked_again(server):

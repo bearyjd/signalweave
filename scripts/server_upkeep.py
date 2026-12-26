@@ -345,8 +345,9 @@ def kept(path: Path) -> dict:
 
 
 def journal(notes: Path) -> dict:
-    """How far the last command on this server got. `stage`: "stopped" (nothing else was done yet), "switching" (go back
-    to `backup`), "ended", or "person" (somebody has to look). One that is there and says nothing is for a person."""
+    """How far the last command on this server got. `stage`: "stopped" (nothing else was done yet, so start what `ran`),
+    "switching" (go back to `backup`), "ended", or "person" (somebody has to look). One that is there and says nothing
+    is for a person."""
     got = kept(notes / JOURNAL)
     if got.get("stage") in ("stopped", "switching", "ended", "person"):
         return got
@@ -365,7 +366,10 @@ def along(root: Path, env: dict[str, str], but: tuple[str, ...] = (si.IMAGE_KEY,
 
 
 class Upkeep:
-    by = ""  # for whom: "" is a person at a terminal, else the helper's word for it
+    by = ""        # for whom: "" is a person at a terminal, else the helper's word for it
+    task = ""      # what an admin asked for in the dashboard, if this is that
+    held = False   # whether the caller holds the lock of the settings file
+    sound = False  # whether the server was found healthy, as one version: what was cut off before that is settled
 
     def __init__(self, host: Host, out, *, project: str, env_file: Path, root: Path = ROOT, wait_s: float = 180,
                  dry: bool = False):
@@ -402,6 +406,8 @@ class Upkeep:
         self.notes = state_dir(host, project)       # where a helper looks, if this server has one
         self.left: dict = {}                  # the journal of the command before
         self.noted: dict = {}                 # what this command wrote there
+        self.unsaved: dict = {}               # what it had to write there at the end and could not
+        self.finished = False                 # an upgrade: the new version runs, and it was looked at
 
     # -- talking ---------------------------------------------------------------------------------------
     def say(self, text: str) -> None:
@@ -666,6 +672,9 @@ class Upkeep:
     @contextmanager
     def alone(self, path: Path):
         """Two of these at once, or one and an init, would stop and start the server under each other."""
+        if self.held and path == self.env_file:  # by the helper, since before it decided on this command
+            yield
+            return
         try:
             with si.alone(path):
                 yield
@@ -805,20 +814,39 @@ class Upkeep:
     def begun(self, stage: str, **more) -> None:
         """Written before the step: after a power cut the helper has to know whether the containers of before can simply
         be started, or this server has to go back first."""
-        if self.dry or not (self.notes / HELPER).exists():
+        if self.dry or not (self.notes / HELPER).exists() or self.noted.get("stage") == "switching":
             return
         if not self.noted:
-            self.left = journal(self.notes)
+            self.left = {} if self.sound else journal(self.notes)
             if stage == "stopped" and unfinished(self.left):
                 return  # a backup does not end what an upgrade before it left
-        note = {"stage": stage, "by": self.by, "boot": self.host.boot(), "tries": self.left.get("tries", 0),
-                "along": along(self.root, self.env, WRITTEN), **more}
+        again = unfinished(self.left) and self.left.get("backup") == more.get("backup")
+        ran = {row[0] for row in self.before[0] if row[3] and row[0]} | set(self.left.get("ran", ()) if again else ())
+        note = {"stage": stage, "by": self.by, "asked": self.task, "boot": self.host.boot(), "ran": sorted(ran),
+                "tries": self.left.get("tries", 0) if again else 0, "along": along(self.root, self.env, WRITTEN),
+                **more}
+        before, self.noted = self.noted, note
         try:
             keep(self.notes / JOURNAL, note)
-        except OSError as exc:
+        except OSError as exc:  # it can be there all the same: `over` ends it
+            self.noted = before or note
             raise Stop(f"{self.notes / JOURNAL} could not be written: {self.reason_of(exc)} The helper needs "
                        "that after a power cut.") from exc
-        self.noted = note
+
+    def save(self, note: dict) -> bool:
+        """Whether the journal says that now, on the disk. On a full one: none says that nothing is left to do."""
+        try:
+            keep(self.notes / JOURNAL, note)
+            return True
+        except OSError:
+            if unfinished(note):
+                return False
+        try:
+            (self.notes / JOURNAL).unlink(missing_ok=True)
+            sync_dir(self.notes)
+            return True
+        except OSError:
+            return False
 
     def over(self, status: int) -> None:
         """How the command ended. One that a signal cut off can go on after the next start of the machine, which can be
@@ -826,18 +854,15 @@ class Upkeep:
         if not self.noted:
             return
         note = self.noted | {"stage": "ended", "status": status}
-        if status == 1 and unfinished(self.left):
+        if self.finished:
+            note["status"] = 0
+        elif status == 1 and unfinished(self.left):
             note = self.left  # that is still to be done
-        elif status == 3 and self.noted["stage"] == "switching":
-            if self.signals.came:
+        elif status == 3:
+            if self.signals.came or self.noted["stage"] == "stopped":  # the helper starts what ran, until it runs
                 return
             note["stage"] = "person"
-        try:
-            keep(self.notes / JOURNAL, note)
-        except OSError:  # a full disk; and what is done must not be undone after the next start
-            if not unfinished(note):
-                with contextlib.suppress(OSError):
-                    (self.notes / JOURNAL).unlink()
+        self.unsaved = {} if self.save(note) else note
 
     # -- stop and start --------------------------------------------------------------------------------
     def stop(self) -> None:
@@ -1410,6 +1435,7 @@ class Upkeep:
             if len({c["image_id"] for c in self.containers(*USING, "edge") if c["running"]}) > 1:
                 raise Stop("The containers of this server run different images, so there is no one version to go back "
                            "to. Nothing was changed. " + self.how_to_go_on(parent, env, bool(bundle)))
+            self.sound = True
             if not bundle:
                 self.nothing_to_download(env, self.go_online() + " Without internet: repeat this with --bundle and "
                                          "the folder of the bundle of this version.")
@@ -1553,6 +1579,13 @@ class Upkeep:
             self.say(f"  if it is not healthy: go back to {old}, with every event that was stored meanwhile")
             return 0
         if why is None:
+            self.finished = True
+            if self.noted and not self.save(self.noted | {"stage": "ended", "status": 0}):  # before anybody hears of it
+                raise NeedsPerson(
+                    f"The server runs {new} and is in order, but that could not be written to {self.notes / JOURNAL}. "
+                    f"AFTER THE NEXT START OF THIS MACHINE the helper would go back to {old}. Make room on that disk, "
+                    f"then: python3 scripts/server_helper.py install{self.same_flags()}\n"
+                    f"The backup from just before: {target}")
             self.say_if_edited()
             self.say(f"\nUpgrade complete. The server runs {new} and reports version "
                      f"{self.image_version(new) or 'unknown'}.\n  The backup from just before: {target}\n"
@@ -1754,6 +1787,7 @@ class Upkeep:
                 data = self.data_files(old)
                 if data is None:
                     raise Stop("The database files could not be looked at.")
+                self.begun("switching", backup=str(target))
                 self.change("put the snapshot in place", lambda: self.step("Putting it in place", self.box(
                     old, "python", "-c", PUT_IN_PLACE, WORK, *ready, mounts=[(self.volume, "/data", "rw")])))
                 for line in sum(ready.values(), []):
@@ -1761,6 +1795,7 @@ class Upkeep:
             if not self.dry:
                 self.say_steps_lost(old)
                 self.say_limits_lost(old)
+            self.begun("switching", backup=str(target))
             self.change(f"write the image {old} to {self.env_file}", lambda: self.set_image_back(
                 old, target, lambda: active and not self.moved_on(active) and (
                     data is None or self.data_files(old) == data)))
@@ -1966,7 +2001,7 @@ class Upkeep:
             if broker:
                 self.along[old], self.brokers[old] = before, broker
             self.need_space(source, self.room_for(self.probe(manifest["image_id"])), advice)
-            self.begun("switching", backup=str(source))
+            self.begun("stopped")
             with self.signals.held():
                 self.go_back(source, manifest, old, self.active())
                 self.signals.over = True  # done and verified

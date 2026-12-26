@@ -1,9 +1,13 @@
-"""The power goes, or the helper is killed, at each step in turn of a command of server_upkeep.py and of a request from
-the dashboard (ADR-0043). With the faked machine of test_server_helper.py. What was written counts as on the disk."""
+"""The power goes, the helper is killed, or the disk is full, at each step in turn of an upgrade, a way back and a
+backup, begun at the terminal or in the dashboard, and then of the helper that mends it (ADR-0043). A step is each call
+to podman, each line that is written and each change of a file. With the faked machine of test_server_helper.py. What
+was written counts as on the disk. All steps take about seven minutes, with SW_ALL_CUTS=1; else each fifth is taken."""
+import io
 import os
 import pickle
 import shutil
 import sys
+import traceback
 from pathlib import Path
 
 import pytest
@@ -11,6 +15,7 @@ import pytest
 pytest.importorskip("fastapi")
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).resolve().parents[1] / "scripts")]
 from test_server_helper import (  # noqa: E402, F401 - one is a fixture
+    Machine,
     base,
     cli,
     helper,
@@ -18,6 +23,7 @@ from test_server_helper import (  # noqa: E402, F401 - one is a fixture
     machine,
     state,
     turns,
+    up,
     upgrade,
 )
 from test_server_requests import (  # noqa: E402, F401
@@ -32,129 +38,258 @@ from test_server_requests import (  # noqa: E402, F401
     records,
     upgraded,
 )
-from test_server_upkeep import NEW, OLD, backups, do, image_in_use, no_real_fsync, ready  # noqa: E402, F401
+from test_server_upkeep import NEW, OLD, backups, do, image_in_use, no_real_fsync, ready, su  # noqa: E402, F401
 
 pytestmark = pytest.mark.sqlite_only(reason="the server commands refuse PostgreSQL")
+APART = 1 if os.environ.get("SW_ALL_CUTS") == "1" else 5
 
 
-def cut_at_every_step(tmp_path, base, prepare, args, full=True):  # noqa: F811
-    """(host, whether it was cut) as the disk and podman's own notes are after the power went at each step in turn."""
-    for at in range(1, 1000):
-        h = machine(tmp_path / f"run {at}", base, full)
-        assert cli(h, "install")[0] == 0
-        prepare(h)
-        turns(h, 1)
-        h.cut, h.at = at, 0
-        h.step = 0
-        pid = os.fork()
-        if not pid:
-            try:
-                do(h, *args(h))
-            finally:
-                os._exit(0)
-        code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
-        if not code:
-            assert at > 40, "the steps are not counted"
+class Disk:
+    """In a process that ends soon: every change of a file is a step too, and the change number `at` is refused, or that
+    one and all after it. Removing always works."""
+    off = failed = False
+
+    def __init__(self, h, at, stays_full):
+        self.h, self.at, self.stays_full, self.writes = h, at, stays_full, 0
+        for module, name in ((os, "open"), (os, "mkdir"), (os, "fsync"), (os, "replace"), (os, "chmod"), (os, "unlink"),
+                             (io, "open"), (su.init_secrets.tempfile, "mkstemp")):
+            setattr(module, name, self.change(name, getattr(module, name)))
+
+    def change(self, name, real):
+        def call(*args, **kw):
+            how = args[1] if name == "open" and len(args) > 1 else ""
+            reads = name == "open" and not (how & os.O_CREAT if isinstance(how, int) else set(how) & set("wax+"))
+            if self.off or reads or name == "mkdir" and os.path.isdir(args[0]):
+                return real(*args, **kw)
+            if name != "fsync":
+                self.h.tick()
+            if name != "unlink":
+                self.writes += 1
+                if self.at and (self.writes == self.at or self.stays_full and self.writes > self.at):
+                    self.failed = True
+                    raise OSError(28, "No space left on device")
+            return real(*args, **kw)
+        return call
+
+
+def theirs(name):
+    def call(self, *args, **kw):  # what podman and its containers write is not the subject here
+        before, self.disk.off = self.disk.off, True
+        try:
+            return getattr(Machine, name)(self, *args, **kw)
+        finally:
+            self.disk.off = before
+    return call
+
+
+class Apart(Machine):
+    """The machine in a process that ends soon."""
+    run, box, small = (theirs(n) for n in ("run", "box", "small"))
+
+    def free_bytes(self, path):
+        return 1 << 40
+
+
+def apart(h, act, cut=0, full=0, stays_full=False):
+    """Do that in a process of its own. True if it ended at the step `cut`, or if the write number `full` was refused.
+    `h` is then as the disk and podman's notes are."""
+    pid = os.fork()
+    if not pid:
+        code = 1
+        try:
+            h.__class__, h.cut, h.step = Apart, cut, 0
+            h.__dict__.pop("free_bytes", None)
+            Apart.disk = Disk(h, full, stays_full)
+            act(h)
+            h.disk.off = True
+            with open(h.tmp / "at the cut", "wb") as f:
+                pickle.dump({k: v for k, v in vars(h).items() if k != "interrupted"}, f)
+            code = 7 if h.disk.failed else 0
+        except BaseException:
+            traceback.print_exc()
+        finally:
+            os._exit(code)
+    code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    assert code in (0, 7, 9), "it failed in itself"
+    with open(h.tmp / "at the cut", "rb") as f:
+        vars(h).update(pickle.load(f))
+    h.cut = 0
+    return code != 0
+
+
+class Case:
+    """One server, and what is begun on it. `sick`: the new version does not become healthy, and the old one cannot use
+    the database any more. `idle`: somebody had stopped the edge."""
+
+    def __init__(self, base, data, action, asker, sick=False, idle=False):  # noqa: F811
+        self.base, self.data, self.action, self.asker, self.sick, self.idle = base, data, action, asker, sick, idle
+        self.new, self.ways, self.ready = BUILT if asker == "dashboard" else NEW, set(), None
+
+    def server(self, tmp):
+        """Everything up to the moment before it is begun. Made once: the next ones are copies in the same place."""
+        kept = tmp.with_name("kept")
+        if not self.ready:
+            h = self.made(tmp)
+            shutil.copytree(tmp, kept, symlinks=True)
+            self.ready = pickle.dumps({k: v for k, v in vars(h).items() if k not in ("interrupted", "free_bytes")})
+            return h
+        shutil.copytree(kept, tmp, symlinks=True)
+        h = Machine.__new__(Machine)
+        vars(h).update(pickle.loads(self.ready))
+        h.free_bytes = lambda path: 1 << 40
+        return h
+
+    def made(self, tmp):
+        h = installed(tmp, self.base, self.data)
+        if self.action == "back":
+            if self.asker == "dashboard":
+                upgraded(h)
+            else:
+                assert do(h, *upgrade(h))[0] == 0
+                h.clock += 5
+        elif self.asker == "dashboard" and self.action == "upgrade":
+            prepare(h)
+        if self.sick:
+            h.images[self.new] = (*h.images[self.new][:2], False, None)
+            h.refuses = True
+        if self.idle:
+            h.services["edge"]["running"] = False
+            one = helper(h)
+            one.wanted.discard("edge")
+            one.write()
+        if self.asker == "dashboard":
+            ask(h, self.action, {"upgrade": lambda: state(h, "prepared.json")["offer"], "back": lambda: ONE,
+                                 "backup": lambda: ""}[self.action](), TWO)
+        self.note = state(h, "upkeep.json")
+        self.old, self.had, h.text = h.services["core"]["image"], len(backups(h)), ""
+        return h
+
+    def begin(self, h):
+        if self.asker == "dashboard":
+            helper(h).turn()
+        else:
+            do(h, *{"upgrade": lambda: upgrade(h), "back": lambda: ("rollback", backups(h)[0]),
+                    "backup": lambda: ("backup", "--to", h.tmp / "backups")}[self.action]())
+
+    def ended(self, h):
+        note = state(h, "upkeep.json")
+        return note != self.note and note.get("stage") == "ended" and note.get("status") == 0
+
+    def check(self, h, ended):
+        """What has to be true at the end, wherever it was cut off. `ended`: the journal said before that it was
+        done."""
+        what = h.text + "\n--\n" + log(h) + repr(state(h, "requests.json"))
+        assert state(h, "upkeep.json").get("stage") in (None, "ended"), what
+        # what ran runs again, as one version, the one in the settings, and what was stopped stays stopped
+        assert up(h) == {"mqtt", "core", "api"} | (set() if self.idle else {"edge"}), what
+        (image,) = {c["image"] for s, c in h.services.items() if s != "mqtt"}
+        assert image == su.si.image_of(su.si.read_env(h.tmp / "signalweave.env")), what
+        target = {"upgrade": self.new, "back": OLD, "backup": self.old}[self.action]
+        assert image in (self.old, target) and (not self.sick or image == self.old), what
+        assert not ended or self.sick or image == target, what
+        # the data of before, or somebody was told
+        assert h.data == 0 or self.sick and "put the snapshot in place" in h.text + what, what
+        if self.asker == "dashboard":
+            self.heard(h, image, target, what)
+        return image == target
+
+    def heard(self, h, image, target, what):
+        """What the dashboard was told is what happened, and it was not done twice."""
+        assert not state(h, "requests.json").get("doing"), what
+        assert log(h).count(f"Asked for in the dashboard: {self.action} ({TWO})") <= 1
+        if (state(h, "requests.json").get("last") or {}).get("id") != TWO:
+            assert image == self.old, what  # it was not begun, and an hour later it is too old
             return
-        assert code == 9
-        with open(h.tmp / "at the cut", "rb") as f:
-            vars(h).update(pickle.load(f))
-        h.cut = 0
-        h.power()
-        yield h
-    raise AssertionError("it never ends")
+        how = last(h)[0]
+        assert how in ("done", "not_done", "refused", "went_back", "needs_person"), what
+        if self.action == "backup":
+            whole = [b for b in backups(h)[self.had:] if (b / su.MANIFEST).exists()]
+            assert how != "done" or len(whole) == 1, what
+        else:
+            assert (how == "done") == (image == target), what
+        assert records(h)[-1]["request"] == TWO and records(h)[-1]["result"] == how, what
+        self.ways.add(how)
 
 
-@pytest.mark.parametrize("fails", [False, True])
-def test_a_power_cut_at_any_step_of_an_upgrade(tmp_path, base, fails):  # noqa: F811
-    """After the start of the machine one version runs, the one before the upgrade, and the settings name it."""
-    def prepare(h):
-        h.images[NEW] = (*h.images[NEW][:2], not fails, None)
-        h.refuses = fails
-    ways = set()
-    for h in cut_at_every_step(tmp_path, base, prepare, upgrade):
-        stage = state(h, "upkeep.json").get("stage")
-        turns(h, 4)
-        assert image_in_use(h) == OLD and "edge" in h.services, log(h)
-        assert state(h, "upkeep.json").get("stage") in (None, "ended")
-        assert ("Going back" in log(h)) == (stage == "switching")
-        ways.add(stage)
-    assert ways >= {None, "stopped", "switching"}
+CASES = [(action, asker, sick, idle) for action, sick, idle in (
+    ("upgrade", False, False), ("upgrade", True, False), ("back", False, False), ("backup", False, False),
+    ("backup", False, True)) for asker in ("terminal", "dashboard")]
+cases = pytest.mark.parametrize("action, asker, sick, idle", CASES)
 
 
-def test_a_power_cut_at_any_step_of_a_way_back(tmp_path, base):  # noqa: F811
-    def prepare(h):
-        assert do(h, *upgrade(h))[0] == 0
-        h.clock += 5
-    ran = []
-    for h in cut_at_every_step(tmp_path, base, prepare, lambda h: ("rollback", backups(h)[0])):
-        begun = state(h, "upkeep.json")["stage"] == "switching"
-        turns(h, 4)
-        ran.append(image_in_use(h))
-        assert ran[-1] == (OLD if begun else NEW), log(h)
-    assert set(ran) == {OLD, NEW}
+def left(h):
+    """What the helper has to mend, or None."""
+    stage, doing = state(h, "upkeep.json").get("stage"), bool(state(h, "requests.json").get("doing"))
+    return (stage, doing) if stage in ("stopped", "switching") or doing else None
 
 
-def test_a_power_cut_at_any_step_of_a_backup(tmp_path, base):  # noqa: F811
-    for h in cut_at_every_step(tmp_path, base, lambda h: None, lambda h: ("backup", "--to", h.tmp / "backups")):
-        turns(h, 4)
-        assert image_in_use(h) == OLD and not [a for a in h.argv if a[0] == "podman-compose"], log(h)
+@cases
+def test_the_power_goes_at_any_step_and_again_while_it_is_mended(tmp_path, base, data, action, asker, sick, idle):  # noqa: F811
+    """Each step of the command, and each step of the helper that mends it, for each way that it can be left. The
+    helper alone is killed in every other turn."""
+    case, seconds, whole, results = Case(base, data, action, asker, sick, idle), {}, set(), set()
 
-
-def cut_helper(tmp_path, base, data, begin, reboot):  # noqa: F811
-    """The machine or only the helper ends at each step in turn while it carries out a request."""
-    for at in range(1, 2000):
-        h = installed(tmp_path / f"run {at}", base, data)
-        begin(h)
-        del h.free_bytes
-        one = helper(h)
-        h.step, h.cut = 0, at
-        pid = os.fork()
-        if not pid:
-            try:
-                one.turn()
-                h.cut = h.step + 1
-                h.tick()
-            finally:
-                os._exit(1)
-        assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 9
-        with open(h.tmp / "at the cut", "rb") as f:
-            vars(h).update(pickle.load(f))
-        code = h.cut == at
-        h.cut, h.free_bytes = 0, lambda path: 1 << 40
-        if reboot:
+    def one(first):
+        h = case.server(tmp_path / "run")
+        cut = apart(h, lambda h: case.begin(h), cut=first)
+        done, way = case.ended(h), left(h)
+        if asker == "terminal" or first // APART % 2:
             h.power()
-        yield h, code
-        if not code:
-            assert at > 40
-            return
-        shutil.rmtree(h.tmp)
-
-
-@pytest.mark.parametrize("reboot", [True, False])
-@pytest.mark.parametrize("action", ["upgrade", "back", "backup"])
-def test_an_end_at_any_step_of_a_request(tmp_path, base, data, action, reboot):  # noqa: F811
-    """One version runs afterwards, the settings name it, the request is not done a second time, and the dashboard hears
-    what became of it."""
-    def begin(h):
-        if action == "back":
-            upgraded(h)
-        ask(h, action, {"upgrade": lambda: prepare(h)["offer"], "back": lambda: ONE, "backup": lambda: ""}[action](),
-            TWO)
-    ends = set()
-    for h, cut in cut_helper(tmp_path, base, data, begin, reboot):
-        ask_again = state(h, "requests.json").get("last", {}).get("id") != TWO and TWO not in state(
-            h, "requests.json").get("handled", [])
+        if way:
+            seconds[way] = seconds.get(way, 1 - APART) + APART
+            if not apart(h, lambda h: turns(h, 5), cut=seconds[way]):
+                whole.add(way)
+                seconds[way] = 1 - APART
+            elif seconds[way] // APART % 2:
+                h.power()
         turns(h, 8)
-        image, how = image_in_use(h), last(h)
-        assert state(h, "upkeep.json").get("stage") in (None, "ended"), log(h)
-        assert not state(h, "requests.json").get("doing")
-        if ask_again and reboot:  # it was not begun, and an hour later it is too old
-            assert how[0] in (None, "done") and image == (BUILT if action == "back" else OLD)
-            continue
-        assert state(h, "requests.json")["last"]["id"] == TWO and records(h)[-1]["request"] == TWO
-        assert image == {("upgrade", True): BUILT, ("back", True): OLD}.get((action, how[0] == "done"),
-                                                                         BUILT if action == "back" else OLD), how
-        assert how[1] == (None if how[0] == "done" else "interrupted"), (how, cut)
-        ends.add(how[0])
-    assert ends == {"done", "not_done", *(["went_back"] if action == "upgrade" else [])}
+        results.add(case.check(h, done))
+        shutil.rmtree(h.tmp)
+        return cut, way
+    first, example = 1, {}
+    while True:
+        cut, way = one(first)
+        if not cut:
+            break
+        example[way] = first
+        first += APART
+    assert first > 40, "the steps are not counted"
+    for way in set(example) - {None}:
+        while way not in whole:
+            assert one(example[way])[1] == way
+    if asker == "dashboard":
+        assert case.ways >= {"done", "not_done", "went_back"} - (set() if action == "upgrade" else {"went_back"}) - (
+            {"done"} if sick else set())
+
+
+@cases
+@pytest.mark.parametrize("stays_full", [False, True])
+def test_the_disk_is_full_at_any_write_and_then_the_machine_starts_again(
+        tmp_path, base, data, action, asker, sick, idle, stays_full):  # noqa: F811
+    """Each write refused in turn, or that one and all after it until there is room again."""
+    case = Case(base, data, action, asker, sick, idle)
+    for at in range(1, 1000, (APART + 1) // 2):
+        h = case.server(tmp_path / "run")
+        failed = apart(h, lambda h: case.begin(h), full=at, stays_full=stays_full)
+        done = case.ended(h)
+        if at // 3 % 2 or APART == 1 and at % 2:
+            h.power()
+            if stays_full:
+                apart(h, lambda h: turns(h, 3), full=1, stays_full=True)
+        turns(h, 4)
+        if state(h, "upkeep.json").get("stage") in ("switching", "stopped"):  # at the terminal, and there it was said
+            assert asker == "terminal" and "NEEDS ATTENTION" in h.text, h.text + log(h)
+            h.power()
+            turns(h, 4)
+        if state(h, "upkeep.json").get("stage") == "person":  # it was said, and they do what it said
+            assert sick and "NEEDS ATTENTION" in h.text + log(h), h.text + log(h)
+            assert asker == "terminal" or last(h)[0] == "needs_person"
+            said = h.text
+            assert do(h, "rollback", backups(h)[-1])[0] in (0, 1) and cli(h, "install")[0] == 0
+            h.text += said
+        turns(h, 4)
+        case.check(h, done)
+        shutil.rmtree(h.tmp)
+        if not failed:
+            break
+    assert 5 < at < 999, "the writes are not counted"
