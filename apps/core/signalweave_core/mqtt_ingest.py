@@ -96,6 +96,19 @@ def publish_commands(core: CoreService, keys_dir: Path | None, publish: Callable
     return sent
 
 
+def publish_states(client, messages: list[tuple[str, str]]) -> None:
+    """The states for Home Assistant, retained; the broker drops those that `kept_s` limits when core stops."""
+    from paho.mqtt.packettypes import PacketTypes
+    from paho.mqtt.properties import Properties
+
+    for topic, body in messages:
+        props = None
+        if kept := homeassistant.kept_s(topic):
+            props = Properties(PacketTypes.PUBLISH)
+            props.MessageExpiryInterval = kept
+        client.publish(topic, body, qos=1, retain=True, properties=props)
+
+
 def sweep(core: CoreService, now: datetime, warn_bytes: int, failures: int, free_warn: int) -> int:
     """Automatic deletion; returns how many sweeps in a row have now failed. A passing fault (say, the
     database stayed locked) is logged and must not stop ingest. A lasting one is raised."""
@@ -256,9 +269,8 @@ def run() -> None:
             next_commands = time.monotonic() + COMMAND_EVERY_S
         if home_assistant and c.is_connected() and time.monotonic() >= next_publish:
             try:
-                for topic, body in homeassistant.messages(core, datetime.now(timezone.utc),
-                                                          ZoneInfo(env.get("SW_TIMEZONE", "UTC"))):
-                    c.publish(topic, body, qos=1, retain=True)
+                publish_states(c, homeassistant.messages(core, datetime.now(timezone.utc),
+                                                         ZoneInfo(env.get("SW_TIMEZONE", "UTC"))))
             except Exception:  # noqa: BLE001 - an optional integration must not stop ingest
                 log.exception("Home Assistant publish failed")
             next_publish = time.monotonic() + 60
