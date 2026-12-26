@@ -531,7 +531,7 @@ After the password the page asks for a code from an authenticator app on the pho
 [handbook](OPERATOR-HANDBOOK.md#sign-in-with-a-second-step). Tested with codes made by the tests, **not with a real app or phone**.
 
 - **It is off** until somebody turns it on, and nobody has to have it. An install that does not use it works as before.
-- An admin can ask it of `admins` or `everyone` (Admin, **Sign-in**). Before you do: turn on your own, sign in with it once, have the recovery codes on paper, and
+- An admin can ask it of `admins` or `everyone` (Admin, **Sign-in and accounts**). Before you do: turn on your own, sign in with it once, have the recovery codes on paper, and
   see that the server's clock is set by NTP (`timedatectl`). Password-only sessions of those concerned end at once.
 - The server's clock and the phone's may differ by about half a minute. Recovery codes do not depend on a clock.
 - 5 wrong codes in 5 minutes, or 20 in a day, stop the app's codes of that account for that time. A recovery code still works, and a new password from an admin ends it.
@@ -550,7 +550,7 @@ From the easiest to the last resort. Nobody is locked out for good as long as so
    **Change to another phone**. In this order, because a change that is not finished within 10 minutes, or whose window is closed, uses its code up.
    With only one left, signing in alone leads nowhere: you are in, but new codes and another phone need a code. If you are signed in somewhere, use the last one there for **New recovery
    codes**. Else go on with 2 or 3.
-2. Another admin: Admin, **Sign-in**, **Reset**. It ends the sessions of that account, so the lost phone is signed out too. API tokens that the account made go on
+2. Another admin: Admin, **Sign-in and accounts**, **Reset**. It ends the sessions of that account, so the lost phone is signed out too. API tokens that the account made go on
    working: revoke them if whoever has the phone may have seen one. **Sign out everywhere** alone is not enough: the app on the lost phone still shows good codes.
 3. On the server, for the first admin: `python3 scripts/signalweave_init.py --reset-second-step`. For any account (the container's name may differ: `podman ps`):
 
@@ -576,7 +576,7 @@ signed out. Do both, in this order: the new password above, then `second-step-of
 `second-step-off`.
 
 ## Accounts and passwords (experimental)
-Everybody changes their own password in the dashboard: **Your sign-in**, **Change your password**. The other devices are signed out. An admin does the rest under **Admin, Sign-in and accounts** (ADR-0042): **New account...**, and beside
+Everybody changes their own password in the dashboard: **Your sign-in**, **Change your password**. The other devices are signed out, and the page goes on with a new session, so a copied one ends too. An admin does the rest under **Admin, Sign-in and accounts** (ADR-0042): **New account...**, and beside
 each other account **Change...** with a new password, another role, *Sign out everywhere* and *Delete*. Each asks for the admin's own password, and a code if there is a second step, and is in the audit log with who did it, for whom and from where. No password is.
 
 - **A password that an admin gives is good for one sign-in**: the page then asks the person for one of their own, which the admin does not know. Until then the list says "Has not chosen a password yet". Give it only to that person. Whoever uses it first has the account.
@@ -585,7 +585,8 @@ each other account **Change...** with a new password, another role, *Sign out ev
 - Another role keeps the password and signs the account out. A viewer that sees only some places gets another role only after **Places...**, *Let it see everything*.
 - API tokens end when the admin who made them gets a new password (also by their own change), another role, or is deleted. *Sign out everywhere* does not end them.
 - New names have up to 64 Latin letters, digits, spaces and `. _ @ ' + -`. One that could be taken for a name that is there (`Ann` and `ann`, `bill` and `bi11`) is refused. Accounts from before keep their names.
-- If an answer was lost, look at the list. Trying again does nothing twice: it says that the account was changed since.
+- If an answer was lost, look at the list. Trying a new password, a role or a deletion again does nothing twice: it says that the account was changed since. A new account says that there is one of this name. *Sign out everywhere* is done and recorded again, which does no harm.
+- If the answer to a password of one's own was lost: sign in with the new one first. If it is refused, the one before still holds.
 - While the audit log cannot be written (a full disk), nothing of this is done. The command then still works, and says that there is no record.
 
 The same on the server, by the same rules, also when nobody can sign in (the container's name may differ: `podman ps`):
@@ -601,12 +602,13 @@ Without `--given` the password you type counts as the person's own. An older ver
 ### After an admin's password was stolen
 Whoever has it (and a code, if that admin has a second step) can make other admins, and that outlives a new password. So, in this order:
 
-1. Give that admin a new password: another admin in the dashboard, or `users add NAME` on the server if nobody can sign in. That ends the sessions and the tokens of the account. If the account has a second step that you did not turn on, or the phone is gone too, reset it. If not, turn one on now.
-2. Look through **Admin, Sign-in and accounts** for names that nobody knows, admins and operators who should not be, and viewers that lost their limit. In the audit log look for `account.added`, `account.role`, `account.password`, `account.unlimited`, `account.places` and
-   `auth.second_step_reset` by that admin, back to the day on which it may have begun ("Show the records as they are stored" has the names and addresses).
-3. Delete the accounts that nobody knows, put roles and places right, and give a new password to everybody whose password that admin's account changed: whoever chose one there may not be that person.
+1. Give that admin a new password: another admin in the dashboard, or you yourself under **Your sign-in**, if you still can, or `users add NAME` on the server. That ends the sessions and the tokens of the account. If the account has a second step that you did not turn on, or the phone is gone too, reset it. If not, turn one on now.
+2. Look through **Admin, Sign-in and accounts** for names that nobody knows, admins and operators who should not be, and viewers that lost their limit. In **Admin, Audit log** choose *accounts and sign-ins* and tick *Show the records as they are stored*: that has the names (`by`, `user`) and addresses. Press **Older records** until you are
+   back at the day on which it may have begun. Write down every name in `account.added`, `account.role`, `account.password`, `account.unlimited`, `account.places` and `auth.second_step_reset` that is **by that admin, or by any account that you find false or taken over**. An account that was
+   made, or got a new password, in this way is one of those: look for what was done by it too, until no new name turns up. The list of accounts does not show who took one over.
+3. Only now, with the names on paper: delete the accounts that nobody knows, put roles and places right, and give a new password to everybody whose password was changed by one of those names: whoever chose one there may not be that person. Then load the page again and look once more: what was done meanwhile stands at the top.
 4. Revoke API tokens that nobody knows, and look at the rule for the second step, at where alerts are sent, and at the settings sent to nodes.
-5. Ask every other admin for a new password if the thief may have seen more than one.
+5. Ask every other admin to change their own password if the thief may have seen more than one. Nobody needs to tell it to you.
 
 A thief who also has the server, or a backup, has more than that: then see "After a stolen backup" above.
 
@@ -614,7 +616,7 @@ A thief who also has the server, or a backup, has more than that: then see "Afte
 A viewer can be limited to the zones and lines that you give it (ADR-0041). It then has Overview, Activity with the report, and History, all made only of what was seen in these places, and its own sign-in. It has
 nothing else: no alerts, list of problems, sensors, radio, weather, picture or export.
 
-An admin does it in the dashboard: **Admin, Sign-in, Places...** beside a viewer. The window lists the zones and lines by camera, with those that the account has and that are not there now, and says how many were given to nobody. *Tick all of
+An admin does it in the dashboard: **Admin, Sign-in and accounts, Places...** beside a viewer. The window lists the zones and lines by camera, with those that the account has and that are not there now, and says how many were given to nobody. *Tick all of
 this camera* gives those of now: a zone drawn later is not among them. It asks for your password, and a code if you have a second step. If another admin changed the account since you opened the window, nothing is written and you are told to look again.
 *Let it see everything* takes the limit away, from a viewer only. *New account that sees only some places* makes a viewer that is limited from its first moment, and that chooses its own password at the first sign-in.
 After an admin's password was stolen: [what to do](#after-an-admins-password-was-stolen).
@@ -995,8 +997,8 @@ else now, if it is not known what it has, or if somebody else's change of it has
 `waiting`, or `unsaid` (a node that says nothing of lines). The answer to your change has the stamps to go on with.
 `GET /api/lines` (operators) shows what each camera reports, and `GET /api/lines/cameras` which cameras can have a line. Upgrade the server before
 the nodes. A camera that can count at lines says so every hour, also with none (`sensor.lines` with the count 0). A server from before lines refuses that one event an hour for
-each camera and writes it to its audit log; its counts and the watched time stay the same. That is why the server goes first: with 8 cameras these are 192 records a day, and the list
-of the audit log shows the newest 200, so other records are soon out of sight there.
+each camera and writes it to its audit log; its counts and the watched time stay the same. That is why the server goes first: with 8 cameras these are 192 records a day, and the audit
+log on the page shows 100 at a time, so other records are soon further back: **Older records**, or *accounts and sign-ins* for those alone.
 - **In** is towards your right hand if you go from the first point to the second in the picture. The line above, from left to right, counts "in" for
   who comes down the picture. Swap the points to swap in and out.
 - 0 to 4 lines a camera, each at least 0.05 long, named like a zone and not like a zone of that camera. The feet have to go over the line itself, not past its ends.

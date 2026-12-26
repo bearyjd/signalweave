@@ -96,7 +96,7 @@ ROUTES = [
     ("GET", "/api/progress", ("days", "tz", "source"), (), (), "viewer"),
     ("GET", "/api/setup", ("tz",), (), (), "admin"),
     ("GET", "/api/rf", ("hours", "source"), (), (), "viewer"),
-    ("GET", "/api/audit", ("limit",), (), (), "admin"),
+    ("GET", "/api/audit", ("limit", "before", "about"), (), (), "admin"),
     ("GET", "/api/history", ("day", "since", "until", "tz", "type", "node", "sensor", "zone", "source", "order",
                              "limit", "cursor"), (), (), "viewer"),
     ("GET", "/api/history/choices", ("day", "since", "until", "tz"), (), (), "viewer"),

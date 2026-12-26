@@ -120,7 +120,7 @@ function clockNote() {  // no code fits if the clocks are apart, and nobody woul
   });
 }
 function clearStep() {
-  ["#stepkeytext", "#stepcodelist", "#stepmsg", "#stepsaid", "#stepasktext", "#steptitle", "#stepwhy"].forEach((s) => $(s).replaceChildren());
+  ["#stepkeytext", "#stepcodelist", "#stepmsg", "#stepsaid", "#stepasktext", "#steptitle", "#stepwhy", "#accountsaid", "#stepasksees"].forEach((s) => $(s).replaceChildren());
   $("#steplink").removeAttribute("href");
   $("#stepask").reset(); askFields([]); $("#stepkey").reset(); clearPlaces();
   $("#stepkept").checked = false; $("#stepdone").disabled = true;
@@ -131,6 +131,8 @@ function showStep(part, title) {
   document.querySelectorAll("#stepbox button:not(#stepdone)").forEach((b) => (b.disabled = false));
   $("#stepclose").hidden = part === "codes";
   $("#steptitle").textContent = title;
+  const about = { ask: "stepasktext", account: "accountsaid" }[part];  // read out with the title: the keyboard goes past it
+  if (about) $("#stepbox").setAttribute("aria-describedby", about); else $("#stepbox").removeAttribute("aria-describedby");
   clockNote();
   if (!$("#stepbox").open) $("#stepbox").showModal();
   $("#steptitle").focus();
@@ -171,8 +173,8 @@ async function stepRun(form, work) {
 // `said`: for a change that the list of accounts shows, what to say when it is done. The person may close this window at any
 // moment, or the connection fail: the list is loaded again all the same, and the outcome stands beside it.
 // `fields`: what else is asked for, see `askFields`; then `said` may be a function of what was sent. `unknown`: what to say, for
-// a change that the list does not show, when its answer was lost.
-function askPerson({ title, text, go, method = "POST", path, body = {}, then, back, said, fields = [], unknown }) {
+// a change that the list does not show, when its answer was lost. `away`: called with the error, or nothing, if the window is gone.
+function askPerson({ title, text, go, method = "POST", path, body = {}, then, back, said, fields = [], unknown, away }) {
   stepGen++;
   showStep("ask", title);
   $("#stepasktext").textContent = text; $("#stepgo").textContent = go;
@@ -185,7 +187,10 @@ function askPerson({ title, text, go, method = "POST", path, body = {}, then, ba
     const sent = { ...body, ...asked(form, fields) }, what = fields.includes("name") ? `${title} ${sent.name}` : title;
     if (said) accountsSent();
     let got;
-    try { got = await api(path, { method, body: JSON.stringify({ ...sent, ...given }), limit: said || unknown ? CHANGE_MS : undefined }); } catch (e) {
+    const answer = api(path, { method, body: JSON.stringify({ ...sent, ...given }), limit: said || unknown ? CHANGE_MS : undefined });
+    if (path === OWN_PASSWORD) renews(answer);
+    try { got = await answer; } catch (e) {
+      if (!current() && !(e instanceof SignedOut)) away?.(e);
       if (said && !(e instanceof SignedOut)) accountsAnswered(question, e.status < 500 ? `${what}: nothing was changed. ${e.message}`
         : `${what}: it is not known whether this was done (${e.message}).`, e.status < 500 ? "refused" : "unknown");
       throw e;
@@ -194,8 +199,9 @@ function askPerson({ title, text, go, method = "POST", path, body = {}, then, ba
       if (current()) closeStep();
       await accountsAnswered(question, typeof said === "function" ? said(sent) : said);
     } else if (current()) await then(got);
+    else away?.();
   }, unknown };
-  $("#stepask").querySelector("div:not([hidden]) :is(input, select)")?.focus();
+  $("#stepask").querySelector("div:not([hidden]) :is(input:not([readonly]), select)")?.focus();
   if (!fields.length) $("#stepask").elements.password.focus();
 }
 function showKey({ key, link }, title, confirm) {
@@ -282,7 +288,7 @@ function loginNeeds(e, f) {
   showKey(e, "Set up your second step", async (form, current) => {
     let got;
     try {
-      got = await api("/api/login", { method: "POST", body: JSON.stringify({ ...given, code: form.code.value }) });
+      got = await api("/api/login", { method: "POST", body: JSON.stringify({ ...given, code: form.code.value }), limit: CHANGE_MS });
     } catch (err) {
       if (current() && (err.restart || err.need === "code" || err.need === "password")) {  // the key is void, or it is on already
         closeStep(); askLoginCode(err.need === "code");
@@ -298,7 +304,7 @@ function loginNeeds(e, f) {
       try { signedIn(await api("/api/me")); } catch (err) { if (!(err instanceof SignedOut)) $("#loginerror").textContent = err.message; }
     });
   });
-  if (given.new_password) step.unknown = ownUnknown;
+  step.unknown = (why) => setupUnknown(why, given.new_password);
   $("#stepwhy").textContent = e.message;
   return true;
 }

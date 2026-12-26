@@ -93,7 +93,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from . import names, secondstep
 from . import tokens as tokens_module
 from .accounts import Accounts
-from .auth import EVERYWHERE, ROLES, SESSION_S, AuthStore, password_trouble
+from .auth import CODE_ASKED, EVERYWHERE, NEW_PASSWORD_ASKED, ROLES, SESSION_S, AuthStore, password_trouble
 from .cursors import BadCursor, Cursors
 from .exporting import FORMATS, ClosingStream, as_csv, coverage_rows, jsonl, report_csv
 from .places import Limits, Place
@@ -403,7 +403,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         ip = address(request)
         if not auth.attempt(ip, name):
             raise HTTPException(429, "too many attempts; try again later")
-        refused = HTTPException(401, "wrong user name or password")
+        # `new_password`: the answer to one that was saved may have been lost. Said to whoever sends one, right or wrong
+        refused = HTTPException(401, "wrong user name or password" + (
+            "; if you just chose a password of your own, sign in with that one" if body.get("new_password") else ""))
         known = auth.password_of(name)
         if not auth.confirm(name, password, ip):
             # the supplied name is not recorded on failure: people type passwords into that box
@@ -412,24 +414,30 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                              ("auth.failed", {"from": ip})))
             raise refused
         # From here on the caller knows the password, and may be told what else is missing (ADR-0034).
-        own = own_password(name, password, known, body.get("new_password"), ip, c) if auth.must_choose(name) else None
+        own = own_password(name, password, known, body.get("new_password"), ip) if auth.must_choose(name) else None
         said, state = {}, second.state(name)
         if state == "off":
             with auth._db() as db:
                 token, role = signed_in(db, name, known, stepped=False, own=own)
-            c.audit(now(), "auth.login", {"user": name})
+                if own:  # inside, so that a password is never saved with an answer that says "try again"
+                    signed_in_record(c, name, ip, own)
+            if not own:
+                c.audit(now(), "auth.login", {"user": name})
         else:
             token, role, said = step_up(name, known, code_in(body), state, ip, c, own)
-        response.set_cookie(COOKIE, token, max_age=SESSION_S, httponly=True, samesite="strict",
-                            secure=secure_cookie, path="/")
+        keep_signed_in(response, token)
         return {"name": name, "role": role, **said}
 
-    def own_password(name: str, given: str, known: bytes | None, new, ip: str, c: CoreService):
+    def keep_signed_in(response: Response, token: str) -> None:
+        response.set_cookie(COOKIE, token, max_age=SESSION_S, httponly=True, samesite="strict",
+                            secure=secure_cookie, path="/")
+
+    def own_password(name: str, given: str, known: bytes | None, new, ip: str):
         """For an account whose password an admin gave (ADR-0042): what puts the person's own in its place, for
         `signed_in`, or CodeNeeded. It is asked for before a code, and saved together with the session: a sign-in that
         fails for another reason leaves the given one as it is."""
         if not new:
-            api_tokens.try_once_a_day(f"new password asked:{name}", ip,
+            api_tokens.try_once_a_day(NEW_PASSWORD_ASKED + name, ip,
                                       lambda: record("auth.new_password_asked", {"user": name, "from": ip}))
             raise CodeNeeded(401, "An admin gave you this password and knows it. Choose one of your own.", "password")
         if trouble := password_trouble(new):
@@ -437,12 +445,14 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if new == given:
             raise CodeNeeded(401, "Choose another password than the one you were given.", "password")
 
-        def choose(db: sqlite3.Connection) -> bytes | None:
-            chosen = auth.choose(db, name, known, new)
-            if chosen:
-                c.audit(now(), "auth.password_chosen", {"user": name, "from": ip})
-            return chosen
-        return choose
+        return lambda db: auth.choose(db, name, known, new)
+
+    def signed_in_record(c: CoreService, name: str, ip: str, own=None, *before: tuple[str, dict]) -> None:
+        """The records of a sign-in, all or none. Called last in the transaction of the accounts, once the session was
+        found to count: a password that was chosen and then taken back must not be in the log."""
+        first, *more = [*before, *([("auth.password_chosen", {"user": name, "from": ip})] if own else []),
+                        ("auth.login", {"user": name})]
+        c.audit(now(), *first, *more)
 
     def signed_in(db: sqlite3.Connection, name: str, known: bytes | None, *, stepped: bool, own=None
                   ) -> tuple[str, str]:
@@ -469,7 +479,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         # somebody has the password, and there may be no other record. The page asks without a code too, so it is once a
         # day for an account and address. A wrong code for a second step that is on has a record of its own
         if not code or state == "due":
-            api_tokens.try_once_a_day(f"code asked:{name}", ip,
+            api_tokens.try_once_a_day(CODE_ASKED + name, ip,
                                       lambda: record("auth.code_asked", {"user": name, "from": ip}))
         if state == "due":
             if not code:
@@ -479,8 +489,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 with second.turning_on(name, code, first=True) as (db, codes):
                     db.execute("DELETE FROM sessions WHERE name=?", (name,))
                     token, role = signed_in(db, name, known, stepped=True, own=own)
-                    c.audit(now(), "auth.second_step_on", {"user": name, "from": ip})
-                    c.audit(now(), "auth.login", {"user": name})
+                    signed_in_record(c, name, ip, own, ("auth.second_step_on", {"user": name, "from": ip}))
                     return token, role, {"codes": codes}
             except Wrong as exc:
                 # without the key: the page still has it. `restart`: that one is void
@@ -489,7 +498,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             raise CodeNeeded(401, "Enter the code from your authenticator app, or a recovery code.")
         with proving(name, code, ip, c, 401) as (db, _):
             token, role = signed_in(db, name, known, stepped=True, own=own)
-            c.audit(now(), "auth.login", {"user": name})
+            signed_in_record(c, name, ip, own)
         return token, role, {k: v for k, v in second.about(name).items() if k in ("codes_left", "wrong_codes")}
 
     @contextmanager
@@ -593,6 +602,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             here = request.cookies.get(COOKIE, "")
             with second.turning_on(who["name"], code_in(body), here, first=False) as (db, codes):
                 second.only_session(db, who["name"], here)
+                if not auth.session(here, db):  # ended while this ran: it must not turn on what the owner cannot use
+                    raise HTTPException(401, "not signed in")
                 on_account("auth.second_step_on", who, request, c)()
         except Wrong as exc:
             raise HTTPException(409 if exc.wait else 403, str(exc)) from None
@@ -621,20 +632,19 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             raise HTTPException(409, str(exc)) from None
 
     @app.post("/api/account/password")
-    def own_password_change(request: Request, body: dict = Body(...), who=Depends(anybody),
+    def own_password_change(request: Request, response: Response, body: dict = Body(...), who=Depends(anybody),
                             c: CoreService = Depends(core)):
-        """`{password, new_password, code}`. The other sessions of the account end, and the tokens that it made."""
+        """`{password, new_password, code}`. All sessions of the account end, and the tokens that it made. The answer
+        has the cookie of a new session: somebody with a copy of the one that asked is out."""
         new, here = new_password_in(body), request.cookies.get(COOKIE, "")
         if new == body.get("password"):
             raise HTTPException(409, "the new password is the present one: choose another")
-
-        def still(db: sqlite3.Connection) -> None:
-            if not auth.session(here, db):  # ended while the password was looked at, by another new one perhaps
-                raise HTTPException(401, "not signed in")
         confirm_person(request, who, body.get("password"), c, "to change it", code_in(body))
-        people.own(who["name"], new, here, guard=still,
-                   record=lambda kinds: [c.audit(now(), kind, {**detail, "from": address(request)})
-                                         for kind, detail in kinds])
+        token = people.own(who["name"], new, here, record=lambda kinds: [
+            c.audit(now(), kind, {**detail, "from": address(request)}) for kind, detail in kinds])
+        if not token:  # the session ended while the password was looked at, by another new one perhaps
+            raise HTTPException(401, "not signed in")
+        keep_signed_in(response, token)
         return {"changed": True}
 
     @app.get("/api/accounts")
@@ -676,7 +686,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             raise HTTPException(409, "for your own account use Your sign-in")
         confirm_person(request, who, body.get("password"), c, "to reset a second step", code_in(body))
         if not second.reset(name, lambda: c.audit(now(), "auth.second_step_reset", {
-                "user": name, "by": who["name"], "from": address(request)})):
+                "user": name, "by": who["name"], "from": address(request)}), lambda db: still_admin(request, db)):
             raise HTTPException(404, "no account of this name has a second step")
         return {"reset": True}
 
@@ -705,8 +715,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         twice: a code is good once, so not for something that is refused then. The audit records are written inside
         the change: without them there is none."""
         def record(kinds: list[tuple[str, dict]]) -> None:
-            for kind, detail in kinds:
-                c.audit(now(), kind, {**detail, "by": who["name"], "from": address(request)})
+            first, *more = [(kind, {**detail, "by": who["name"], "from": address(request)}) for kind, detail in kinds]
+            c.audit(now(), *first, *more)
 
         def still(db: sqlite3.Connection) -> None:
             still_admin(request, db)
@@ -2055,8 +2065,14 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     # -- administration ----------------------------------------------------
     @app.get("/api/audit")
-    def audit(limit: int = Query(200, ge=1, le=2000), who=Depends(admin), c: CoreService = Depends(core)):
-        return {"chain_intact": c.verify_audit(), "records": c.audit_log(limit)[::-1]}
+    def audit(limit: int = Query(200, ge=1, le=2000), before: int | None = Query(None, ge=1, le=2**63 - 1),
+              about: str = Query("all", pattern="^(all|accounts)$"), who=Depends(admin),
+              c: CoreService = Depends(core)):
+        """The newest records first. `next`: `before` for the older ones, null if there are none. `about=accounts`: only
+        those of accounts and sign-ins, however many others lie between them."""
+        prefixes = ("account.", "auth.") if about == "accounts" else ()
+        records, older = c.audit_page(limit, before=before, prefixes=prefixes)
+        return {"chain_intact": c.verify_audit(), "records": records, "next": older}
 
     CONFIRMATION = ("dry_run", "confirm", "expect", "as_of")
 

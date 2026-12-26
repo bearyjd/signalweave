@@ -1203,10 +1203,12 @@ class CoreService:
         return {k: self.counters[k] - before[k] for k in self.counters}
 
     # -- audit -------------------------------------------------------------
-    def audit(self, now: datetime, kind: str, detail: dict) -> None:
+    def audit(self, now: datetime, kind: str, detail: dict, *more: tuple[str, dict]) -> None:
+        """`more`: further records (kind, detail), of the same change: all of them are written, or none."""
         with self.db:  # one writer at a time, so two processes cannot chain from the same predecessor
             self.storage.begin_write("audit")
-            self._audit_row(now, kind, detail)
+            for each in ((kind, detail), *more):
+                self._audit_row(now, *each)
 
     def _audit_row(self, now: datetime, kind: str, detail: dict) -> None:
         """Insert one audit record into the transaction the caller has open (and has begun with `begin_write`).
@@ -1282,6 +1284,20 @@ class CoreService:
             q, args = "SELECT at, kind, detail FROM audit ORDER BY id DESC LIMIT ?", (limit,)
         rows = self.db.execute(q, args).fetchall()
         return [(a, k, json.loads(d)) for a, k, d in (rows[::-1] if limit else rows)]
+
+    def audit_page(self, limit: int, *, before: int | None = None, prefixes: tuple[str, ...] = ()
+                   ) -> tuple[list[tuple[str, str, dict]], int | None]:
+        """(records, newest first, `before` for the older ones or None if there are none). `prefixes`: only records
+        whose kind begins with one of these, counted before the limit."""
+        q, args = "SELECT id, at, kind, detail FROM audit WHERE 1=1", []
+        if before is not None:
+            q, args = f"{q} AND id<?", [before]
+        if prefixes:
+            q += f" AND ({' OR '.join('substr(kind, 1, ?)=?' for _ in prefixes)})"
+            args += [x for p in prefixes for x in (len(p), p)]
+        rows = self.db.execute(f"{q} ORDER BY id DESC LIMIT ?", (*args, limit + 1)).fetchall()
+        page = [(at, kind, json.loads(d)) for _, at, kind, d in rows[:limit]]
+        return page, rows[limit - 1][0] if rows[limit:] else None
 
     # -- queries -----------------------------------------------------------
     def events(self, event_type: str | None = None, since: str | None = None,

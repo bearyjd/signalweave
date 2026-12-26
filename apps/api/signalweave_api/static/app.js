@@ -39,7 +39,8 @@ function refusal(r, body) {
   const d = body.detail;
   return Array.isArray(d) ? d.map((x) => x.msg).join("; ") : d || r.statusText || `error ${r.status}`;
 }
-async function api(path, { as, limit, ...options } = {}) {  // `limit`: how long to wait at most, in ms
+let renewing = null, renewed = -1;  // while one's own password is changed: a promise that never fails; and when the last one ended
+async function api(path, { as, limit, again, ...options } = {}) {  // `limit`: how long to wait at most, in ms
   if (leaving && !path.startsWith("/api/logout")) throw new SignedOut();
   const mine = session;
   await countOver(path);  // while a person taps for a count check, nothing else is asked for or handed out
@@ -54,7 +55,14 @@ async function api(path, { as, limit, ...options } = {}) {  // `limit`: how long
       clockSkew = skewAfter(clockSkew, at, Date.now(), performance.now() - asked);
     }
     // every response body is read: an unread one leaves the request open in the browser
-    if (r.status === 401 && path !== "/api/login") { await r.text(); if (mine === session) showLogin(); throw new SignedOut(); }
+    if (r.status === 401 && path !== "/api/login") {
+      await r.text();
+      if (renewing && path !== OWN_PASSWORD) await renewing;
+      // it had the cookie from before the own new password, and was refused, so it did nothing: once more with the new one
+      if (!again && mine === session && renewed >= asked && path !== OWN_PASSWORD) return await api(path, { as, limit, again: true, ...options });
+      if (mine === session) showLogin();
+      throw new SignedOut();
+    }
     if (!r.ok) {  // `need`: what is missing beside the password (ADR-0034), with a new key if there is one to set up
       const body = await r.json().catch(() => ({})), { need, key, link, restart } = body;
       throw Object.assign(new LoadError(refusal(r, body)), { status: r.status, need, key, link, restart });
@@ -1519,15 +1527,8 @@ async function admin() {
   await drawPrivacyControls();
   await loadAccounts();
   await loadTokens();
-  const log = await api("/api/audit?limit=100");
+  await loadAudit();
   if (n !== adminGen) throw new Superseded();
-  $("#chain").textContent = log.chain_intact ? "Hash chain intact." : "Hash chain BROKEN: records were altered.";
-  $("#chain").className = log.chain_intact ? "good" : "bad";
-  table($("#audit"), ["Time", "Action", "Detail"], log.records.map(([t, k, d]) => {
-    const td = el("td");
-    td.append(el("span", timesIn(facts(d), shownZone()), "said"), el("code", JSON.stringify(d), "raw"));
-    return [when(t), coded("td", "audit", k), td];
-  }), "Nothing has been recorded yet.");
 }
 
 // Forgetting hides a silent node until it sends something again (ADR-0024). The broker login is not touched.
@@ -1999,6 +2000,7 @@ function forget(keepAddress) {
   document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, #maintenancetools, #forgottenbox, #linestodaycard, #linescard, .admin").forEach((n) => (n.hidden = true));
   $("#chain").className = "";
   mapDrawn = null;
+  resetAudit();
   $("#auditraw").checked = false; $("#audit").classList.remove("raw");
   attentionShown = null;
   attentionAsOf = null;
@@ -2053,7 +2055,7 @@ $("#login").onsubmit = async (ev) => {
   const f = new FormData(ev.target), button = ev.target.querySelector("button");
   button.disabled = true;  // of two sign-ins at once, the page could show one user and the session be the other's
   try {
-    const got = await api("/api/login", { method: "POST", body: JSON.stringify(Object.fromEntries(f)) });
+    const got = await api("/api/login", { method: "POST", body: JSON.stringify(Object.fromEntries(f)), limit: CHANGE_MS });
     ev.target.reset(); $("#loginerror").textContent = ""; askLoginCode(false); askLoginNew(false);
     signedIn(await api("/api/me"));
     noteSignIn(got, f.get("code"));
@@ -2112,6 +2114,7 @@ $("#retention").onsubmit = async (ev) => {
     load("Admin");
   } catch (e) { if (!(e instanceof SignedOut)) msg.textContent = `Not saved: ${e.message}`; }
 };
+setUpAudit();
 $("#auditraw").onchange = (ev) => $("#audit").classList.toggle("raw", ev.target.checked);
 $("#forgetform").oninput = forgetChanged;
 $("#levelform").onsubmit = async (ev) => {

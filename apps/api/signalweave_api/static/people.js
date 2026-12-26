@@ -7,12 +7,15 @@ const ROLE_SEES = { viewer: "A viewer sees the figures, the history and the stat
 const aRole = (role) => `${role === "viewer" ? "a" : "an"} ${role}`;
 const accountMade = (name) => `The account ${name} is made. Tell this person the name and the password. At the first sign-in the page asks for another password, which you do not know.`;
 
-// ---- what the question for the password asks for beside it: "name", "role", "fresh" (a new password), "again", "show" ----
+// ---- what the question for the password asks for beside it: "name", "role", "fresh" (a new password), "show"; "who" and "again" with it for one's own ----
 function askFields(fields) {
   document.querySelectorAll("#stepask [data-ask]").forEach((part) => {
     part.hidden = !fields.includes(part.dataset.ask);
     part.querySelectorAll("input:not([type=checkbox])").forEach((i) => { i.required = !part.hidden; });
   });
+  const { username, new_password: fresh } = $("#stepask").elements, mine = fields.includes("again");
+  username.value = mine ? me?.name ?? "" : "";  // a password manager keeps the new password under this name,
+  fresh.autocomplete = mine ? "new-password" : "off";  // and is not to put somebody else's in the place of the admin's own
   showNew(false);
 }
 function showNew(on) { ["new_password", "again"].forEach((name) => { $("#stepask").elements[name].type = on ? "text" : "password"; }); }
@@ -29,7 +32,9 @@ function sameTwice(first, again, msg) {  // a slip in a password that nobody els
 }
 
 // ---- one's own ----
+const OWN_PASSWORD = "/api/account/password";
 const ownUnknown = (why) => `Not known whether your new password was saved: ${why}. Try the new one. If it is refused, the one before still holds.`;
+const setupUnknown = (why, fresh) => `${fresh ? ownUnknown(why) : `Not known whether your second step is on: ${why}. Close this and sign in again.`} If a code is asked for, your second step is on: use the app, and then make new recovery codes under Your sign-in, because you have not seen the first ones.`;
 function askLoginNew(on) {
   const field = $("#login").elements.new_password;
   $("#loginnew").hidden = !on;
@@ -44,15 +49,30 @@ function loginNew(e, f) {  // whether this answer to a sign-in is about a passwo
     $("#loginerror").textContent = first ? "" : e.message;
     return true;
   }
-  if (e.need || e.status < 500 || !f.get("new_password")) return false;
+  if (e.need || (e.status < 500 && e.status !== 401) || !f.get("new_password")) return false;
   askLoginNew(false); $("#login").elements.password.value = "";
-  $("#loginerror").textContent = ownUnknown(e.message);
+  $("#loginerror").textContent = e.status === 401 ? e.message : ownUnknown(e.message);  // the server says there what to try
   return true;
 }
+// The answer has the cookie of a new session, so other requests wait for it (`api`). If it is lost, the cookie may be too: then
+// the next request ends at the sign-in, which has to say why.
+function renews(answer) {
+  const over = renewing = answer.then(() => { renewed = performance.now(); }, (e) => {
+    if (!(e instanceof SignedOut) && !(e.status < 500)) $("#loginerror").textContent = ownUnknown(e.message);
+  }).finally(() => { if (renewing === over) renewing = null; });
+}
+function noteOwn(e) {  // what came of it, for who closed the window before
+  const hide = el("button", "Hide", "quiet"); hide.type = "button";
+  hide.onclick = () => { $("#signinnote").hidden = true; };
+  $("#signinnote").replaceChildren(!e ? "Your password is changed. Your other devices have been signed out." : e.status < 500 ? `Your password was not changed: ${e.message}` : ownUnknown(e.message), hide);
+  $("#signinnote").hidden = false;
+}
 function ownPassword() {
-  askPerson({ title: "Change your password", go: "Change it", path: "/api/account/password", fields: ["fresh", "again", "show"], unknown: ownUnknown,
+  askPerson({ title: "Change your password", go: "Change it", path: OWN_PASSWORD, fields: ["who", "fresh", "again", "show"], unknown: ownUnknown,
+    away: noteOwn,
     text: `Your other devices are signed out, and this one stays signed in.${isAdmin() ? " API tokens that you made end: make new ones for the tools that use them." : ""} Enter your present password below the new one.`,
     then: async () => {
+      $("#loginerror").textContent = "";
       if (isAdmin() && tab === "Admin") tokensChanged("Your password is changed, so the tokens that you made have ended.");
       await ownAgain("Your password is changed. Your other devices have been signed out.");
     } });

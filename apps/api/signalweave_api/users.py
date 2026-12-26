@@ -33,8 +33,8 @@ def recorded(core: str, *records: tuple[str, dict]) -> str:
         from signalweave_core import CoreService
         c = CoreService(core, backfill=False)
         try:
-            for kind, detail in records:
-                c.audit(datetime.now(timezone.utc), kind, {**detail, "by": "a command on the server"})
+            first, *more = [(kind, {**detail, "by": "a command on the server"}) for kind, detail in records]
+            c.audit(datetime.now(timezone.utc), *first, *more)
         finally:
             c.close()
     except Exception as exc:  # noqa: BLE001 - whatever is wrong with it, the change is made

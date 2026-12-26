@@ -2444,21 +2444,21 @@ trials with a connection that came back after 90 minutes. Operators see that, vi
 
 ### ADR-0042: Accounts and passwords are managed in the dashboard, and a password that an admin gave is good for one sign-in
 
-**Accepted** (2026-12-26, by the owner: "an admin confirms with their password; each change is logged"), built, experimental: `signalweave_api/accounts.py`, `names.py`, `static/people.js`.
+**Accepted** (2026-12-26, by the owner: "an admin confirms with their password; each change is logged"), built, experimental: `signalweave_api/accounts.py`, `names.py`, `static/people.js`, `static/audit.js`.
 It takes the place of the sentences in ADR-0041 (8) that a route makes only limited viewers, no new password and no other role.
 
 **Context.** Another account, a new password or another role took a shell on the server, and nobody could change their own password.
 
 **Decision.**
-1. *Everybody changes their own password* with the present one, and a code if there is a second step. The other sessions end, the one that asks goes on. It is looked at again in the transaction that writes: of two new passwords
-   at the same time one holds.
+1. *Everybody changes their own password* with the present one, and a code if there is a second step. The other sessions end, and the page that asks gets a new one: a cookie that somebody copied before ends as well. The old one is looked at again in the
+   transaction that writes: of two new passwords at the same time one holds. A request that was under way with the old cookie is refused, did nothing, and is sent once more by the page.
 2. *An admin makes an account, gives a new password, changes a role, signs an account out and deletes it.* Each asks for the admin's password and code (`confirm_person`), is tried before the code is used up, and is recorded inside the change:
    no record, no change. The path is that of ADR-0041 (8), with the same limit: the record is saved first, in another database, so a crash just then can leave a record of a change that did not happen.
 3. *A password that an admin gave signs nobody in.* The sign-in answers `need: password`, and the page asks for another one, twice. Password, new password and code are sent together, as in ADR-0034 (4), and saved in one transaction with the session. So there is
-   no half session, and a wrong code changes nothing. Until then no session of the account counts, by the one check of `AuthStore.who`. The given password itself is refused as the new one.
+   no half session, and a wrong code changes nothing. The records of the choice and of the sign-in are written together, last, once the session was found to count: a choice that is taken back is not in the log. Until then no session of the account counts, by the one check of `AuthStore.who`. The given password itself is refused as the new one.
    The mark is the salt of the given password in a table of its own. It holds for that password only: whoever sets another, also an older version, leaves a mark that says nothing. It cannot lock anybody out.
 4. *An admin who can sign in is always left.* Nobody does any of it to the own account, and that the one who asks is an admin is looked at inside the transaction. So the one who asks is left. Of two admins who do it to each other at the same moment, the second gets 401.
-   The command has nobody who asks, so there the last admin who can sign in is counted: it is neither deleted nor given another role. Before, the command did that. `add NAME --role admin` makes another one first, and works without any admin.
+   The command has nobody who asks, so there the last admin who can sign in is counted (a name of more than 64 characters cannot): it is neither deleted nor given another role. Before, the command did that. `add NAME --role admin` makes another one first, and works without any admin.
 5. *Places are neither lost nor widened.* A new password keeps the limit. A limited account gets no other role before the limit is taken away. If an older version made it an operator or admin, nobody can sign in; the page makes it a viewer again and then gives it a password, and it has its limit
    all the time. A deleted account leaves nothing, and one made again under its name is a new one that has what the admin chose.
 6. *The page sends what it saw* (`seen`, as in ADR-0041) for a new password, a role and a deletion: 409 if the account is not that any more. That also makes a second try after a lost answer harmless. Signing out does not need it: it does no harm.
@@ -2468,6 +2468,8 @@ It takes the place of the sentences in ADR-0041 (8) that a route makes only limi
 9. *The rules are in one place* (`Accounts`, `new_name`, `password_trouble`) for the page and the command. A password has 12 to 256 characters: the sign-in cut off a longer one, so the command could set one that never fitted. `add NAME --given` asks for another at the next sign-in; without it
    the password counts as the person's own, because whoever types it on the server is often that person, and the first admin is made that way.
 10. *One new table only*, as in ADR-0033. An older version does not know it and takes a given password as any other. After the next upgrade the person is asked then. Copies have the table.
+
+11. *The log can be read back.* `GET /api/audit` takes `before` for older records and `about=accounts` for those of accounts and sign-ins alone, filtered in the database: other records, which somebody may make on purpose, do not push them out of sight.
 
 **Rejected.** *A link or a code to set a password:* the server cannot send anything, so the admin would pass it on by hand like a password. *A password made up by the server:* it would have to be shown and passed on all the same. *Only advising the person to change it:* the log could not say
 whether the admin still knows it. *Counting admins alone, without the rule on the own account:* it takes a mistake in the count to lock everybody out. *Unicode's table of look-alikes:* a file to keep up to date, for names on one site.

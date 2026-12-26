@@ -28,6 +28,7 @@ LIMITED = f"(EXISTS(SELECT 1 FROM limited l WHERE l.name=u.name) OR {HAS_PLACES}
 # only in a damaged file. It is limited, but whether its hash is inverted is not known, so nobody can sign in
 LOST = f"({HAS_PLACES} AND NOT EXISTS(SELECT 1 FROM limited l WHERE l.name=u.name))"
 LIMITED_TOKEN = "lim."
+CODE_ASKED, NEW_PASSWORD_ASKED = "code asked:", "new password asked:"  # with a name, in token_days
 EVERYWHERE = "everywhere"  # the places of an account that is not limited. Never None: so nothing missing means this
 # an older version has set its password, or made it anew, or the row is lost: nobody can sign in until an admin decides
 SHUT = f"(EXISTS(SELECT 1 FROM limited l WHERE l.name=u.name AND l.salt<>u.salt) OR {LOST})"
@@ -65,6 +66,12 @@ def seal(stored: bytes) -> bytes:
     """The password hash of a limited account as it is stored, and back again. It stops an older program, which compares
     the bytes as they are, and nobody who has the file."""
     return bytes(b ^ 255 for b in stored)
+
+
+def forget_asked(db: sqlite3.Connection, name: str) -> None:
+    """That it was recorded today that somebody used the password and stopped there (`Tokens.once_a_day`): of another
+    password, or another account of this name, it is to be recorded again."""
+    db.execute("DELETE FROM token_days WHERE what IN (?,?)", (CODE_ASKED + name, NEW_PASSWORD_ASKED + name))
 
 
 def forget_limit(db: sqlite3.Connection, name: str) -> None:
@@ -127,10 +134,10 @@ class AuthStore:
         return sqlite3.connect(self.path, timeout=10)
 
     def set_user(self, name: str, password: str, role: str, *, limited: bool = False,
-                 db: sqlite3.Connection | None = None, given: bool = False, keep: str = "") -> None:
+                 db: sqlite3.Connection | None = None, given: bool = False) -> None:
         """A new account, or a new password. An account that is limited stays so; `limited`: it is from now on. `db`:
         to do it as a part of a transaction that writes. `given`: by somebody else, so the person has to choose another
-        at the next sign-in. `keep`: the session (a token) that does not end."""
+        at the next sign-in."""
         if role not in ROLES:
             raise ValueError(f"role must be one of {ROLES}")
         if trouble := password_trouble(password):
@@ -156,8 +163,8 @@ class AuthStore:
             db.execute("DELETE FROM given_passwords WHERE name=?", (name,))
             if given:
                 db.execute("INSERT INTO given_passwords VALUES (?,?)", (name, salt))
-            # credential change ends sessions
-            db.execute("DELETE FROM sessions WHERE name=? AND token_hash<>?", (name, session_key(keep)))
+                forget_asked(db, name)
+            db.execute("DELETE FROM sessions WHERE name=?", (name,))  # credential change ends sessions
 
     def delete_user(self, name: str, db: sqlite3.Connection | None = None) -> None:
         with nullcontext(db) if db else self._db() as db:
@@ -167,6 +174,7 @@ class AuthStore:
             db.execute("DELETE FROM given_passwords WHERE name=?", (name,))
             forget_step(db, name)
             forget_limit(db, name)
+            forget_asked(db, name)
 
     @staticmethod
     def _limited(db: sqlite3.Connection, name: str) -> bool:
@@ -292,7 +300,19 @@ class AuthStore:
         with self._db() as db:
             db.execute("DELETE FROM sessions WHERE token_hash=?", (session_key(token),))
 
+    def renew(self, db: sqlite3.Connection, name: str, password: str, session: str) -> str | None:
+        """A new password by the person, and a new session (a token) in place of the one that asks. All others end, and
+        whoever has a copy of this one is out too. None if that session does not count."""
+        if not (who := self.who(session, db)):
+            return None
+        stepped = db.execute("SELECT 1 FROM stepped WHERE token_hash=?", (session_key(session),)).fetchone()
+        self.set_user(name, password, who[1], db=db)
+        salt = db.execute("SELECT salt FROM users WHERE name=?", (name,)).fetchone()[0]
+        return self.open_session(db, name, salt, stepped=bool(stepped))
+
     def logout_everywhere(self, name: str, db: sqlite3.Connection | None = None) -> int:
-        """End every session of this account, the one that asks included. Returns how many there were."""
+        """End every session of this account, the one that asks included. Returns how many had not run out."""
         with nullcontext(db) if db else self._db() as db:
-            return db.execute("DELETE FROM sessions WHERE name=?", (name,)).rowcount
+            live = db.execute("DELETE FROM sessions WHERE name=? AND expires>?", (name, time.time())).rowcount
+            db.execute("DELETE FROM sessions WHERE name=?", (name,))
+            return live

@@ -262,10 +262,13 @@ class SecondStep:
                        (name,))
             record()
 
-    def reset(self, name: str, record: Callable[[], None] = lambda: None) -> bool:
+    def reset(self, name: str, record: Callable[[], None] = lambda: None,
+              guard: Callable[[sqlite3.Connection], None] = lambda db: None) -> bool:
         """For somebody who lost the phone: another admin, or the command on the server. It ends all sessions, because
-        the phone may be signed in. False if there is none to take away."""
+        the phone may be signed in. False if there is none to take away. `guard`: raises if whoever asks may not any
+        more."""
         with self._writing() as db:
+            guard(db)
             had = db.execute("SELECT 1 FROM second_step WHERE name=?", (name,)).fetchone()
             forget_step(db, name)
             if had:

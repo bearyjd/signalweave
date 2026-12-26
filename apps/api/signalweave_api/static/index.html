@@ -359,8 +359,10 @@
         <pre id="tokencurl"></pre>
         <p>If ca.crt is named there: it is the file secrets/ca.crt of the server. Copy it to where the script runs.</p></div></div>
     <div class="card admin"><h2>Audit log</h2><p id="chain"></p>
-      <p><label><input type="checkbox" id="auditraw"> Show the records as they are stored</label></p>
-      <div class="scroll tall"><table id="audit" class="stack"></table></div></div>
+      <p><label>Show <select id="auditabout"><option value="">all records</option><option value="accounts">accounts and sign-ins</option></select></label>
+        <label><input type="checkbox" id="auditraw"> Show the records as they are stored</label></p>
+      <div class="scroll tall"><table id="audit" class="stack"></table></div>
+      <p><button id="auditolder" type="button" class="quiet" hidden>Older records</button> <span id="auditmsg" role="status"></span></p></div>
     <div class="card"><h2>Profile</h2><p id="lab"></p></div>
   </section>
 </main>
@@ -383,6 +385,7 @@
     <div data-ask="name" hidden><label>Name to sign in with <input name="name" maxlength="64" autocapitalize="off" spellcheck="false" autocomplete="off"></label></div>
     <div data-ask="role" hidden><label>Role <select name="role"><option>viewer</option><option>operator</option><option>admin</option></select></label>
       <p id="stepasksees" class="muted"></p></div>
+    <div data-ask="who" hidden><label>User name <input name="username" readonly autocomplete="username"></label></div>
     <div data-ask="fresh" hidden><label>New password, at least 12 characters <input name="new_password" type="password" minlength="12" maxlength="256" autocomplete="new-password"></label></div>
     <div data-ask="again" hidden><label>The new password again <input name="again" type="password" maxlength="256" autocomplete="new-password"></label></div>
     <div data-ask="show" hidden><p><label><input type="checkbox" id="stepaskshow"> Show the new password</label></p></div>
@@ -456,6 +459,7 @@
 <script src="/static/signin.js"></script>
 <script src="/static/accounts.js"></script>
 <script src="/static/people.js"></script>
+<script src="/static/audit.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

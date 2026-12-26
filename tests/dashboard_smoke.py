@@ -4003,6 +4003,7 @@ def second_step(page, tab, signed_out: list[bool], bad_responses: list[tuple[int
         expect(phone_page.locator("#stepkeytext")).to_be_visible()
         check("second step: and sets up a new one", Phone(phone_page.inner_text("#stepkeytext")).key != theirs.key)
         other.close()
+        given_password_and_rule(page, codes[5], codes[6])
         page.select_option("#ruleform select", "nobody")
         page.click("#ruleform button")
         answer(PASSWORD, codes[3])
@@ -4166,6 +4167,91 @@ def limited_account(page, tab) -> None:
     other.close()
 
 
+def sign_in_with(theirs, name: str, password: str, new: str = "", again: str = "") -> None:
+    theirs.fill("#login input[name=username]", name)
+    theirs.fill("#login input[name=password]", password)
+    theirs.click("#login button:text-is('Sign in')")
+    if new:
+        expect(theirs.locator("#loginnew")).to_be_visible()
+        theirs.fill("#login input[name=new_password]", new)
+        theirs.fill("#loginnewagain", again or new)
+        theirs.click("#login button:text-is('Sign in')")
+
+
+def given_password_and_rule(page, make: str, end: str) -> None:
+    """While everyone needs a second step: the first sign-in with a password that an admin gave asks for one's own and
+    sets up the second step, and saves both together. `make`, `end`: codes of the admin, to make and delete it."""
+    name, given, own = "smoke both", PASSWORD + " given", PASSWORD + " own"
+
+    def ask(path: str, code: str, **body):
+        r = page.request.post(URL + path, headers={"x-signalweave": "1"},
+                              data={**body, "password": PASSWORD, "code": code})
+        assert r.ok, r.text()
+    ask("/api/accounts", make, name=name, role="viewer", new_password=given)
+    other = page.context.browser.new_context(viewport={"width": 360, "height": 700},
+                                             ignore_https_errors=os.environ.get("SW_IGNORE_TLS") == "1")
+    theirs = other.new_page()
+    theirs.goto(URL + "/")
+    sign_in_with(theirs, name, given, own)
+    expect(theirs.locator("#stepkey")).to_be_visible()
+    theirs.route("**/api/login", lambda r: r.abort())
+    theirs.fill("#stepkey input[name=code]", "000000")
+    theirs.keyboard.press("Enter")
+    said = theirs.locator("#stepmsg")
+    expect(said).to_contain_text("whether your new password was saved")
+    check("accounts: password and second step together, the answer lost: the page says what may be on, and what to do",
+          "If a code is asked for" in said.inner_text() and "new recovery codes" in said.inner_text())
+    theirs.unroute("**/api/login")
+    set_up_second_step(theirs, "with a password of one's own")
+    expect(theirs.locator("#whoname")).to_contain_text(name)
+    check("accounts: a given password and the rule for a second step: both are replaced and set up in one sign-in",
+          theirs.request.get(URL + "/api/me").status == 200)
+    other.close()
+    seen = next(a["seen"] for a in answers(page, "/api/accounts")["accounts"] if a["name"] == name)
+    ask("/api/accounts/delete", end, name=name, seen=seen)
+
+
+def audit_pages(page, tab) -> None:
+    """Older records, and only those of accounts and sign-ins: with 3 records at a time in place of 100."""
+    asked: list[str] = []
+
+    def three(route) -> None:
+        asked.append(route.request.url)
+        route.continue_(url=route.request.url.replace("limit=100", "limit=3"))
+    rows, msg = page.locator("#audit tbody tr, #audit tr:not(.head)"), page.locator("#auditmsg")
+    page.route("**/api/audit?*", three)
+    tab("Overview")
+    tab("Admin")
+    expect(msg).to_contain_text("3 records listed, and there are older ones")
+    page.click("#auditolder")
+    expect(msg).to_contain_text("6 records listed")
+    check("audit: older records come below the newest", rows.count() == 6 and "before=" in asked[-1], asked[-1])
+    page.select_option("#auditabout", "accounts")
+    expect(msg).to_contain_text("3 records listed")
+    page.click("#auditolder")
+    expect(msg).to_contain_text("6 records listed")
+    page.check("#auditraw")
+    want = [json.dumps(d, separators=(",", ":"), ensure_ascii=False) for _, _, d in
+            answers(page, "/api/audit?limit=6&about=accounts")["records"]]
+    shown = page.locator("#audit .raw").all_inner_texts()
+    check("audit: only accounts and sign-ins, page after page", shown == want and "about=accounts" in asked[-1],
+          (shown, want))
+    fits = page.viewport_size
+    page.set_viewport_size({"width": 360, "height": 700})
+    wide = page.evaluate("document.documentElement.scrollWidth")
+    check("audit: fits 360 px", wide <= 360, wide)
+    page.set_viewport_size(fits)
+    page.unroute("**/api/audit?*")
+    page.route("**/api/audit?*", lambda r: r.abort())
+    page.click("#auditolder")
+    expect(msg).to_contain_text("could not be loaded")
+    check("audit: older ones that do not come are said, and what is listed stays", rows.count() == 6, msg.inner_text())
+    page.unroute("**/api/audit?*")
+    page.uncheck("#auditraw")
+    page.select_option("#auditabout", "")
+    expect(msg).to_contain_text("listed")
+
+
 def manage_accounts(page, tab) -> None:
     """An admin makes an account, whose owner chooses a password; changes its role, gives it a new password, signs
     it out and deletes it. Everything on a page of 360 px too."""
@@ -4215,14 +4301,28 @@ def manage_accounts(page, tab) -> None:
     theirs.goto(URL + "/")
 
     def sign_in_there(password: str, new: str = "", again: str = "") -> None:
-        theirs.fill("#login input[name=username]", name)
-        theirs.fill("#login input[name=password]", password)
-        theirs.click("#login button:text-is('Sign in')")
-        if new:
-            expect(theirs.locator("#loginnew")).to_be_visible()
-            theirs.fill("#login input[name=new_password]", new)
-            theirs.fill("#loginnewagain", again or new)
-            theirs.click("#login button:text-is('Sign in')")
+        sign_in_with(theirs, name, password, new, again)
+
+    def new_fields() -> tuple[bool, list[str]]:
+        return theirs.locator("#loginnew").is_visible(), theirs.locator("#loginnew input").evaluate_all(
+            "(n) => n.map((i) => i.value).filter(Boolean)")
+    sign_in_there(given, own, own + "x")
+    expect(theirs.locator("#loginerror")).to_contain_text("not the same")
+    theirs.locator("#login input[name=username]").press("End")
+    theirs.keyboard.type("x")
+    check("accounts: another name takes the question for a new password away", new_fields() == (False, []))
+    sign_in_there(given, own, own + "x")
+    expect(theirs.locator("#loginerror")).to_contain_text("not the same")
+    theirs.evaluate("resetSecondStep()")  # as every sign-out does
+    check("accounts: so does a sign-out", new_fields() == (False, []))
+    # a server that does not answer: the page waits 30 s, here half a second
+    theirs.evaluate("() => { window.wait = AbortSignal.timeout; "
+                    "AbortSignal.timeout = () => wait.call(AbortSignal, 500); }")
+    theirs.route("**/api/login", lambda r: None)
+    sign_in_there(given)
+    expect(theirs.locator("#loginerror")).to_contain_text("did not answer in time")
+    theirs.unroute("**/api/login")
+    theirs.evaluate("() => { AbortSignal.timeout = window.wait; }")
     sign_in_there(given, own, own + "x")
     expect(theirs.locator("#loginerror")).to_contain_text("not the same")
     wide = theirs.evaluate("document.documentElement.scrollWidth")
@@ -4265,7 +4365,11 @@ def manage_accounts(page, tab) -> None:
     check("accounts: another role signs it out, and the keyboard is at its button again", page.evaluate(
         "document.activeElement.getAttribute('aria-label')") == f"Change {name}")
 
+    kinds = "(n) => n.filter((i) => i.offsetParent && i.autocomplete).map((i) => [i.autocomplete, i.value])"
     change("#accountpassword")
+    got = page.locator("#stepask input").evaluate_all(kinds)
+    check("accounts: a password manager is not told that somebody else's new password is one's own",
+          got == [["off", ""], ["current-password", ""]], got)
     form.locator("input[name=new_password]").fill(given)
     go()
     expect(said).to_contain_text("has a new password")
@@ -4274,6 +4378,10 @@ def manage_accounts(page, tab) -> None:
     theirs.click("#mysignin")
     theirs.click("#stepownpassword")
     ask = theirs.locator("#stepask")
+    got = ask.locator("input").evaluate_all(kinds)
+    check("accounts: for one's own it is told the name, the new and the present one", got == [
+        ["username", name], ["new-password", ""], ["new-password", ""], ["current-password", ""]]
+        and theirs.evaluate("document.activeElement.name") == "new_password", got)
 
     def change_own(present: str, new: str, again: str = "") -> None:
         ask.locator("input[name=new_password]").fill(new)
@@ -4283,15 +4391,91 @@ def manage_accounts(page, tab) -> None:
     change_own(own, own + "2", own)
     expect(theirs.locator("#stepmsg")).to_contain_text("not the same")
     fits_phone(theirs, "accounts: the own password", "own-password", 360)
+    before = other.cookies()
     theirs.route("**/api/account/password", lambda r: (r.fetch(), r.abort()))
     change_own(own, own + "2")
     expect(theirs.locator("#stepmsg")).to_contain_text("Try the new one")
     theirs.unroute("**/api/account/password")
+    other.add_cookies(before)  # as if the cookie of the new session had been lost with the answer
+    theirs.evaluate("api('/api/me').catch(() => {})")
+    expect(theirs.locator("#login")).to_be_visible()
+    expect(theirs.locator("#loginerror")).to_contain_text("Try the new one")
+    sign_in_there(own + "2")
+    expect(theirs.locator("#whoname")).to_contain_text(name)
+
+    # a request that had the cookie from before is asked again with the new one, and does not end at the sign-in
+    held: list = []
+
+    def hold() -> None:
+        held.clear()
+        theirs.route("**/api/account/password", lambda r: held.append((r, r.fetch())))
+
+    def release() -> None:
+        while not held:
+            theirs.wait_for_timeout(50)
+        held[0][0].fulfill(response=held[0][1])
+        theirs.unroute("**/api/account/password")
+    old = [True]
+
+    def me_once(route) -> None:
+        if old:
+            old.pop()
+            route.fulfill(status=401, content_type="application/json", body='{"detail": "sign in"}')
+        else:
+            route.continue_()
+    theirs.click("#mysignin")
+    theirs.click("#stepownpassword")
+    hold()
+    theirs.route("**/api/me", me_once)
     change_own(own + "2", own + "3")
-    expect(theirs.locator("#stepsaid")).to_be_visible()
+    theirs.evaluate("() => { api('/api/me').then((m) => { window.asked = m.name; }); }")
+    theirs.wait_for_timeout(300)
+    waits = theirs.evaluate("window.asked === undefined") and theirs.locator("#login").is_hidden()
+    release()
+    theirs.wait_for_function("window.asked !== undefined")
     expect(theirs.locator("#stepmsg")).to_contain_text("Your password is changed")
-    check("accounts: the own password is changed, and this page stays signed in, also after a lost answer",
-          theirs.request.get(URL + "/api/me").status == 200 and not errors, errors)
+    theirs.unroute("**/api/me")
+    check("accounts: the own password is changed, and this page stays signed in with a new session",
+          waits and theirs.evaluate("window.asked") == name and theirs.request.get(URL + "/api/me").status == 200
+          and not errors, errors)
+    # the window closed before the answer: what came of it is said all the same
+    note = theirs.locator("#signinnote")
+    for present, new, says in ((own + "2", own + "4", "was not changed"), (own + "3", own + "2", "is changed")):
+        theirs.click("#stepownpassword")
+        hold()
+        change_own(present, new)
+        theirs.keyboard.press("Escape")
+        expect(theirs.locator("#stepbox")).to_be_hidden()
+        release()
+        expect(note).to_contain_text(says)
+        theirs.click("#mysignin")
+    check("accounts: a window closed before the answer: the page says whether the own password was changed", True)
+
+    # a second step beside a given password: the question for the code keeps the new password
+    theirs.click("#stepon")
+    ask.locator("input[name=password]").fill(own + "2")
+    theirs.click("#stepgo")
+    app, _ = set_up_second_step(theirs, "of an account that gets a password")
+    expect(theirs.locator("#stepoff")).to_be_visible()
+    tab("Overview")
+    tab("Admin")
+    change("#accountpassword")
+    check("accounts: the question says that the second step stays", "It keeps its second step" in form.inner_text())
+    form.locator("input[name=new_password]").fill(given)
+    go()
+    expect(said).to_contain_text("has a new password")
+    theirs.reload()
+    expect(theirs.locator("#login")).to_be_visible()
+    sign_in_there(given, own + "3")
+    expect(theirs.locator("#logincode")).to_be_visible()
+    theirs.fill("#logincode input", app.wrong())
+    theirs.click("#login button:text-is('Sign in')")
+    expect(theirs.locator("#loginerror")).to_contain_text("not right")
+    theirs.fill("#logincode input", app.code())
+    theirs.click("#login button:text-is('Sign in')")
+    expect(theirs.locator("#whoname")).to_contain_text(name)
+    check("accounts: a given password and a second step: one sign-in asks for both, and a wrong code loses nothing",
+          theirs.locator("#loginnew").is_hidden() and not errors, errors)
 
     change("#accountsignout")
     go()
@@ -4299,9 +4483,13 @@ def manage_accounts(page, tab) -> None:
     theirs.reload()
     expect(theirs.locator("#login")).to_be_visible()
     sign_in_there(own + "3")
+    theirs.fill("#logincode input", app.code())
+    theirs.click("#login button:text-is('Sign in')")
     expect(theirs.locator("#whoname")).to_contain_text(name)
     change("#accountdelete")
     check("accounts: before it is deleted the page says what that means", "cannot be undone" in form.inner_text())
+    about = page.get_attribute("#stepbox", "aria-describedby")
+    check("accounts: and a screen reader is pointed at it", "cannot be undone" in page.inner_text(f"#{about}"), about)
     fits_phone(page, "accounts: deleting", "account-delete", 360)
     go()
     expect(said).to_contain_text(f"The account {name} is deleted")
@@ -4310,6 +4498,8 @@ def manage_accounts(page, tab) -> None:
     expect(theirs.locator("#login")).to_be_visible()
     check("accounts: deleted, signed out, and the keyboard has a place", row.count() == 0 and page.evaluate(
         "document.activeElement.id") == "accountmake", page.evaluate("document.activeElement.id"))
+    check("accounts: the closed window keeps nothing about the account", name not in page.locator(
+        "#stepbox").evaluate("(b) => b.textContent"))
     other.close()
 
     # the admin's own, and back
@@ -4900,6 +5090,7 @@ def main() -> None:
             not_run("places: a viewer is limited, signs in and is let go", "no SW_WRITE_TESTS or no viewer")
         if WRITE and os.environ.get("SW_CORE_DB"):  # on a server made for this run
             manage_accounts(page, tab)
+            audit_pages(page, tab)
         else:
             not_run("accounts: made, changed and deleted", "SW_WRITE_TESTS is not 1 or SW_CORE_DB is not set")
         token = api_tokens(page, tab) if WRITE else not_run("tokens: made, used and revoked", "SW_WRITE_TESTS is not 1")
