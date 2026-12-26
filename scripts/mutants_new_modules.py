@@ -266,6 +266,11 @@ TARGETS: dict[str, Target] = {
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
+    "server_journal:keep:const:1#1": "how far the lines of the file are indented",
+    "server_requests:ServerHelper.ask:swap:self.refuse(action, target, now)#1":
+        "two looks inside one transaction, and either ends it",
+    "server_requests:ServerHelper.ask:swap:self.core.db.execute(self.core.storage.upsert_setting_sql, (REQUEST_KE#1":
+        "two writes of one transaction",
     "lines_sim:SimVision.on_outage:swap:self._plan_day(now.date())#1":
         "the order of two steps that do not touch each other",
     **{f"lines_camera:CameraAdapter.apply_remote:{how}:self._tell_tracker(*self.tracker.zones, *zones)#1":

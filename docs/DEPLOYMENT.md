@@ -1080,7 +1080,7 @@ that this entry was never confirmed, no backup is made and the reason starts wit
 [Database damaged](PI-OPERATIONS.md#database-damaged). The `-shm` file beside the database is what shows it, so never delete it. If a step fails, or you press Ctrl-C or lose the SSH session, the unfinished copy is removed and the
 server started again. A step that stops or starts containers is finished first, so this can take until the server is healthy
 (`--wait`, 180 seconds at most by default); press Ctrl-C once and wait for the prompt. If
-the script itself is killed (`kill -9`, power loss) nothing starts the server again: use the command under "After a host reboot". The
+the script itself is killed (`kill -9`, power loss) nothing starts the server again, unless [the helper](#after-a-host-reboot) is installed: use the command under "After a host reboot". The
 directory that is left has no `backup.json`; `restore` refuses it and the next backup names it.
 
 | In the backup | Not in it |
@@ -1223,23 +1223,25 @@ policy `always` (checked in podman 5.7.0's unit file and with the same filter; t
    `git checkout` to do first; compose would try to download it.
 3. `podman ps`: the broker, core and the API are `healthy` within about a minute. The nodes send what they kept.
 
-To have it done at boot, a systemd user unit can run the command of step 2; the user also needs `loginctl enable-linger`, or
-its containers end when it signs out. The unit runs compose, not the script, so nothing warns: after going back from an upgrade from
-a bundle do the `git checkout` that the message gave before the next reboot, or switch the unit off until then
-(`systemctl --user disable signalweave-server`). This example has **not been tested**:
+**To have it done at boot** (experimental, ADR-0043; not tried on a real machine yet, only with stand-ins for podman and systemd): `python3 scripts/server_helper.py install`, as the user who
+owns the containers, with `--project` and `--env-file` if the install has others. It writes the user unit
+`signalweave-server-<project>.service` and starts it. The user also needs linger, or nothing starts before it signs in and its containers end when it signs out:
+`sudo loginctl enable-linger <user>`, which `install` prints and does not run.
 
-```ini
-# ~/.config/systemd/user/signalweave-server.service, then: systemctl --user enable signalweave-server
-[Unit]
-Description=SignalWeave server
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-WorkingDirectory=/path/to/signalweave
-ExecStart=/usr/bin/podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d --no-build
-[Install]
-WantedBy=default.target
-```
+- After a start of the machine it runs `podman start` for the containers that ran before, and tries again for an hour. It makes no container and downloads nothing. It does not use the
+  source tree for this, so the step with `git checkout` above is not needed.
+- What somebody stopped for more than a minute stays off until it has run again. A stop just before the reboot can be missed.
+- If a `backup`, `upgrade` or `rollback` was cut off, it first starts the server as it was, or goes back to the version before. If that is not certain to be right (the folder or the settings were changed, or three tries failed), it leaves
+  the server as it is and names the command in its log.
+- `status` says what it would start and whether linger is on; exit status 1 if something is missing. `remove` takes the unit away; the server runs on.
+- Its notes and `helper.log` are in `~/.local/state/signalweave/<project>/`. `journalctl --user -u signalweave-server-<project>` has the same lines.
+- If you made the unit `signalweave-server.service` from an older version of this page, switch it off: `systemctl --user disable signalweave-server.service`. `install` tells you if it is there.
+- A `git checkout` of a version without `scripts/server_helper.py` leaves the unit without its program: `remove` it before.
+
+With `install --updates` an admin can also ask for a backup, for the version that `server_upkeep.py prepare` made ready, and for the way back, in the dashboard
+([how](INSTALL.md#update-the-server-from-the-dashboard)). One backup in 12 hours, one upgrade or way back in an hour, and 2 GiB have to stay free. A request that the helper
+does not take up within ten minutes lapses. The card on Admin says why something was refused; the log on the server has the output of the command.
+The API behind it, for admins and not for tokens: `GET /api/server` and `POST /api/server/requests` with `action`, `target` and `password`.
 
 ## Ubuntu hosts: AppArmor confines the containerised broker
 Ubuntu ships a profile attached to `/usr/sbin/mosquitto`, and it also applies inside rootless

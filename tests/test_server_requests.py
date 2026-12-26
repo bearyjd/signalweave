@@ -7,6 +7,7 @@ import re
 import shutil
 import signal
 import sqlite3
+import stat
 import sys
 import time
 from contextlib import closing
@@ -139,15 +140,45 @@ def test_prepare_refuses_an_older_version(server):
 
 
 def test_prepare_of_what_runs_already_and_a_dry_run_note_nothing(server):
-    assert do(server, "prepare", "--dry-run")[0] == 0 and not state(server, "prepared.json")
+    code, text = do(server, "prepare", "--dry-run")
+    assert code == 0 and "Dry run: nothing was changed" in text and not state(server, "prepared.json")
     server.images[BUILT] = ("1" * 64, "0.0.1-aaaaaaaaaaaa", True, None)
     code, text = do(server, "prepare")
     assert code == 0 and "already runs" in text and not state(server, "prepared.json")
 
 
+def test_prepare_gets_the_broker_that_a_click_would_have_to_download(server, monkeypatch):
+    got = []
+    monkeypatch.setattr(su.si, "fetch_image", lambda host, engine, image, **k: got.append(image) or len(got) > 1)
+    monkeypatch.setattr(su.Upkeep, "known_id", lambda self, name: "")
+    code, text = do(server, "prepare")
+    assert code == 1 and "could not be downloaded" in text and not state(server, "prepared.json")
+    assert do(server, "prepare")[0] == 0 and got == [su.si.broker_pin(su.ROOT)[0]] * 2
+    with open(server.tmp / "signalweave.env", "a") as f:
+        f.write("SW_BROKER_IMAGE=broker\n")  # the settings name one that is here
+    assert do(server, "prepare")[0] == 0 and len(got) == 2
+
+
+def test_prepare_refuses_a_version_without_the_snapshot_tool(server, monkeypatch):
+    probe = su.Upkeep.probe
+    monkeypatch.setattr(su.Upkeep, "probe", lambda self, image, data=True: probe(self, image, data) | {
+        "tool": image != BUILT})
+    code, text = do(server, "prepare")
+    assert code == 1 and "no version that can be prepared" in text and not state(server, "prepared.json")
+
+
+def test_a_note_is_on_the_disk_with_its_name(tmp_path, monkeypatch):
+    did = []
+    monkeypatch.setattr(su, "sync_dir", lambda path: did.append((path, su.kept(tmp_path / "n"))))
+    su.keep(tmp_path / "n", {"a": 1})
+    assert did == [(tmp_path, {"a": 1})]
+
+
 def test_prepare_without_a_helper_says_how_to_switch(tmp_path, base):  # noqa: F811
     h = machine(tmp_path / "s", base)
     code, text = do(h, "prepare")
+    assert stat.S_IMODE((h.home() / ".local/state/signalweave/signalweave").stat().st_mode) == 0o700
+    assert text.startswith("Preparing a version for the project signalweave:")
     assert code == 0 and f"upgrade --image {BUILT}" in text and "install --updates" in text
 
 

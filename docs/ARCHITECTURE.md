@@ -2441,3 +2441,50 @@ trials with a connection that came back after 90 minutes. Operators see that, vi
 `/metrics` know no accounts. A backup from before the limit brings full access back, as with any older role.
 
 **Cost of reversing.** Low while few accounts are limited: `places NAME --unlimited` for each gives it back as it was. The tables may stay.
+
+### ADR-0043: A helper on the server starts it after a reboot, and switches it only between versions prepared there
+Built (2026-12-26), experimental, off until somebody installs it. The owner agreed to both parts on 2026-12-26. **Tested only with stand-ins for
+podman and systemd, also with the power gone at each step. Not tried: a real reboot, a real power cut, a real upgrade through it.**
+
+**Context.** Rootless podman does not start the server after a reboot (`podman-restart.service` takes only the policy `always`), and an update of the
+server needed a terminal (ROADMAP.md, item 3). Whatever can replace the server's containers has all the rights of the account that owns them, so
+the container that listens to the network must not have it.
+
+**Decision.**
+1. *One program outside the containers*, `scripts/server_helper.py`, as a systemd user unit of the account that owns the server. It has the rights that
+   the account has anyway, listens nowhere, and no container gets podman's socket or a folder from it. `install` writes the unit, `remove` takes it
+   away. Linger, without which nothing runs before a sign-in, needs an administrator: `install` prints that command and does not run it.
+2. *After a reboot it starts the containers that ran before, as they are*, with `podman start`. Not with compose: that would make new containers if the folder
+   had changed meanwhile, and could want an image that is not here. It notes what runs. What was stopped for more than a minute, while no command of
+   `server_upkeep.py` worked, was stopped by somebody and stays so; what needs such a one stays off too, because podman would start both. "Another start of the
+   machine" is the kernel's `boot_id`, so a restart of the helper alone starts nothing.
+3. *A server that was cut off in an upgrade goes back first.* On a server with a helper, `server_upkeep.py` keeps a journal (`upkeep.json`) of `backup`,
+   `upgrade` and `rollback`, whoever runs them. If only the stop was done, the containers of before are started. If the switch had begun, `rollback` runs with the
+   backup of that upgrade: nobody can tell from outside how far compose had got. It tries three times. If the folder or the settings
+   are not as they were, if it would start what somebody had stopped, or if a command ended with status 3, it does nothing more and says so. A
+   command of a person that was killed without a reboot is left to that person.
+4. *The dashboard can only ask, and only if the helper was installed with `--updates`.* The closed list: `backup`, `upgrade` (to the version that
+   `server_upkeep.py prepare` built here), `back` (from the last upgrade that was asked for there, for 7 days). `prepare` is typed at the server. It notes the image's id, the
+   id of the version it is for, and checksums of the compose file, the broker's and edge's settings, the scripts and the settings file. If any of
+   it is different later, the helper refuses. It builds nothing, downloads nothing and deletes nothing.
+5. *Two records in core's settings are the whole exchange*: `server_request`, one at a time, and `server_helper`, what the page shows. The helper reads and
+   writes them every 15 seconds with `podman exec` and a fixed script. No new table: the schema stays, there is no list to fill, and the record that is kept is the
+   audit log (`server.request` from the API with the actor, `server.result` from the helper).
+6. *A request is a stranger's text.* The API asks for the account's password again, and a code with a second step, but whoever controls core's database needs neither. So the helper
+   takes one of three words and a number from it, in a strict form, and compares the number with its own notes. No name, path, version or actor from there goes into a command, a path or a log.
+   It is carried out once (its number is on the disk before the first step; if that cannot be written, nothing is done) and only within 10 minutes. So an older copy of the database brings none back.
+7. *Limits*: one backup in 12 hours, one upgrade or way back in an hour, at most 8 backups of the helper on the disk (somebody has to delete some then), 2 GiB left free, at most 20 refusals a
+   day in the log. The times are in the helper's notes, not in the database.
+8. *Stricter than the terminal*, because nobody reads the warnings: refused if any container was stopped by hand; if the way back would put the snapshot in the place of the data (that brings back what was
+   deleted and undoes withdrawn consent); if the older version does not know the second step or the limits of accounts that have them.
+9. *The page keeps asking while the server is away* and shows how it ended from the helper's report, which is written again after each restart.
+
+**Rejected.** podman's socket in a container: whoever takes the API then has the account. `podman-restart.service` with the policy `always`: it starts what somebody stopped, and a server halfway
+through an upgrade. A table of requests, as the plan had it: an upgrade of the schema for one row. Letting the dashboard name an image: any image on the machine would do. Fetching versions: that needs a signing
+key and a source.
+
+**Limits.** SQLite only. A server that was installed from a bundle and still runs without internet cannot `prepare`. What is stopped less than about a minute before a reboot is started again. A checkout
+of a version without this script ends the unit's work until another checkout. Whoever controls core's database can have the one prepared version started, the way back taken, and a backup made, within those limits:
+some minutes without a dashboard each hour. The checksums tell a change, not who made it.
+
+**Cost of reversing.** Low: `python3 scripts/server_helper.py remove`, then drop the script, `serverhelper.py`, the two routes, the card and the journal in `server_upkeep.py`.

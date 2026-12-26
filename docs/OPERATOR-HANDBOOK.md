@@ -212,7 +212,10 @@ with `--dry-run` first.
    `The rollback was not done, and the server runs as before`: mend the reason it gives (often a full disk) and run it again.
 3. Check the software version and the nodes.
 
-**After a host reboot** the server does not start by itself.
+**The same from the dashboard** (experimental, only if the server has the helper with `--updates`): Admin, **Server**. If the card says that somebody has to look at the
+server, run `python3 scripts/server_helper.py status` there; the log that it names has the next command.
+
+**After a host reboot** the server starts by itself only if the helper is installed (`python3 scripts/server_helper.py status` says so; experimental). Otherwise:
 
 1. `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d --no-build` (`--profile full` with an edge on the same machine), with your own
    name after `-p` if the install was made with `--project`. Without `-p` a directory with another name would start a second, empty server. If it says that an image is missing, run `python3 scripts/signalweave_init.py` again.

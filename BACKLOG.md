@@ -909,8 +909,14 @@
 - [ ] A tool that brings the events of a damaged spool back into the queue.
 - Limit: a last journal frame damaged in its page and its salts so that it looks one generation older cannot be recognised without the `-shm` file.
 - Limit: whether the edge runs is read once. One that starts and crashes again right away can pass.
-- [ ] Owner decision: the rootless stack does not start after a host reboot. podman's `podman-restart.service` starts only the policy `always`, and
-  compose uses `unless-stopped`. Documented. The example user unit is untested.
+- [x] Owner decision (2026-12-26): the server starts by itself after a reboot, by a helper that somebody installs (ADR-0043, `scripts/server_helper.py`,
+  `tests/test_server_helper.py`, `tests/test_server_power_cuts.py`). It replaces the example user unit, which was never tried.
+- [x] Update the server from the dashboard (ADR-0043): `server_upkeep.py prepare`, the requests (`tests/test_server_requests.py`, `tests/test_server_routes.py`), the card on
+  Admin (`tests/dashboard_smoke.py`, with made-up answers).
+- [ ] **Before anybody relies on the helper**: on a real machine, a reboot with nobody signed in, a stopped container that stays stopped, an upgrade, a failed upgrade and
+  the way back from the dashboard, the power cut during an upgrade, and `systemctl --user restart` of the unit while the server's ports are in use.
+- [ ] The helper for a server from a bundle that runs without internet: `prepare --bundle`.
+- [ ] Say in "Needs attention" when the helper waits for a person, or when 8 backups are there. Today only the card says it.
 - [x] Found and fixed in two outside reviews: `recover` passed a cut-off end of the `-wal` file as an ordinary unfinished write. Any frame after the last
   commit is `INCOMPLETE` now, unless the `-shm` file shows that it was never committed. That file also shows a transaction that is missing as a whole.
   Without it, a rolled-back transaction that is still in the journal is called `INCOMPLETE` too: always copy the `-shm` file along.

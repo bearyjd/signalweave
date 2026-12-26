@@ -1,6 +1,7 @@
 """What core and the API do with the requests to the helper on the server (ADR-0043): what is written, what is refused,
 and that a report in another form is none."""
 import json
+import sqlite3
 import sys
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -87,7 +88,8 @@ def test_a_request_that_nobody_took_up_ends(core):
     later = NOW + timedelta(minutes=10)
     assert helper.view(later - timedelta(seconds=1))["request"]["state"] == "waiting"
     assert helper.view(later)["request"]["state"] == "expired"
-    assert helper.view(NOW - timedelta(hours=1))["request"]["state"] == "expired"  # the clock went back
+    assert helper.view(NOW - timedelta(minutes=1))["request"]["state"] == "waiting"
+    assert helper.view(NOW - timedelta(seconds=61))["request"]["state"] == "expired"  # the clock went back
     tell(core, later)
     assert helper.ask("backup", "", later, "ann") != first
 
@@ -103,6 +105,28 @@ def test_a_report_in_another_form_is_none(core, change):
     assert ServerHelper(core).view(NOW) == {"runs": False, "helper": None, "request": None}
     with pytest.raises(NotNow):
         ServerHelper(core).ask("backup", "", NOW, "ann")
+
+
+@pytest.mark.parametrize("number, fine", [(0, True), (9999, True), (10_000, False), (-1, False), (1.0, False)])
+def test_a_number_of_backups_has_its_bounds(core, number, fine):
+    tell(core, backups=number)
+    assert bool(ServerHelper(core).helper()) == fine
+
+
+@pytest.mark.sqlite_only(reason="looks at the lock of the file")
+def test_nobody_writes_between_the_look_and_the_request(core, tmp_path, monkeypatch):
+    tell(core)
+    helper, looks = ServerHelper(core), []
+
+    def shut(*_):
+        with closing(sqlite3.connect(tmp_path / "core.db", timeout=0)) as other, pytest.raises(
+                sqlite3.OperationalError, match="locked"):
+            other.execute("BEGIN IMMEDIATE")
+        looks.append(1)
+    refuse = helper.refuse
+    monkeypatch.setattr(helper, "refuse", lambda *a: (shut(), refuse(*a)))
+    helper.ask("backup", "", NOW, "ann", shut)
+    assert len(looks) == 2
 
 
 def test_only_what_is_known_is_passed_on(core):

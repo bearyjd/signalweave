@@ -395,6 +395,23 @@ built. A version that did not work stays on the Pi and is still offered. If its 
 offered. `status` on the Pi shows how the last switch ended, and `logs` has the details. Both also work during a switch. Other commands have to wait until it is over, which
 takes up to about six minutes (more if a version hangs when it is stopped), and say so. If you stop the node's service during a switch, the version before is started; stop it again if it is to stay off.
 
+### Update the server from the dashboard
+
+Experimental. **Not tried on a real machine yet**, only with stand-ins for podman and systemd, so do it the first time when you can reach the server. A version is still made ready at the server;
+the switch, the way back and a backup are then buttons.
+
+1. Once, on the server: `python3 scripts/server_helper.py install --updates`. It also starts the server [after a power cut](#after-a-power-cut).
+2. For each new version, on the server: `git pull`, then `python3 scripts/server_upkeep.py prepare`. The server runs on as it was.
+3. In the dashboard, Admin, **Server**, press **Switch to**. It asks for your password, and for a code if you have a second step.
+
+A backup is made first. The dashboard is away for some minutes, the page waits for it, and the nodes keep their events. If the new version is not healthy, the
+server goes back by itself and the card says so. **Go back to** is offered for 7 days. After `prepare`, do not change the folder or `signalweave.env`
+before the switch: the helper then refuses, and `prepare` has to run again.
+
+The backups are in `backups/`, or where `install --updates --to DIR` says. They hold personal data and all keys. The helper makes at most 8 and deletes
+none; when 8 are there, move or delete some. To end all this but the start after a reboot: `install --no-updates`.
+Not for a server [from a bundle](#update-from-a-bundle) that runs without internet, nor for PostgreSQL.
+
 ### Back up
 
 `server_upkeep.py backup` writes a directory below `backups/` with the events, the accounts and all secrets. Copy it to
@@ -408,9 +425,20 @@ scp user@192.168.1.60:.local/share/signalweave/porch/remote.json porch-remote.js
 
 ### After a power cut
 
-The Pi starts by itself if `status` says so under "after a reboot". The server **does not**: sign in and run
+The Pi starts by itself if `status` says so under "after a reboot". The server does so only if you installed the helper for it, once, as the user
+who installed the server and without `sudo`:
+
+```sh
+python3 scripts/server_helper.py install
+```
+
+It prints one more command if your account needs it: `sudo loginctl enable-linger <you>`, for an administrator. Without that nothing starts before you sign in.
+`python3 scripts/server_helper.py status` says whether it works, and `remove` takes it away. What you had stopped stays stopped, and an upgrade that was cut off is undone first.
+Experimental. **Not tried on a real machine yet**, only with stand-ins for podman and systemd: restart the machine once and look.
+
+Without the helper: sign in and run
 `python3 scripts/signalweave_init.py` again (with `--allow-public-bind` if the server listens on a public address or on `0.0.0.0`). It changes nothing and starts what is stopped. Nothing is lost meanwhile, because the
-nodes keep their events. There is [an example for starting it at boot](DEPLOYMENT.md#after-a-host-reboot), not tested yet.
+nodes keep their events. More is in [the reference](DEPLOYMENT.md#after-a-host-reboot).
 If the server went back after an [upgrade from a bundle](#update-from-a-bundle), the command can say that the broker of this folder is not on this machine: do the `git checkout` that it gives, then run it again.
 
 ### Once in two years
