@@ -1942,8 +1942,9 @@ A clock that is set back while somebody is in view can still lose an exit, as be
 **Cost of reversing.** Low: compare with the last box only, and raise the version again. Nothing is stored.
 
 ### ADR-0037: A node changes to a version that is already on it, and comes back by itself
-Built (2026-12-24), experimental, off by default. **Widens ADR-0010**, so the owner should agree before it is merged. Tested with a stand-in for
-systemd; **never run on a Raspberry Pi**.
+Built (2026-12-24), experimental, off by default. **Widens ADR-0010**, which the owner agreed to (2026-12-25). Tested with a stand-in for
+systemd, and once each on a Raspberry Pi 5: forward, back, a version that does not start and one that delivers nothing ([measured](../research/HARDWARE-BENCHMARKS.md)). **Not tried there: a
+power cut, a reboot, a long queue.**
 
 **Context.** A new version of a node, and the way back, needed a terminal (ROADMAP.md, item 3). A node that does not come back after an update
 is out of reach for the dashboard, so the change has to undo itself.

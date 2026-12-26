@@ -1150,8 +1150,9 @@
 - [x] The dashboard shows the versions of each node installed with `--remote-updates`, switches to the one that was brought there or the one before, and the node
   comes back by itself if the server gets no event from the new one. Tested with a stand-in for systemd, cut off before every line of the switch, and with
   a real process that is killed. `pi_deploy.py --stage-only --also node=user@pi` brings a version to several nodes.
-- [ ] **A real run on a Raspberry Pi**: a switch and back; a version that does not start; one that delivers nothing; the plug pulled during each step; the time without data;
-  whether the node may start the second unit from inside its own unit, and whether that unit runs after a reboot. Until then the guide calls it experimental.
+- [x] A run on a Raspberry Pi 5 (2026-12-26, [measured](research/HARDWARE-BENCHMARKS.md)): a switch and back, a version that does not start, one that delivers nothing. The node may start the second unit from inside its own; about 2 s from the command to the first report of the next version. How long the camera sees nothing was not measured.
+- [ ] **Still to try on a Raspberry Pi**: the plug pulled during each step, and whether the second unit runs after a reboot. Until then the guide calls it experimental.
+- [ ] A node that goes back because nothing was delivered shows those five minutes as "not known" with the reason `clock`: they began without the server, so nothing proves the clock. Right, but the word misleads.
 - [x] What a sensor had still to tell when the node stops (`last_events`) went lost at each stop, also a normal restart. It goes into the queue now, and the next run sends it.
 - [ ] Five minutes are a guess: not measured over WiFi, or with a long queue. A node with many waiting events can go back although the version is good.
 - [ ] `STATE_FORMAT` is raised by hand. No test notices that a change of the files needed it.

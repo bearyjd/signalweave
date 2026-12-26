@@ -184,7 +184,7 @@ Starting a real sensor asks for your password again.
 - `sensor use` in the terminal always wins: it ends what was chosen in the dashboard.
 - If the node keeps crashing after a choice, it goes back to what was installed and says so.
 
-**Let the dashboard change the version of this node** (experimental: tested in software, not yet on a Raspberry Pi): add
+**Let the dashboard change the version of this node** (experimental: [tried on one Raspberry Pi](../research/HARDWARE-BENCHMARKS.md), without a power cut): add
 `--remote-settings --remote-updates` to the install command. See [Update from the dashboard](#update-from-the-dashboard).
 
 ## 5. Real sensors
@@ -351,7 +351,7 @@ changes nothing, and running it again after it was cut off finishes it.
 
 ### Update from the dashboard
 
-Experimental: tested in software, not yet on a Raspberry Pi. **Try it first with a Pi that you can reach.** The new version still comes from a terminal;
+Experimental: [tried on one Raspberry Pi](../research/HARDWARE-BENCHMARKS.md), also with two versions that failed on purpose, but without a power cut. **Try it first with a Pi that you can reach.** The new version still comes from a terminal;
 when it starts, and going back, is then a button.
 
 1. Once for each node, install it with `--remote-settings --remote-updates`. It stays on until you install with `--no-remote-updates`.
@@ -361,6 +361,8 @@ when it starts, and going back, is then a button.
    `--bundle ~/signalweave-<version>`, with a bundle made from the new version ([how](#make-the-bundle)). If the server itself was installed from a bundle and the Pi has internet, `--online` in its place. The switch itself needs no internet.
    With `--vision` the packages are prepared, but not the detector model: a version that needs another model has to be installed with the usual command.
 3. In the dashboard, Admin, **Versions**, press **Switch to**. It asks for your password, and for a code if you have a second step. The same card has **Go back to** afterwards.
+
+Each version has Python packages of its own, unless you install with `--python`. A file that you put among those of the version that runs, for example the path of a radio driver that you built, is not in the new one: copy it there between steps 2 and 3.
 
 The node stops for some seconds and starts the new version. If the server gets no event from it within five minutes, or if it stops
 within half a minute after the first one, the node goes back to the version before by itself, and the card says why. Settings, zones, lines and waiting events stay. It does the same if the server cannot be reached
