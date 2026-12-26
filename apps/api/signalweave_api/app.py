@@ -92,9 +92,10 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import secondstep
 from . import tokens as tokens_module
-from .auth import EVERYWHERE, ROLES, SESSION_S, AuthStore
+from .auth import EVERYWHERE, MIN_PASSWORD, ROLES, SESSION_S, AuthStore
 from .cursors import BadCursor, Cursors
 from .exporting import FORMATS, ClosingStream, as_csv, coverage_rows, jsonl, report_csv
+from .places import Limits, Place
 from .secondstep import SecondStep, Wrong, is_app_code
 from .tokens import DAYS as TOKEN_DAYS
 from .tokens import MAX_LIVE, VIEWS, Refused, Tokens, carried
@@ -191,6 +192,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     auth = AuthStore(auth_path)
     api_tokens = Tokens(auth)
     second = SecondStep(auth)
+    limits = Limits(auth)
     tz = ZoneInfo(tz_name)
     cursors = Cursors()
     first = CoreService(db_path, profile=profile, backfill=False)  # create schema up front
@@ -632,6 +634,93 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 "user": name, "by": who["name"], "from": address(request)})):
             raise HTTPException(404, "no account of this name has a second step")
         return {"reset": True}
+
+    # -- accounts that see only some places (ADR-0041) ----------------------
+    def places_in(body: dict, key: str) -> set[Place]:
+        """`[{node_id, sensor_id, places: [name, ...]}, ...]`: by sensor, so that a long list fits into a request."""
+        listed = body.get(key, [])
+        if not (isinstance(listed, list) and all(
+                isinstance(x, dict) and set(x) == {"node_id", "sensor_id", "places"} and isinstance(x["places"], list)
+                and all(isinstance(s, str) for s in (x["node_id"], x["sensor_id"], *x["places"])) for x in listed)):
+            raise HTTPException(422, f"{key} must be a list of {{node_id, sensor_id, places}}")
+        return {(x["node_id"], x["sensor_id"], place) for x in listed for place in x["places"]}
+
+    def limits_changed(request: Request, who: dict, body: dict, c: CoreService, why: str, change) -> None:
+        """`change(rehearse=…, record=…)` is one of `Limits`. It is asked twice: a code is good once, so not for
+        something that is refused then. The audit records are written inside the change: without them there is none."""
+        def record(kinds: list[tuple[str, dict]]) -> None:
+            for kind, detail in kinds:
+                c.audit(now(), kind, {**detail, "by": who["name"], "from": address(request)})
+        try:
+            change(rehearse=True)
+            confirm_person(request, who, body.get("password"), c, why, code_in(body))
+            change(record=record)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+
+    def account_in(body: dict) -> dict:
+        """The name (in the body, because names are free text) and `seen`, as `account_places` gave them."""
+        if not isinstance(body.get("name"), str) or not isinstance(body.get("seen"), str):
+            raise HTTPException(422, "name and seen are needed, as GET /api/accounts/places gives them")
+        return {"name": body["name"], "seen": body["seen"]}
+
+    @app.get("/api/accounts/places")
+    def account_places(who=Depends(admin), c: CoreService = Depends(core)):
+        """`places`: the zones and lines that viewers are shown now, which are those that can be given. `accounts`:
+        every account that is limited, with the `places` it has, and every other viewer. A place that was given and is
+        not in the first list is not shown to anybody now. `trouble`: why nobody can sign in to an account, and what to
+        do."""
+        lines = cameras.line_names(c)
+        def said(places) -> list[dict]:
+            return [{"node_id": node, "sensor_id": sensor, "place": place,
+                     **({"line": True} if (node, sensor, place) in lines else {})}
+                    for node, sensor, place in sorted(places)]
+        return {"places": said(AlertRules(c).zones_shown(reference(c))),
+                "accounts": [{**a, **({"places": said(a["places"])} if "places" in a else {})}
+                             for a in limits.overview()]}
+
+    @app.put("/api/accounts/places")
+    def account_places_change(request: Request, body: dict = Body(...), who=Depends(admin),
+                              c: CoreService = Depends(core)):
+        """`{name, seen, add, remove, password, code}`: limits a viewer to places, or changes which, and signs it out.
+        `add` and `remove`: see `places_in`. 409 if the account was changed since `seen`, if one of `add` is not shown
+        now, and if it cannot be limited."""
+        account, add, remove = account_in(body), places_in(body, "add"), places_in(body, "remove")
+        shown, done = AlertRules(c).zones_shown(reference(c)), []
+
+        def change(**how) -> None:
+            done[:] = limits.change(account["name"], add, remove, shown=shown, seen=account["seen"], **how)
+            if not any(done):
+                raise ValueError("it is so already: nothing was changed")
+        limits_changed(request, who, body, c, "to change what an account sees", change)
+        return {"limited": done[0], "added": len(done[1]), "taken": len(done[2])}
+
+    @app.post("/api/accounts/unlimited")
+    def account_unlimited(request: Request, body: dict = Body(...), who=Depends(admin),
+                          c: CoreService = Depends(core)):
+        """`{name, seen, password, code}`: the account sees all that its role sees again, and is signed out."""
+        account = account_in(body)
+
+        def change(**how) -> None:
+            if not limits.lift(account["name"], seen=account["seen"], **how):
+                raise ValueError(f"{account['name']} is not limited")
+        limits_changed(request, who, body, c, "to let an account see everything", change)
+        return {"unlimited": True}
+
+    @app.post("/api/accounts/limited")
+    def account_limited(request: Request, body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """`{name, new_password, add, password, code}`: a new viewer that is limited to these places from its first
+        moment, none perhaps. Never a new password for an account that is there, nor another role."""
+        name, new_password, add = body.get("name"), body.get("new_password"), places_in(body, "add")
+        # the sign-in cuts both off, so a longer one would never fit
+        if not isinstance(name, str) or not 0 < len(name) <= 64 or name != name.strip() or not name.isprintable():
+            raise HTTPException(422, "name: up to 64 characters, without spaces at its ends")
+        if not isinstance(new_password, str) or not MIN_PASSWORD <= len(new_password) <= 256:
+            raise HTTPException(422, f"the new password must have {MIN_PASSWORD} to 256 characters")
+        shown = AlertRules(c).zones_shown(reference(c))
+        limits_changed(request, who, body, c, "to make an account",
+                       lambda **how: limits.make(name, new_password, add, shown=shown, **how))
+        return {"name": name, "places": len(add)}
 
     # -- API tokens (ADR-0033) ---------------------------------------------
     @app.get("/api/tokens")

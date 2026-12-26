@@ -15,10 +15,8 @@ import sqlite3
 import sys
 from datetime import datetime, timezone
 
-from signalweave_events.privacy import redact
-
 from .auth import EVERYWHERE, ROLES, AuthStore
-from .places import Limits, Place
+from .places import Limits, NotShown, Place, a_role, records
 from .secondstep import RULES, SecondStep
 from .tokens import Tokens
 
@@ -63,18 +61,6 @@ def user_of(store: AuthStore, name: str) -> dict | None:
     return next((u for u in SecondStep(store).accounts()[1] if u["name"] == name), None)
 
 
-def a_role(role: str) -> str:
-    return f"{'a' if role == 'viewer' else 'an'} {role}"
-
-
-def remedy(name: str, role: str) -> str:
-    again = f"add {name}{'' if role == 'viewer' else ' --role viewer'}"
-    return (f"Nobody can sign in as {name}: an older version, which knows no limits, set its password, or deleted the "
-            "account and made it anew. If this is still the person that the places were given to, set a new password "
-            f"with `{again}`. If the account may see all that {a_role(role)} sees, "
-            f"`places {name} --unlimited` lets it in with the password it has now.")
-
-
 def change_places(store: AuthStore, a: argparse.Namespace) -> None:
     if not (user := user_of(store, a.name)):
         sys.exit("there is no account of this name")
@@ -97,29 +83,20 @@ def change_places(store: AuthStore, a: argparse.Namespace) -> None:
         if add:
             sys.exit(f"The zones and lines could not be read ({type(exc).__name__}). Nothing was changed.")
         shown = None
-    if shown is not None and (unknown := add - shown):
-        print("Nothing was changed. No viewer is shown now:", *lines(unknown), "These can be given:", *lines(shown),
-              sep="\n", file=sys.stderr)
-        sys.exit(1)
     if add or remove or a.limited:
         try:
-            first, new, gone = limits.change(a.name, add, remove)
+            done = records(a.name, *limits.change(a.name, add, remove, shown=shown))
+        except NotShown as exc:
+            print("Nothing was changed. No viewer is shown now:", *lines(exc.places), "These can be given:",
+                  *lines(shown), sep="\n", file=sys.stderr)
+            sys.exit(1)
         except ValueError as exc:
             sys.exit(str(exc))
-        records = [(kind, {"user": a.name, **detail}) for kind, detail in (
-            ("account.limited", {}), ("account.places", {
-                key: ["/".join(map(redact, place)) for place in sorted(places)]
-                for key, places in (("added", new), ("taken", gone)) if places}))
-                if (first if kind == "account.limited" else new or gone)]
-        print(f"{a.name} is signed out. {recorded(a.core_db, *records)}" if records else
+        print(f"{a.name} is signed out. {recorded(a.core_db, *done)}" if done else
               "It is so already. Nothing was changed.")
     given = store.places_of(a.name)
     if user.get("shut"):
-        try:
-            limits.check(a.name)
-            print(remedy(a.name, user["role"]))
-        except ValueError as exc:
-            print(f"Nobody can sign in as {a.name}. {exc}.")
+        print(limits.trouble(a.name))
     if given == EVERYWHERE:
         print(f"{a.name} is not limited.")
     elif shown is None:
@@ -216,14 +193,14 @@ def run() -> None:
     except ValueError as exc:
         sys.exit(str(exc))
     given, changed = store.places_of(a.name), was not in (None, role)
-    records = [("account.role" if changed else "account.password" if was else "account.added", {
+    made = [("account.role" if changed else "account.password" if was else "account.added", {
         "user": a.name, "role": role, **({"was": was} if changed else {}),
         **({"limited": True} if a.limited and not was else {})})]
     if a.limited and was and "places" not in before:
-        records.append(("account.limited", {"user": a.name}))
+        made.append(("account.limited", {"user": a.name}))
     print(f"{'New password for' if was else 'New account'} {a.name}, role {role}"
           f"{f' (was {was})' if changed else ''}"
-          f"{'' if given == EVERYWHERE else ', sees only the places it is given'}.", recorded(a.core_db, *records))
+          f"{'' if given == EVERYWHERE else ', sees only the places it is given'}.", recorded(a.core_db, *made))
     if given and given != EVERYWHERE:
         print("It has these, from before. Take away what this person is not to see:", *lines(given), sep="\n")
 

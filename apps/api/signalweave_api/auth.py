@@ -114,15 +114,18 @@ class AuthStore:
     def _db(self) -> sqlite3.Connection:
         return sqlite3.connect(self.path, timeout=10)
 
-    def set_user(self, name: str, password: str, role: str, *, limited: bool = False) -> None:
-        """A new account, or a new password. An account that is limited stays so; `limited`: it is from now on."""
+    def set_user(self, name: str, password: str, role: str, *, limited: bool = False,
+                 db: sqlite3.Connection | None = None) -> None:
+        """A new account, or a new password. An account that is limited stays so; `limited`: it is from now on. `db`:
+        to do it as a part of a transaction that writes."""
         if role not in ROLES:
             raise ValueError(f"role must be one of {ROLES}")
         if len(password) < MIN_PASSWORD:
             raise ValueError(f"password must be at least {MIN_PASSWORD} characters")
         salt = os.urandom(16)
-        with self._db() as db:
-            db.execute("BEGIN IMMEDIATE")
+        with nullcontext(db) if db else self._db() as db:
+            if not db.in_transaction:
+                db.execute("BEGIN IMMEDIATE")
             if not db.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone():
                 forget_step(db, name)  # of an account that an older version deleted: nobody could sign in to this one
                 forget_limit(db, name)
