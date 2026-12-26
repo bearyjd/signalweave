@@ -77,12 +77,13 @@ function arrowOf({ middle, along, inward }, t, long) {
 // Boxes of text on the map: [left, top, right, bottom], around a middle.
 const boxAt = ([x, y], [w, h], room = 0) => [x - w / 2 - room, y - h / 2 - room, x + w / 2 + room, y + h / 2 + room];
 const boxesMeet = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
-// Whether the stretch from a to b touches a box
+// Whether the stretch from a to b touches a box. Asked millions of times for a full map, so it makes no lists.
 function boxMeets([left, top, right, bottom], a, b) {
-  let [first, last] = [0, 1];
-  for (const [at, by, low, high] of [[a[0], b[0] - a[0], left, right], [a[1], b[1] - a[1], top, bottom]]) {
+  let first = 0, last = 1;
+  for (let k = 0; k < 2; k++) {
+    const at = a[k], by = b[k] - at, low = k ? top : left, high = k ? bottom : right;
     if (Math.abs(by) < 1e-9) { if (at < low || at > high) return false; continue; }
-    const [one, two] = [(low - at) / by, (high - at) / by];
+    const one = (low - at) / by, two = (high - at) / by;
     first = Math.max(first, Math.min(one, two)); last = Math.min(last, Math.max(one, two));
   }
   return first <= last;

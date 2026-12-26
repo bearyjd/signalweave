@@ -1097,13 +1097,13 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def previous_settings(c: CoreService, node: str, settings: dict, reading: dict) -> dict | None:
         """What the node had before this push (its last report, overlaid with its own applied commands that the
         report may not show yet), in the same vocabulary, so that the push can be reverted. None if any part is
-        unknown: never reported, a camera with no zones (a push cannot make zones empty), or an earlier command
-        on the same sensors still waiting (it may yet be refused or expire, so what the node has is not known).
-        `reading`: of the zones, the one that was checked."""
+        unknown: never reported, a camera with no zones (a push cannot make zones empty) or whose last report may not
+        be all here yet, or an earlier command on the same sensors still waiting (it may yet be refused or expire, so
+        what the node has is not known). `reading`: of the zones, the one that was checked."""
         if c.pending_touches(node, settings):
             return None
         prev: dict = {}
-        # a report that is not all here yet says neither which lines a camera has nor that it lost any
+        # a report that is not all here yet says neither which zones and lines a camera has nor that it lost any
         heard = {s: at for (n, s), (at, whole) in AlertRules(c).heard_lately(reference(c)).items()
                  if n == node and whole}
         sent = c.commanded_settings(node, ("applied",), heard)
@@ -1119,7 +1119,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 reported.setdefault(z["sensor_id"], []).append({"name": z["zone"], "polygon": z["polygon"]})
         reported.update({s: zs for s, zs in sent["zones"].items() if s in reported})
         for sensor in settings.get("zones", {}):
-            if sensor not in reported:
+            if sensor not in reported or sensor not in heard:
                 return None
             prev.setdefault("zones", {})[sensor] = reported[sensor]
         if settings.get("lines"):

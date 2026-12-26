@@ -106,6 +106,8 @@
 - [ ] Lines: the coverage reason `zone_not_reported` stands in the CSV for a line too; it has no words of its own. The dashboard shows only how long a line was watched, not why not.
 - [ ] Lines: a table by week on the page. The CSV report has it.
 - [ ] Zones: draw them with the keyboard. Only lines can be moved with it.
+- [ ] Revert of zones: if a report breaks off that has one more zone than the one before, or is the camera's first, core takes it for whole until the rest arrives. A zones change sent just then can be
+  reverted only to the zones that had arrived. A report of zones would have to say how many there are, as that of the lines does.
 - [ ] Lines: count at a real camera, by hand and by the line. All numbers in ADR-0038 come from made-up boxes. The count check (ADR-0030) knows zones only.
 - [ ] Camera: do count checks at a real camera with people who pass sideways, before and after ADR-0036 (camera software 0.0.2 and 0.0.3). Zone counts are
   expected to go up where people pass quickly one at a time, and down where several are in view. Look at doors, and at one person who goes

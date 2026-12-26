@@ -1659,12 +1659,14 @@ def role_handover(page, tab, signed_out: list[bool]) -> None:
           {"presence", "zones-map", "zonemsg", "storage", "audit", "preview image"} <= set(before), len(before))
 
     hold[0] = True
-    for _ in range(2):  # two refreshes at once: each must neither repaint later nor leave a timer behind
+    # two refreshes at once: each must neither repaint later nor leave a timer behind. The second starts when the first
+    # is held: one that is overtaken before it asks never asks.
+    for count in (1, 2):
         page.click("#tabs button:text-is('Overview')")
-    for _ in range(50):
-        if len(held) == 2:
-            break
-        page.wait_for_timeout(100)
+        for _ in range(150):
+            if len(held) >= count:
+                break
+            page.wait_for_timeout(100)
     check("handover: two refreshes are still loading at sign-out", len(held) == 2, len(held))
     signed_out[0] = True
     page.click("#logout")
@@ -2304,12 +2306,13 @@ def preview_editor(page, tab, signed_out: list[bool]) -> None:
 
     # two refreshes at once, the newer one's frame arriving first: the older frame must not replace it
     mode[0] = "hold"
-    refresh()
-    refresh()
-    for _ in range(50):
-        if len(held) >= 2:
-            break
-        page.wait_for_timeout(100)
+    # one after the other: a refresh that is overtaken before it asks for its frame never asks (see `Superseded`)
+    for count in (1, 2):
+        refresh()
+        for _ in range(150):  # up to 15 s, as in `settle`
+            if len(held) >= count:
+                break
+            page.wait_for_timeout(100)
     # (a third is the 10 s timer's refresh, if it fired meanwhile: the last request is still the newest)
     check("preview editor: two preview requests are in flight", len(held) >= 2, len(held))
     if len(held) >= 2:

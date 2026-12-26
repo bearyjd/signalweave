@@ -534,8 +534,6 @@ EQUIVALENT: dict[str, str] = {
         "difference: with a clock that was days off when they were changed, see BACKLOG.md",
     "alertrules:AlertRules._note_quiet:cmp:wall - parse_ts(s[0]) < QUIET_KEPT#1":
         "one microsecond, more than half a minute after the last message that could look back so far",
-    "alertrules:AlertRules.problems_stored:const:16#1":
-        "a longer fingerprint: it is only compared with others that were made the same way",
     "problems:_Spans.__init__:cmp:s < e#1":
         "a span without length adds nothing",
     "problems:_Spans.overlap:cmp:a < b#1":

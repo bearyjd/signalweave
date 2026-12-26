@@ -41,7 +41,7 @@ name to the certificates (repeatable; the LAN address is always included); `--bi
   one computer: do not run two of these from two computers on a shared directory, nor one inside a container and one outside. Any account on the computer can
   hold such a name. If nothing of yours runs and the message stays, `ss -xap | grep signalweave-` shows the process, with `sudo` also that of another user.
 - **The settings file is plain `NAME=value` lines.** The `--env-file` of podman-compose may hold more: spaces around the `=`, `export`, quotes, `${...}`, a
-  comment behind the value. Some editors put an invisible byte order mark before the first line: save the file as UTF-8 without BOM. The commands do not guess what such a line means if it has one of the `SW_` names, or a quote that is left open. They name the line:
+  comment behind the value. Some editors put an invisible byte order mark before the first line: save the file as UTF-8 without BOM, or delete the whole line and type it again. The commands do not guess what such a line means if it has one of the `SW_` names, or a quote that is left open. They name the line:
 
   | Command | With such a line |
   |---|---|
