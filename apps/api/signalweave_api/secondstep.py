@@ -12,10 +12,10 @@ import sqlite3
 import struct
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from urllib.parse import quote
 
-from .auth import HAS_STEP, LIMITED, MUST_STEP, RULE, SHUT, AuthStore, forget_step, session_key
+from .auth import GIVEN_PASSWORD, HAS_STEP, LIMITED, MUST_STEP, RULE, SHUT, AuthStore, forget_step, session_key
 
 STEP_S = 30
 KEY_BYTES = 20  # what every app takes: SHA-1, 6 digits, 30 seconds
@@ -120,16 +120,17 @@ class SecondStep:
         return {"on": since is not None, "since": since, "required": bool(must), "codes_left": left,
                 "wrong_codes": len(wrong) if len(wrong) >= TELL_FROM else 0}
 
-    def accounts(self) -> tuple[str, list[dict]]:
+    def accounts(self, db: sqlite3.Connection | None = None) -> tuple[str, list[dict]]:
         """(the rule, every account with its role and whether it has a second step). `places`: how many a limited
-        account was given; the others do not have it. `shut`, only if it is: see `auth.SHUT`."""
-        with self.auth._db() as db:
+        account was given; the others do not have it. `shut`, only if it is: see `auth.SHUT`. `given`, only if so: the
+        person has not chosen a password yet. `db`: to ask inside a transaction."""
+        with nullcontext(db) if db else self.auth._db() as db:
             rule = db.execute(f"SELECT {RULE}").fetchone()[0]
             return rule, [{"name": name, "role": role, "on": bool(on), **({"places": places} if limited else {}),
-                           **({"shut": True} if shut else {})}
-                          for name, role, on, limited, places, shut in db.execute(
+                           **({"shut": True} if shut else {}), **({"given": True} if given else {})}
+                          for name, role, on, limited, places, shut, given in db.execute(
                 f"SELECT u.name, u.role, {HAS_STEP}, {LIMITED}, (SELECT count(*) FROM places p WHERE p.name=u.name), "
-                f"{SHUT} FROM users u ORDER BY u.name")]
+                f"{SHUT}, {GIVEN_PASSWORD} FROM users u ORDER BY u.name")]
 
     # -- a code -------------------------------------------------------------------------------------------
     @staticmethod
@@ -237,9 +238,11 @@ class SecondStep:
         db.execute("INSERT OR IGNORE INTO stepped SELECT token_hash FROM sessions WHERE token_hash=?",
                    (session_key(token),))
 
-    def new_codes(self, name: str, record: Callable[[], None]) -> list[str]:
-        """Eight new recovery codes; the ones before are void."""
+    def new_codes(self, name: str, record: Callable[[], None],
+                  guard: Callable[[sqlite3.Connection], None] = lambda db: None) -> list[str]:
+        """Eight new recovery codes; the ones before are void. `guard`: see `reset`."""
         with self._writing() as db:
+            guard(db)
             if not db.execute("SELECT 1 FROM second_step WHERE name=?", (name,)).fetchone():
                 raise Refused("this account has no second step")
             codes = self._new_codes(db, name)
@@ -247,9 +250,11 @@ class SecondStep:
         return codes
 
     # -- without it again ---------------------------------------------------------------------------------
-    def turn_off(self, name: str, record: Callable[[], None]) -> None:
-        """By the person. Not while the rule asks for it."""
+    def turn_off(self, name: str, record: Callable[[], None],
+                 guard: Callable[[sqlite3.Connection], None] = lambda db: None) -> None:
+        """By the person. Not while the rule asks for it. `guard`: see `reset`."""
         with self._writing() as db:
+            guard(db)
             must = db.execute(f"SELECT {MUST_STEP} FROM users u WHERE name=? AND {HAS_STEP}", (name,)).fetchone()
             if not must:
                 raise Refused("this account has no second step")
@@ -261,10 +266,13 @@ class SecondStep:
                        (name,))
             record()
 
-    def reset(self, name: str, record: Callable[[], None] = lambda: None) -> bool:
+    def reset(self, name: str, record: Callable[[], None] = lambda: None,
+              guard: Callable[[sqlite3.Connection], None] = lambda db: None) -> bool:
         """For somebody who lost the phone: another admin, or the command on the server. It ends all sessions, because
-        the phone may be signed in. False if there is none to take away."""
+        the phone may be signed in. False if there is none to take away. `guard`: raises if whoever asks may not any
+        more."""
         with self._writing() as db:
+            guard(db)
             had = db.execute("SELECT 1 FROM second_step WHERE name=?", (name,)).fetchone()
             forget_step(db, name)
             if had:
@@ -273,12 +281,15 @@ class SecondStep:
         return bool(had)
 
     # -- the rule -----------------------------------------------------------------------------------------
-    def set_rule(self, rule: str, by: str | None = None, record: Callable[[], None] = lambda: None) -> None:
+    def set_rule(self, rule: str, by: str | None = None, record: Callable[[], None] = lambda: None,
+                 guard: Callable[[sqlite3.Connection], None] = lambda db: None) -> None:
         """Who must have a second step. `by`: the admin who asks, who must have one to ask it of more people. That shows
-        that codes fit the server's clock, and that one admin gets in. It ends the sessions made without one."""
+        that codes fit the server's clock, and that one admin gets in. It ends the sessions made without one.
+        `guard`: see `reset`."""
         if rule not in RULES:
             raise Refused(f"the rule is one of {', '.join(RULES)}")
         with self._writing() as db:
+            guard(db)
             if by is not None and self.asks_more(rule, db) and not db.execute(
                     f"SELECT 1 FROM users u WHERE name=? AND role='admin' AND {HAS_STEP}", (by,)).fetchone():
                 raise Refused("turn on your own second step first")

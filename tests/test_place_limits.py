@@ -2352,5 +2352,6 @@ def test_accounts_made_and_deleted_are_in_the_audit_log(site, run):
     assert audited(site)[3:] == [
         ("account.added", new), ("account.password", new), ("account.limited", {"user": "bob", **BY}),
         ("account.password", new), ("account.unlimited", {"user": "bob", **BY}),
-        ("account.role", {**new, "role": "operator", "was": "viewer"})]
+        ("account.role", {**new, "role": "operator", "was": "viewer"}),
+        ("account.password", {**new, "role": "operator"})]
 

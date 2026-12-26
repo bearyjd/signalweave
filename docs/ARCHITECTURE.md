@@ -2403,9 +2403,9 @@ what was not given, 16 of 18 viewer requests gave different answers with only th
    the change (no record, no change; the command must work when the events database does not), and it sends `seen`, a digest of the account as the page got it: role, password, limit and places. If that is not what is there, within the same transaction, the answer is 409 and nothing is written. That the session is still one of an admin is looked at again in that transaction: signed out everywhere, demoted or deleted while the password was checked, the answer is 401.
    *The reverse does not hold.* The record is in another database and is saved first. If saving the accounts file fails after that (full disk, a crash just then), the log has a change that did not happen. The answer is then an error, or none. The account list says what is so.
    Everything is checked once before the password is asked, because a code is good once.
-   The only account that a route can make is a viewer that is limited from its first moment, and only under a name that is free. It gives nobody a new password and no other role.
+   The only account that these routes can make is a viewer that is limited from its first moment, and only under a name that is free. (Other accounts, new passwords and roles: ADR-0042.)
    **That is still a new power.** Made limited and then *unlimited*, it is an ordinary viewer. Whoever has an admin's session, password and code can so make an account that goes on after that admin has a new password: before, that took the server. It sees what viewers see and changes nothing.
-   What helps: the audit log has `account.added` and `account.unlimited` with who and from where, the account list shows it, and `delete NAME` on the server ends it. After an admin's password was stolen, look at the list for names that nobody knows.
+   What helps: the audit log has `account.added` and `account.unlimited` with who and from where, the account list shows it, and deleting it ends it. After an admin's password was stolen, look at the list for names that nobody knows.
    The route takes the limit away from viewers only. An older version can have given a shut account another role, and ending its limit would let an admin in: that takes the server (`add NAME --role viewer`, or `places NAME --unlimited`).
    Which name is drawn again is found in the page, against a list that it asks for when it opens the editor and again when it sends. The server does not refuse such a change, so another program that sends one is not warned. Only admins can send one, so operators are told nothing.
 
@@ -2450,3 +2450,48 @@ trials with a connection that came back after 90 minutes. Operators see that, vi
 `/metrics` know no accounts. A backup from before the limit brings full access back, as with any older role.
 
 **Cost of reversing.** Low while few accounts are limited: `places NAME --unlimited` for each gives it back as it was. The tables may stay.
+
+### ADR-0042: Accounts and passwords are managed in the dashboard, and a password that an admin gave is good for one sign-in
+
+**Accepted** (2026-12-26, by the owner: "an admin confirms with their password; each change is logged"), built, experimental: `signalweave_api/accounts.py`, `names.py`, `static/people.js`, `static/audit.js`.
+It takes the place of the sentences in ADR-0041 (8) that a route makes only limited viewers, no new password and no other role.
+
+**Context.** Another account, a new password or another role took a shell on the server, and nobody could change their own password.
+
+**Decision.**
+1. *Everybody changes their own password* with the present one, and a code if there is a second step. The other sessions end, and the page that asks gets a new one: a cookie that somebody copied before ends as well. The old one is looked at again in the
+   transaction that writes: of two new passwords at the same time one holds. A request that was under way with the old cookie is refused, did nothing, and is sent once more by the page.
+2. *An admin makes an account, gives a new password, changes a role, signs an account out and deletes it.* Each asks for the admin's password and code (`confirm_person`), is tried before the code is used up, and is recorded inside the change:
+   no record, no change. The path is that of ADR-0041 (8), with the same limit: the record is saved first, in another database, so a crash just then can leave a record of a change that did not happen.
+3. *A password that an admin gave signs nobody in.* The sign-in answers `need: password`, and the page asks for another one, twice. Password, new password and code are sent together, as in ADR-0034 (4), and saved in one transaction with the session. So there is
+   no half session, and a wrong code changes nothing. The records of the choice and of the sign-in are written together, last, once the session was found to count: a choice that is taken back is not in the log. Until then no session of the account counts, by the one check of `AuthStore.who`. The given password itself is refused as the new one.
+   The mark is the salt of the given password in a table of its own. It holds for that password only: whoever sets another, also an older version, leaves a mark that says nothing. It cannot lock anybody out.
+4. *An admin who can sign in is always left.* Nobody does any of it to the own account, and that the one who asks is an admin is looked at inside the transaction. So the one who asks is left. Of two admins who do it to each other at the same moment, the second gets 401.
+   The command has nobody who asks, so there the last admin who can sign in is counted (a name of more than 64 characters cannot): it is neither deleted nor given another role. Before, the command did that. `add NAME --role admin` makes another one first, and works without any admin.
+5. *Places are neither lost nor widened.* A new password keeps the limit. A limited account gets no other role before the limit is taken away. If an older version made it an operator or admin, nobody can sign in; the page makes it a viewer again and then gives it a password, and it has its limit
+   all the time. A deleted account leaves nothing, and one made again under its name is a new one that has what the admin chose.
+6. *The page sends what it saw* (`seen`, as in ADR-0041) for a new password, a role and a deletion: 409 if the account is not that any more. That also makes a second try after a lost answer harmless. Signing out does not need it: it does no harm.
+7. *Tokens end with the password, the role or the account of their maker*, as before. A role is now changed without a new password, so the change also makes the tokens of the account unfit: else they would work again once it is admin again.
+8. *A new name has Latin letters, digits and a few signs*, and may not look like one that is there: case, accents, gaps, `0` and `O`, `1`, `l` and `I` do not tell two names apart. Admins choose a person from a list of names, and a look-alike is how the wrong one gets a role.
+   Accounts that are there keep their names. The command refuses the same signs, but only warns of a look-alike: it is for the day on which nothing else works.
+9. *The rules are in one place* (`Accounts`, `new_name`, `password_trouble`) for the page and the command. A password has 12 to 256 characters: the sign-in cut off a longer one, so the command could set one that never fitted. `add NAME --given` asks for another at the next sign-in; without it
+   the password counts as the person's own, because whoever types it on the server is often that person, and the first admin is made that way.
+10. *One new table only*, as in ADR-0033. An older version does not know it and takes a given password as any other. After the next upgrade the person is asked then. Copies have the table.
+
+11. *The log can be read back.* `GET /api/audit` takes `before` for older records and `about=changes` for changes of accounts alone, or `about=accounts` for those and the sign-ins, filtered in the database. Nothing is pushed out, but a list can be made long on purpose:
+    right sign-ins have no limit, so *accounts* can be filled by anybody with an account, and slowly by anybody. *changes* takes an account and a password for each record.
+12. *After a stolen admin password one command ends everything that was known* (`users only-admin NAME`, only on the server; DEPLOYMENT.md). In one transaction NAME is an admin that sees everything, with a new password and no second step, and no rule asks for one; every other account gets a password that nobody knows and waits
+    for an admin to give it one, with its role, places and second step as they were; all sessions, begun second steps and tokens end. A guide of single steps did not hold: with two accounts a script makes again whichever was deleted. A request that was looked at before writes nothing after it, because every change of an account
+    looks at the session, or at the password, again in the transaction that writes (tested for thirteen of them). The record is written right after the transaction, because this has to work without the events database, and the command says if there is none. It takes back nothing that was changed elsewhere.
+13. *No new name has both "command" and "server" in it*, after case, accents and signs are gone: the log says `a command on the server` for what was done there. Other names can still remind of it (`a comrnand on the server`); a record of the command has no address.
+14. *A password that somebody who is signed in enters to confirm is counted apart from sign-ins*, with the same limits (5 for an account and an address, 20 for an address). Behind a container's port everybody can have one address, and 20 wrong sign-ins by somebody without an account stopped the work of an admin who was in.
+    Whoever has a session can so guess five times more in five minutes.
+
+**Rejected.** *A link or a code to set a password:* the server cannot send anything, so the admin would pass it on by hand like a password. *A password made up by the server:* it would have to be shown and passed on all the same. *Only advising the person to change it:* the log could not say
+whether the admin still knows it. *Counting admins alone, without the rule on the own account:* it takes a mistake in the count to lock everybody out. *Unicode's table of look-alikes:* a file to keep up to date, for names on one site.
+
+**Limits.** Whoever uses a given password first owns the account: the person then cannot sign in, and the log has `auth.password_chosen` with an address. An admin can always give a new password and so take an account over; the log says so, and the person notices.
+**A stolen admin password (and code) now makes lasting admins**, changes roles and locks the others out one by one, without the server. The log and the list show it; what to do is in DEPLOYMENT.md. A second step for admins is the best protection.
+While the events database cannot be written, no account is changed here, nor signed out: the command does it. While an older version runs, a given password alone signs in. A Latin name that looks like an old one in another script is not found.
+
+**Cost of reversing.** Low: drop the routes, the module and the table. Accounts and passwords stay.

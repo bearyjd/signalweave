@@ -172,18 +172,38 @@ TARGETS: dict[str, Target] = {
                              "unanswered_changes", "commands")),
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
     "tokens": Target("apps/api/signalweave_api/tokens.py", ("tests/test_api_tokens.py",)),
+    "new_names": Target("apps/api/signalweave_api/places.py", ("tests/test_accounts.py",
+                                                                "tests/test_account_places.py"),
+                        ("same", "new_name", "make", "seen")),
     "places": Target("apps/api/signalweave_api/places.py", ("tests/test_account_places.py",
-                                                             "tests/test_place_limits.py")),
-    "account_routes": Target("apps/api/signalweave_api/app.py", ("tests/test_account_places.py",),
-                             ("places_in", "limits_changed", "account_in", "account_places", "account_places_change",
+                                                             "tests/test_place_limits.py"),
+                     ("__init__", "a_role", "_damage", "_whole", "_account", "_trouble", "records", "change",
+                      "overview", "trouble", "lift")),
+    "people": Target("apps/api/signalweave_api/accounts.py", ("tests/test_accounts.py",)),
+    "names": Target("apps/api/signalweave_api/names.py", ("tests/test_accounts.py",)),
+    "account_routes": Target("apps/api/signalweave_api/app.py", ("tests/test_account_places.py",
+                                                                 "tests/test_accounts.py"),
+                             ("own_password", "signed_in", "signed_in_record", "keep_signed_in", "own_password_change",
+                              "audit", "still_signed_in", "new_password_in", "new_name_in", "another",
+                              "account_make", "account_password", "account_role", "account_delete",
+                              "account_sign_out", "places_in", "account_changed", "account_in",
+                              "account_places", "account_places_change",
                               "account_unlimited", "account_limited")),
+    "second_step_routes": Target("apps/api/signalweave_api/app.py", ("tests/test_accounts.py",
+                                                                     "tests/test_second_step.py"),
+                                 ("second_step_reset", "second_step_confirm", "second_step_off", "recovery_codes",
+                                  "second_step_rule")),
+    "audit_page": Target("apps/core/signalweave_core/service.py", ("tests/test_accounts.py",), ("audit_page",)),
     "accounts": Target("apps/api/signalweave_api/auth.py", ("tests/test_second_step.py", "tests/test_api_tokens.py",
                                                             "tests/test_api.py", "tests/test_review_security.py",
-                                                            "tests/test_place_limits.py"),
-                       ("confirm", "login", "session", "delete_user", "attempt", "set_user", "open_session",
-                        "password_of", "forget_step", "session_key", "seal", "forget_limit", "places_of",
+                                                            "tests/test_accounts.py", "tests/test_place_limits.py"),
+                       ("password_trouble", "must_choose", "choose", "logout_everywhere",
+                        "confirm", "login", "session", "delete_user", "attempt", "set_user", "open_session",
+                        "password_of", "forget_step", "forget_asked", "renew",
+                        "session_key", "seal", "forget_limit", "places_of",
                         "who", "shut", "_limited")),
-    "second_step": Target("apps/api/signalweave_api/secondstep.py", ("tests/test_second_step.py",)),
+    "second_step": Target("apps/api/signalweave_api/secondstep.py", ("tests/test_second_step.py",
+                                                                   "tests/test_accounts.py")),
     "view": Target("adapters/vision/signalweave_adapter_vision/view.py",
                    ("tests/test_view_rules.py", "tests/test_view_frozen.py", "tests/test_view_checks.py")),
     "view_camera": Target("adapters/vision/signalweave_adapter_vision/camera.py",
@@ -872,7 +892,7 @@ EQUIVALENT: dict[str, str] = {
         "without the audit record both are taken back",
     "places:Limits.lift:swap:db.execute('DELETE FROM sessions WHERE name=?', (name,))#1":
         "without the audit record both are taken back",
-    "places:Limits.lift:swap:_same(db, name, seen)#1":
+    "places:Limits.lift:swap:same(db, name, seen)#1":
         "two refusals, and which of them is told first when both are true",
     "places:Limits.change:swap:db.execute('INSERT INTO limited VALUES (?,?)', (name, salt))#1":
         "different tables, in one transaction",
@@ -884,6 +904,40 @@ EQUIVALENT: dict[str, str] = {
         "what is taken and what is added are never the same place",
     "accounts:AuthStore.set_user:swap:db.execute('INSERT OR REPLACE INTO users VALUES (?,?,?,?)', (name, rol#1":
         "different tables, in one transaction",
+    "people:Accounts.role:swap:db.execute('UPDATE users SET role=? WHERE name=?', (role, name))#1":
+        "different tables, in one transaction",
+    "people:Accounts.role:swap:db.execute('DELETE FROM sessions WHERE name=?', (name,))#1":
+        "different tables, in one transaction",
+    "people:Accounts.role:swap:db.execute('DELETE FROM second_step_started WHERE name=?', (name,))#1":
+        "different tables, in one transaction",
+    "audit_page:CoreService.audit_page:const:1#1":
+        "one more row than is needed is read, to see whether there are older ones: two more tell the same",
+    "accounts:AuthStore.set_user:swap:db.execute('INSERT INTO given_passwords VALUES (?,?)', (name, salt))#1":
+        "different tables, in one transaction",
+    "accounts:AuthStore.delete_user:swap:db.execute('DELETE FROM given_passwords WHERE name=?', (name,))#1":
+        "different tables, in one transaction",
+    "accounts:AuthStore.delete_user:swap:forget_limit(db, name)#1": "different tables, in one transaction",
+    "people:Accounts.only_admin:const:16#1": "a salt with one more random byte",
+    "people:Accounts.only_admin:const:32#1": "one random byte more, of a hash that nothing fits",
+    "people:Accounts.only_admin:swap:db.execute('UPDATE users SET salt=?, hash=? WHERE name=?', (salt, os.u#1":
+        "different tables, in one transaction",
+    "people:Accounts.only_admin:swap:forget_step(db, name)#1":
+        "different tables, in one transaction",
+    "people:Accounts.only_admin:swap:db.execute('DELETE FROM sessions')#1":
+        "different tables, in one transaction",
+    "people:Accounts.only_admin:swap:db.execute('DELETE FROM stepped')#1":
+        "different tables, in one transaction",
+    "people:Accounts.only_admin:swap:db.execute('DELETE FROM second_step_started')#1":
+        "different tables, in one transaction",
+    "people:Accounts.only_admin:swap:db.execute('DELETE FROM failures')#1":
+        "different tables, in one transaction",
+    'people:Accounts.only_admin:swap:db.execute("UPDATE tokens SET maker_salt=x\'\'")#1':
+        "different tables, in one transaction",
+    "people:Accounts.delete:swap:self._role(db, name, seen)#1":
+        "two refusals, and which of them is told first when both are true",
+    "names:<module>:const:128#1": "the character beside it is no letter, or is in the other range",
+    "names:allowed:cmp:set(name) <= LETTERS | SIGNS#1":
+        "a name of 64 characters never has all of the letters and signs",
     "second_step:<module>:const:20#3":
         "how many used steps are kept: any number above the three that are taken",
     "second_step:Wrong.__init__:drop:super().__init__(text)#1":

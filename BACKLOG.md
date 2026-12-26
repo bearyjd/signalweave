@@ -785,6 +785,12 @@
   keep the prefix.
 - [x] Account changes made with the command (added, deleted, password, role, limited, places, unlimited) are in the audit log (`account.*`), if it can
   reach the events database. A restored accounts file is still compared by hand (docs/PI-OPERATIONS.md): an older version records none.
+- [x] Accounts, roles and passwords in the dashboard, and one's own password (ADR-0042, experimental): `accounts.py`, `names.py`, `static/people.js`, `tests/test_accounts.py`; the browser part is `manage_accounts` in `tests/dashboard_smoke.py`.
+- [ ] The same with a real phone and a screen reader (the window has `aria-describedby` for what a change means; none was tried), and in Firefox.
+- [x] After a stolen admin password: `users only-admin NAME` (ADR-0042 (12), docs/DEPLOYMENT.md). Run with the tests' client and a script of four threads, **not inside a container**.
+- [ ] The same with real password managers: **none was tried**. The fields say what they are (one's own name, new and present password; "off" for a password that is for somebody else). A manager that ignores "off" could offer to save somebody else's new password as the admin's own.
+- [ ] An account that was given a password and never used can wait for ever. Decide whether a given password ends after some days.
+- [ ] *Sign out everywhere* by an admin needs the audit log. If the disk is full, only `users add NAME` ends the sessions of somebody else.
 - [ ] Accounts limited to places (ADR-0041): alerts and tokens by place when somebody asks. The dialog for the admin and the
   warning in the zone editor before a given name is used again are built. PostgreSQL: tests exist, see the pull request for what was run.
 - [ ] Dialog for these accounts: a change that the server finishes later than the page's second look (45 s) shows only when the list is loaded

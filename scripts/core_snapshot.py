@@ -52,6 +52,8 @@ STEP_TABLES = {"second_step": ["name", "secret", "since"], "used_codes": ["name"
                "recovery_codes": ["name", "hash"], "sign_in_rules": ["key", "value"]}
 # Which accounts see only some places (ADR-0041). An older version has no such tables
 LIMIT_TABLES = {"limited": ["name", "salt"], "places": ["name", "node", "sensor", "place"]}
+# Passwords that an admin gave and nobody replaced yet (ADR-0042). An older version has no such table
+GIVEN_TABLES = {"given_passwords": ["name", "salt"]}
 NOT_COPIED = ("sessions", "failures", "tokens", "token_days", "code_tries", "stepped", "second_step_started")
 SIDECARS = ("-wal", "-shm", "-journal")
 SCHEMA_VERSION = getattr(storage, "SCHEMA_VERSION", 1)  # code from before the marker is version 1 (ADR-0026)
@@ -117,11 +119,11 @@ def verify_accounts(db):
         if not (isinstance(name, str) and name and role in ROLES and isinstance(salt, bytes) and len(salt) == 16
                 and isinstance(digest, bytes) and len(digest) == 32):
             raise Refused("an account record is not usable")
-    steps, limits = second_steps(db), added_later(db, LIMIT_TABLES)
+    steps, limits, given = second_steps(db), added_later(db, LIMIT_TABLES), added_later(db, GIVEN_TABLES)
     if not {name for name, *_ in limits[1]} <= {name for name, _ in limits[0]} or any(
             not isinstance(salt, bytes) for _, salt in limits[0]):  # else somebody could see more than was given
         raise Refused("the places of an account are not usable")
-    said = repr(users) + "".join(repr(rows) for rows in (steps, limits) if any(rows))
+    said = repr(users) + "".join(repr(rows) for rows in (steps, limits, given) if any(rows))
     return len(users), sum(u[1] == "admin" for u in users), hashlib.sha256(said.encode()).hexdigest()
 
 
