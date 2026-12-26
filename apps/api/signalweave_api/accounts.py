@@ -3,14 +3,17 @@ both do it only with what is here. A viewer that is given places from its first 
 same rules."""
 from __future__ import annotations
 
+import os
 import sqlite3
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
 from . import names
-from .auth import LIMITED, ROLES, AuthStore
+from .auth import LIMITED, ROLES, AuthStore, forget_limit, forget_step
 from .places import Guard, Limits, Records, new_name, same
 from .secondstep import SecondStep
+from .tokens import MADE_BY, STATE
 
 Record = Callable[[Records], None]
 
@@ -124,6 +127,41 @@ class Accounts:
             db.execute("DELETE FROM second_step_started WHERE name=?", (name,))  # those sessions had begun
             if not rehearse:
                 record([("account.signed_out", {"user": name, "sessions": ended})])
+
+    def only_admin(self, name: str, password: str, *, record: Record = lambda records: None) -> dict[str, int]:
+        """For the day on which a password was stolen, from the command only: after this one transaction nothing that
+        anybody knew or had opens anything but `password`, and no request that is under way can change that, because
+        each looks at its session again as it writes. `name`, new or not, is an admin that sees everything, without a
+        second step (a thief may have set it), and nobody has to have one. Every other account keeps its role, places
+        and second step, and waits for an admin to give it a password. Returns how many `accounts` wait, and how many
+        `sessions` and `tokens` ended."""
+        with self._writing(lambda db: None, False) as db:
+            now = time.time()
+            if not db.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone():
+                new_name(db, name, alike=True)
+            ended = {"sessions": db.execute("SELECT count(*) FROM sessions WHERE expires>?", (now,)).fetchone()[0],
+                     "tokens": [s for (s,) in db.execute(f"SELECT {STATE} FROM {MADE_BY}", {"now": now})
+                                ].count("active")}
+            forget_step(db, name)
+            forget_limit(db, name)
+            self.auth.set_user(name, password, "admin", db=db)
+            others = [n for (n,) in db.execute("SELECT name FROM users WHERE name<>?", (name,))]
+            for other in others:
+                salt = os.urandom(16)
+                # a limited one stays readable, and one that is shut or damaged stays that
+                db.execute("UPDATE limited SET salt=? WHERE name=? AND salt=(SELECT salt FROM users WHERE name=?)",
+                           (salt, other, other))
+                db.execute("UPDATE users SET salt=?, hash=? WHERE name=?", (salt, os.urandom(32), other))  # of nothing
+                db.execute("INSERT OR REPLACE INTO given_passwords VALUES (?,?)", (other, salt))
+            db.execute("DELETE FROM sessions")
+            db.execute("DELETE FROM stepped")
+            db.execute("DELETE FROM second_step_started")
+            db.execute("DELETE FROM failures")  # nobody's wrong tries keep this admin out
+            db.execute("UPDATE tokens SET maker_salt=x''")
+            db.execute("INSERT OR REPLACE INTO sign_in_rules VALUES ('second_step', 'nobody')")
+            done = {"accounts": len(others), **ended}
+            record([("account.only_admin", {"user": name, **done})])
+        return done
 
     def own(self, name: str, password: str, session: str, *, record: Record = lambda records: None) -> str | None:
         """See `AuthStore.renew`."""

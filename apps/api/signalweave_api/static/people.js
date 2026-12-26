@@ -88,7 +88,7 @@ const roleFixed = (a) => !!a.shut && a.role !== "viewer";  // an older version g
 function sayAccount(a) {
   const said = [`${a.name} is ${aRole(a.role)}${"places" in a ? ` that sees only ${counted(a.places)}` : ""}.`];
   if (a.shut) said.push(roleFixed(a) ? "Nobody can sign in to it. Make it a viewer again, and then give it a new password: it keeps its places." : "Nobody can sign in to it. A new password lets this person in again, with the places it has: look at them first.");
-  else if (a.given) said.push("The password is one that an admin gave. Another one is asked for at the next sign-in.");
+  else if (a.given) said.push("This person has not chosen a password yet. After a sign-in with one that an admin gave, the page asks for another. If none was given, give one.");
   if ("places" in a && !a.shut) said.push("It can have another role only without that limit: Places..., Let it see everything.");
   return said.join(" ");
 }

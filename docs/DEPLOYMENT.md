@@ -625,36 +625,44 @@ The same on the server, by the same rules, also when nobody can sign in (the con
 podman exec -it signalweave_api_1 python -m signalweave_api.users add NAME --role admin   # a new account, or a new password and this role
 podman exec -it signalweave_api_1 python -m signalweave_api.users add NAME --given        # the same, and the person has to choose another at the next sign-in
 podman exec signalweave_api_1 python -m signalweave_api.users delete NAME
+podman exec -it signalweave_api_1 python -m signalweave_api.users only-admin NAME        # everybody else is shut out: see below
 ```
 
 Without `--given` the password you type counts as the person's own. An older version does not know given passwords: while one runs after a rollback, such a password signs in as any other. After the next upgrade the page asks for another one again.
 
 ### After an admin's password was stolen
-You do not have to find out first what the thief did. Do these steps in this order and without a pause; it takes a few minutes. Reading comes last.
+You do not have to find out first what the thief did. Do these steps in this order. Step 1 stops the thief, also one who is at work right now.
 
-1. **Make yourself an admin with a password that only you know.** On the server, with your own user name (the container's name may differ: `podman ps`):
-
-   ```sh
-   podman exec -it signalweave_api_1 python -m signalweave_api.users add NAME --role admin
-   ```
-
-   It has to print **role admin**. If it says that only a viewer can be limited to places, do `... users places NAME --unlimited` first and then the same again. Sign in. If you are asked for a code and have none that fits, do `... users second-step-off NAME`.
-2. **Be the only admin.** In the dashboard, **Admin, Sign-in and accounts**: delete **every other admin, also those that you know**. You make them again in step 4. A new password for them is not enough: a thief who still holds one of these accounts takes back the one that you did before.
-   Load the page again and look, until you are the only admin in the list. From then on nobody else can change an account.
-   **If you are thrown out, or told that an account was changed since, the thief is at it too.** Then begin again with step 1 and delete on the server, where a thief in the dashboard cannot stop you:
+1. **On the server, make yourself the only one who can sign in**, with your user name in the quotes and a password that only you know (the container's name may differ: `podman ps`):
 
    ```sh
-   podman exec signalweave_api_1 python -m signalweave_api.users second-steps    # all accounts with their roles
-   podman exec signalweave_api_1 python -m signalweave_api.users delete 'NAME'
+   podman exec -it signalweave_api_1 python -m signalweave_api.users only-admin 'NAME'
    ```
-3. **Every other account in the list:** delete it if you do not know it, and give it a new password if you do, whether you suspect something or not. That signs it out. Press **Reset** if it has a second step that this person did not turn on. Tell each person the password face to face or by a call to a number that you know.
-4. **Compare the role and the places of each account** with what they should be: the thief may have changed them. Make the other admins again with **New account...**.
-5. Now, in peace: turn on your second step and ask it of the admins ([how](#a-second-step-at-sign-in-experimental)). In **Admin, Audit log** read what else was changed: *changes of accounts* first, then *all records*, with **Older records** back to the day on which it may have begun. Look at where alerts are sent, at the settings
-   and versions sent to nodes, at what may be collected and how long it is kept, and at what was deleted or exported.
 
-After step 3 no session, password or API token from before works any more, also yours: make new tokens for the tools that you use.
+   It asks for the new password twice, and says "the only one who can sign in". From that moment every other password, every session and every API token is worthless, all at once. You are an admin, whatever the thief made of your account. Your second step is off and nobody has to have one, because a thief may have set
+   them up. The other accounts keep their roles and places, and wait for a new password from you.
+2. **Sign in, and go through the list of accounts** under **Admin, Sign-in and accounts**:
+   - **Delete** the accounts that you do not know (**Change...**, *Delete the account*).
+   - **Compare the role and the places** of each of the others with what they should be: the thief may have changed them.
+   - Then give each person who stays a **new password** (**Change...**). Tell it face to face, or by a call to a number that you know. Press **Reset** if the account has a second step that this person did not turn on; who did turn it on makes **New recovery codes** after signing in.
+3. **Turn on your second step again**, with new recovery codes on paper, and ask one of all admins ([how](#a-second-step-at-sign-in-experimental)).
+4. **Look at what the thief changed beside accounts.** None of it is undone by the steps above:
+   - First **how long data is kept**: a shorter time goes on deleting until you set it right.
+   - Quiet hours, alert rules and the address that alerts go to; ignored items and maintenance in *Needs attention*; forgotten nodes and removed cameras. Each of them can keep the site silent.
+   - The settings and versions sent to nodes, and what may be collected.
+   - **Admin, Audit log** says who did what: *changes of accounts*, then *all records*, with **Older records** back to the day on which it may have begun.
+5. Make new API tokens for the tools that you use.
 
-**This does not undo** what the thief saw or exported, data that was deleted, or settings that were sent to nodes: put those back by hand. Deleted admins lose their second step and set up a new one. If the thief may also have the server, a backup or the accounts file, this is not enough: see "After a stolen backup" above.
+If the dashboard does not let you in ("too many attempts" is also what somebody else at the same address can cause), do step 2 on the server. Take the names as the first command prints them, with their quotes if they have some:
+
+```sh
+podman exec signalweave_api_1 python -m signalweave_api.users second-steps                       # all accounts with their roles
+podman exec signalweave_api_1 python -m signalweave_api.users delete NAME
+podman exec signalweave_api_1 python -m signalweave_api.users places NAME                        # what a limited account sees
+podman exec -it signalweave_api_1 python -m signalweave_api.users add NAME --given --role viewer  # a new password, and the role that it should have
+```
+
+**Nothing brings back** what was deleted, or takes back what the thief saw or exported. If the thief may also have the server, a backup or the accounts file, this is not enough: see "After a stolen backup" above.
 
 ## Accounts that see only some places (experimental)
 A viewer can be limited to the zones and lines that you give it (ADR-0041). It then has Overview, Activity with the report, and History, all made only of what was seen in these places, and its own sign-in. It has

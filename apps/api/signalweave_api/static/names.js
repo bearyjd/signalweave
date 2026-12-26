@@ -86,6 +86,7 @@ const NAMES = {
     "account.added": "Made an account",
     "account.deleted": "Deleted an account",
     "account.limited": "Limited an account to the places it is given",
+    "account.only_admin": "Made one account the only one that can sign in",
     "account.password": "Gave an account a new password",
     "account.places": "Changed the places that an account sees",
     "account.role": "Gave an account another role",
@@ -173,6 +174,7 @@ const NAMES = {
     "invalid_label": "a name in it is not allowed"
   },
   "key": {
+    "accounts": "other accounts, which need a new password",
     "adapter": "type",
     "added": "given",
     "after": "after",

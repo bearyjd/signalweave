@@ -28,6 +28,11 @@ def look(name: str) -> str:
     return "".join(c for c in bare if c.isalnum())
 
 
+def passes_for_the_command(name: str) -> bool:
+    """Whether the audit log could be read as if THE_COMMAND had done what this account did."""
+    return all(word in look(name) for word in ("command", "server"))
+
+
 def like(db: sqlite3.Connection, name: str) -> str | None:
     """An account that is there and whose name looks like this one."""
     return next((other for (other,) in db.execute("SELECT name FROM users ORDER BY name").fetchall()

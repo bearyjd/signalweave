@@ -238,9 +238,11 @@ class SecondStep:
         db.execute("INSERT OR IGNORE INTO stepped SELECT token_hash FROM sessions WHERE token_hash=?",
                    (session_key(token),))
 
-    def new_codes(self, name: str, record: Callable[[], None]) -> list[str]:
-        """Eight new recovery codes; the ones before are void."""
+    def new_codes(self, name: str, record: Callable[[], None],
+                  guard: Callable[[sqlite3.Connection], None] = lambda db: None) -> list[str]:
+        """Eight new recovery codes; the ones before are void. `guard`: see `reset`."""
         with self._writing() as db:
+            guard(db)
             if not db.execute("SELECT 1 FROM second_step WHERE name=?", (name,)).fetchone():
                 raise Refused("this account has no second step")
             codes = self._new_codes(db, name)
@@ -248,9 +250,11 @@ class SecondStep:
         return codes
 
     # -- without it again ---------------------------------------------------------------------------------
-    def turn_off(self, name: str, record: Callable[[], None]) -> None:
-        """By the person. Not while the rule asks for it."""
+    def turn_off(self, name: str, record: Callable[[], None],
+                 guard: Callable[[sqlite3.Connection], None] = lambda db: None) -> None:
+        """By the person. Not while the rule asks for it. `guard`: see `reset`."""
         with self._writing() as db:
+            guard(db)
             must = db.execute(f"SELECT {MUST_STEP} FROM users u WHERE name=? AND {HAS_STEP}", (name,)).fetchone()
             if not must:
                 raise Refused("this account has no second step")
@@ -277,12 +281,15 @@ class SecondStep:
         return bool(had)
 
     # -- the rule -----------------------------------------------------------------------------------------
-    def set_rule(self, rule: str, by: str | None = None, record: Callable[[], None] = lambda: None) -> None:
+    def set_rule(self, rule: str, by: str | None = None, record: Callable[[], None] = lambda: None,
+                 guard: Callable[[sqlite3.Connection], None] = lambda db: None) -> None:
         """Who must have a second step. `by`: the admin who asks, who must have one to ask it of more people. That shows
-        that codes fit the server's clock, and that one admin gets in. It ends the sessions made without one."""
+        that codes fit the server's clock, and that one admin gets in. It ends the sessions made without one.
+        `guard`: see `reset`."""
         if rule not in RULES:
             raise Refused(f"the rule is one of {', '.join(RULES)}")
         with self._writing() as db:
+            guard(db)
             if by is not None and self.asks_more(rule, db) and not db.execute(
                     f"SELECT 1 FROM users u WHERE name=? AND role='admin' AND {HAS_STEP}", (by,)).fetchone():
                 raise Refused("turn on your own second step first")

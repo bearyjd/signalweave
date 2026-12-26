@@ -2,6 +2,8 @@
 The password is prompted for, or read from stdin when it is not a terminal. For a name that exists this is a new
 password, and the role stays unless --role is given. With --given the person has to choose another at the next sign-in.
 What may be done is the same as in the dashboard (accounts.py, ADR-0042); `delete NAME` deletes an account.
+`only-admin NAME` is for the day on which a password was stolen: NAME gets a new password and is the only one who can
+sign in, until it gives the others new ones (docs/DEPLOYMENT.md, After an admin's password was stolen).
 `tokens` lists the API tokens, `revoke-token ID` ends one.
 `second-step-off NAME` lets somebody in again who lost the phone, `second-step-rule nobody` stops asking for a second
 step, and `second-steps` lists who has one.
@@ -12,6 +14,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import os
+import shlex
 import sqlite3
 import sys
 from datetime import datetime, timezone
@@ -118,6 +121,35 @@ def change_places(store: AuthStore, a: argparse.Namespace) -> None:
         print("These can be given:" if given == EVERYWHERE else "Not given:", *lines(rest), sep="\n")
 
 
+def new_password(twice: bool = False) -> str:
+    """Asked for here, or one line of what comes in."""
+    if not sys.stdin.isatty():
+        return sys.stdin.readline().rstrip("\n")
+    password = getpass.getpass("New password: " if twice else "Password: ")
+    if twice and getpass.getpass("The same again: ") != password:
+        sys.exit("The two passwords are not the same. Nothing was changed.")
+    return password
+
+
+def only_admin(store: AuthStore, a: argparse.Namespace) -> None:
+    if not user_of(store, a.name) and not names.allowed(a.name):
+        sys.exit(names.RULE)
+    done: Records = []
+    try:
+        n = Accounts(store).only_admin(a.name, new_password(twice=True), record=done.extend)
+    except ValueError as exc:
+        sys.exit(f"{exc}. Nothing was changed.")
+    print(f"{a.name} is an admin with the new password, and the only one who can sign in. It sees everything and has "
+          "no second step, and nobody has to have one now.",
+          f"The other accounts ({n['accounts']}) keep their roles and places. Nobody can sign in to them until you "
+          "give them new passwords.",
+          f"All sessions ({n['sessions']}) and API tokens ({n['tokens']}) have ended.",
+          recorded(a.core_db, *done),
+          f"Next: sign in as {a.name}, delete the accounts that you do not know, compare the roles and places of the "
+          "others, and give them new passwords. The same here: `second-steps` lists the accounts, `delete NAME`, "
+          "`add NAME --given`.", sep="\n")
+
+
 def main() -> None:
     try:
         run()
@@ -130,8 +162,8 @@ def main() -> None:
 
 def run() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("action", choices=["add", "delete", "tokens", "revoke-token", "second-steps", "second-step-off",
-                                       "second-step-rule", "places"])
+    ap.add_argument("action", choices=["add", "delete", "only-admin", "tokens", "revoke-token", "second-steps",
+                                       "second-step-off", "second-step-rule", "places"])
     ap.add_argument("name", nargs="?", help=f"the account, the id of the token, or who needs a second step: "
                                             f"{', '.join(RULES)}")
     ap.add_argument("--role", choices=ROLES, help="for `add`; a new account is a viewer without it")
@@ -150,9 +182,12 @@ def run() -> None:
         ap.error(f"{a.action} needs a name or an id")
     if a.action != "places" and (a.add or a.remove or a.unlimited or a.limited and a.action != "add"):
         ap.error("--add, --remove, --limited and --unlimited are for `places`")
-    if a.given and a.action != "add":
-        ap.error("--given is for `add`")
+    if (a.given or a.role) and a.action != "add":
+        ap.error("--given and --role are for `add`")
     store = AuthStore(a.db)
+    if a.action == "only-admin":
+        only_admin(store, a)
+        return
     if a.action == "places":
         change_places(store, a)
         return
@@ -169,7 +204,7 @@ def run() -> None:
         rule, listed = SecondStep(store).accounts()
         print(f"needed by: {rule}")
         for account in listed:
-            print(f"{'on ' if account['on'] else 'off'}  {account['role']:8}  {account['name']}"
+            print(f"{'on ' if account['on'] else 'off'}  {account['role']:8}  {shlex.quote(account['name'])}"
                   f"{'  (nobody can sign in: see `places`)' if account.get('shut') else ''}")
         return
     if a.action == "second-step-off":
@@ -196,7 +231,7 @@ def run() -> None:
     was, done = (user_of(store, a.name) or {}).get("role"), []
     if not was and not names.allowed(a.name):  # one that is there still gets its password
         sys.exit(names.RULE)
-    password = getpass.getpass() if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
+    password = new_password()
     how = {"limited": a.limited, "given": a.given, "record": done.extend}
     try:
         if was:

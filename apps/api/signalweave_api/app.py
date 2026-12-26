@@ -552,15 +552,18 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     def confirm_person(request: Request, who: dict, password, c: CoreService, why: str, code: str = "") -> None:
         """Ask for the password again: an open session alone is not enough `why`. One answer for a missing and a wrong
-        one, and the limit on attempts is that of the login. An account with a second step has to give a `code` too.
-        That is used up, so check everything else before. A caller that passes none is refused for such an account."""
+        one, and the limits are those of the login. An account with a second step has to give a `code` too. That is
+        used up, so check everything else before. A caller that passes none is refused for such an account."""
         refused = HTTPException(403, f"Not confirmed. Enter the password of your account {why}.")
         if not isinstance(password, str) or not 0 < len(password) <= 256:
             raise refused
         ip = address(request)
-        if not auth.attempt(ip, who["name"]):
+        # counted apart from sign-ins, with the same limits: behind a port of a container everybody can have one address,
+        # and who has no account must not stop the work of a person who is signed in
+        counted = f"signed in, {ip}"
+        if not auth.attempt(counted, who["name"]):
             raise HTTPException(429, "too many attempts; try again later")
-        if not auth.confirm(who["name"], password, ip):
+        if not auth.confirm(who["name"], password, counted):
             c.audit(now(), "auth.confirm_failed", {"user": who["name"], "from": ip})
             raise refused
         state = second.state(who["name"])
@@ -577,6 +580,13 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """What writes the audit record of a change to a second step. Called inside the change: without it there is
         none."""
         return lambda: c.audit(now(), kind, {"user": who["name"], "from": address(request), **more})
+
+    def still_signed_in(request: Request, who: dict):
+        """As `still_admin`, for what everybody may do to the own account."""
+        def look(db: sqlite3.Connection) -> None:
+            if not (found := auth.session(request.cookies.get(COOKIE, ""), db)) or found[0] != who["name"]:
+                raise HTTPException(401, "not signed in")
+        return look
 
     @app.get("/api/account")
     def account(who=Depends(anybody)):
@@ -617,7 +627,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             raise HTTPException(409, "this server asks for a second step, so it cannot be turned off")
         confirm_person(request, who, body.get("password"), c, "to turn off your second step", code_in(body))
         try:
-            second.turn_off(who["name"], on_account("auth.second_step_off", who, request, c))
+            second.turn_off(who["name"], on_account("auth.second_step_off", who, request, c),
+                            still_signed_in(request, who))
         except secondstep.Refused as exc:
             raise HTTPException(409, str(exc)) from None
         return {"on": False}
@@ -627,7 +638,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """`{password, code}`: eight new recovery codes, shown once. The ones before are void."""
         confirm_person(request, who, body.get("password"), c, "to make new recovery codes", code_in(body))
         try:
-            return {"codes": second.new_codes(who["name"], on_account("auth.recovery_made", who, request, c))}
+            return {"codes": second.new_codes(who["name"], on_account("auth.recovery_made", who, request, c),
+                                              still_signed_in(request, who))}
         except secondstep.Refused as exc:
             raise HTTPException(409, str(exc)) from None
 
@@ -669,7 +681,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                                          "the clock of the server is right")
         confirm_person(request, who, body.get("password"), c, "to change who needs a second step", code)
         try:
-            second.set_rule(rule, who["name"], on_account("auth.second_step_rule", who, request, c, rule=rule))
+            second.set_rule(rule, who["name"], on_account("auth.second_step_rule", who, request, c, rule=rule),
+                            lambda db: still_admin(request, db))
         except secondstep.Refused as exc:
             raise HTTPException(409, str(exc)) from None
         return {"rule": rule}
@@ -2066,7 +2079,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     # -- administration ----------------------------------------------------
     # sign-ins, right or wrong, can be made by the thousand: `changes` leaves them out
     AUDIT_ABOUT = {"all": (), "accounts": ("account.", "auth."),
-                   "changes": ("account.", *(f"auth.{x}" for x in ("password_", "second_step_")))}
+                   "changes": ("account.", *(f"auth.{x}" for x in ("password_", "second_step_", "recovery_")))}
 
     @app.get("/api/audit")
     def audit(limit: int = Query(200, ge=1, le=2000), before: int | None = Query(None, ge=1, le=2**63 - 1),
