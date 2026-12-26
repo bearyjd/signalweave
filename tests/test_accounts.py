@@ -576,6 +576,29 @@ def test_a_request_that_was_looked_at_before_changes_nothing_after(site, monkeyp
     assert state() == after[0]
 
 
+def test_the_answers_about_the_rule_and_the_second_step(site, monkeypatch):
+    page = site.login("ada").client
+
+    def rule(rule, code="", password=PW):
+        return page.put("/api/accounts/second-step-rule", headers=H, json={"rule": rule, "password": password,
+                                                                           "code": code})
+    assert rule("admins", password="wrong").status_code == 409, "said before the password is asked for"
+    _, key, _ = site.turn_on("ada", page)
+    assert rule("admins", site.next_code(key)).json() == {"rule": "admins"}
+    assert rule("nobody", site.next_code(key)).json() == {"rule": "nobody"}
+    off = {"password": PW, "code": site.next_code(key)}
+    assert page.post("/api/account/second-step/off", headers=H, json=off).json() == {"on": False}
+    _, key, _ = site.turn_on("ada", page)
+    confirm = AuthStore.confirm
+
+    def right(self, *args):
+        assert confirm(self, *args)
+        site.second.turn_off("ada", lambda: None)
+        return True
+    monkeypatch.setattr(AuthStore, "confirm", right)
+    assert rule("admins", site.next_code(key)).status_code == 409, "turned off while the password was looked at"
+
+
 @pytest.mark.sqlite_only("the command looks for the file of the events database")
 def test_what_only_admin_says_and_records(site, monkeypatch, capsys, tmp_path):
     for name in ("ada", "vic", "vic"):
@@ -609,6 +632,23 @@ def test_what_only_admin_says_and_records(site, monkeypatch, capsys, tmp_path):
     assert "ada is an admin" in command(monkeypatch, capsys, site, "only-admin", "ada")
 
 
+def test_only_admin_leaves_nothing_that_an_older_version_would_take(site):
+    """It knows no given passwords, so it would take a session of the others that is still there."""
+    stepped, *_ = site.turn_on("bob")
+    page = site.login("vic").client
+    assert page.post("/api/account/second-step", headers=H, json={"password": PW}).status_code == 200
+    site.login("olga", password="wrong")
+    make = {"name": "t", "view": "viewer", "days": 7, "password": PW}
+    assert site.login("ada").client.post("/api/tokens", headers=H, json=make).status_code == 200
+    ended = ("sessions", "stepped", "second_step_started", "failures")
+    assert works(stepped) and all(site.rows(t) for t in ended)
+    Accounts(site.auth).only_admin("ada", MINE)
+    assert not any(site.rows(t) for t in ended)
+    Accounts(site.auth).role("bob", "viewer")
+    with closing(sqlite3.connect(site.file)) as db:
+        assert db.execute("SELECT maker_salt FROM tokens").fetchall() == [(b"",)]
+
+
 def test_only_admin_leaves_the_places_of_the_others_and_what_was_damaged(site):
     limits = Limits(site.auth)
     limits.change("vic", [GATE], shown={GATE})
@@ -627,8 +667,8 @@ def test_only_admin_leaves_the_places_of_the_others_and_what_was_damaged(site):
 
 
 def test_nobody_is_called_like_the_command_in_the_log(boss, site, monkeypatch, capsys):
-    for name in ("a command on the server", "A Command on the Server", "acommand on-the server", "the command on the server",
-                 "Server Command"):
+    for name in ("a command on the server", "A Command on the Server", "acommand on-the server",
+                 "the command on the server", "Server Command"):
         assert boss.ask("make", name, role="viewer", new_password=NEW).status_code == 409, name
         monkeypatch.setattr(sys, "stdin", io.StringIO(PW + "\n"))
         with pytest.raises(SystemExit) as end:

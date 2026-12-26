@@ -917,6 +917,22 @@ EQUIVALENT: dict[str, str] = {
     "accounts:AuthStore.delete_user:swap:db.execute('DELETE FROM given_passwords WHERE name=?', (name,))#1":
         "different tables, in one transaction",
     "accounts:AuthStore.delete_user:swap:forget_limit(db, name)#1": "different tables, in one transaction",
+    "people:Accounts.only_admin:const:16#1": "a salt with one more random byte",
+    "people:Accounts.only_admin:const:32#1": "one random byte more, of a hash that nothing fits",
+    "people:Accounts.only_admin:swap:db.execute('UPDATE users SET salt=?, hash=? WHERE name=?', (salt, os.u#1":
+        "different tables, in one transaction",
+    "people:Accounts.only_admin:swap:forget_step(db, name)#1":
+        "different tables, in one transaction",
+    "people:Accounts.only_admin:swap:db.execute('DELETE FROM sessions')#1":
+        "different tables, in one transaction",
+    "people:Accounts.only_admin:swap:db.execute('DELETE FROM stepped')#1":
+        "different tables, in one transaction",
+    "people:Accounts.only_admin:swap:db.execute('DELETE FROM second_step_started')#1":
+        "different tables, in one transaction",
+    "people:Accounts.only_admin:swap:db.execute('DELETE FROM failures')#1":
+        "different tables, in one transaction",
+    'people:Accounts.only_admin:swap:db.execute("UPDATE tokens SET maker_salt=x\'\'")#1':
+        "different tables, in one transaction",
     "people:Accounts.delete:swap:self._role(db, name, seen)#1":
         "two refusals, and which of them is told first when both are true",
     "names:<module>:const:128#1": "the character beside it is no letter, or is in the other range",

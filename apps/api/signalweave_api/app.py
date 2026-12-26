@@ -558,7 +558,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if not isinstance(password, str) or not 0 < len(password) <= 256:
             raise refused
         ip = address(request)
-        # counted apart from sign-ins, with the same limits: behind a port of a container everybody can have one address,
+        # counted apart from sign-ins, with the same limits: behind a container's port everybody can have one address,
         # and who has no account must not stop the work of a person who is signed in
         counted = f"signed in, {ip}"
         if not auth.attempt(counted, who["name"]):
@@ -581,12 +581,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         none."""
         return lambda: c.audit(now(), kind, {"user": who["name"], "from": address(request), **more})
 
-    def still_signed_in(request: Request, who: dict):
+    def still_signed_in(request: Request, db: sqlite3.Connection) -> None:
         """As `still_admin`, for what everybody may do to the own account."""
-        def look(db: sqlite3.Connection) -> None:
-            if not (found := auth.session(request.cookies.get(COOKIE, ""), db)) or found[0] != who["name"]:
-                raise HTTPException(401, "not signed in")
-        return look
+        if not auth.session(request.cookies.get(COOKIE, ""), db):
+            raise HTTPException(401, "not signed in")
 
     @app.get("/api/account")
     def account(who=Depends(anybody)):
@@ -628,7 +626,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         confirm_person(request, who, body.get("password"), c, "to turn off your second step", code_in(body))
         try:
             second.turn_off(who["name"], on_account("auth.second_step_off", who, request, c),
-                            still_signed_in(request, who))
+                            lambda db: still_signed_in(request, db))
         except secondstep.Refused as exc:
             raise HTTPException(409, str(exc)) from None
         return {"on": False}
@@ -639,7 +637,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         confirm_person(request, who, body.get("password"), c, "to make new recovery codes", code_in(body))
         try:
             return {"codes": second.new_codes(who["name"], on_account("auth.recovery_made", who, request, c),
-                                              still_signed_in(request, who))}
+                                              lambda db: still_signed_in(request, db))}
         except secondstep.Refused as exc:
             raise HTTPException(409, str(exc)) from None
 

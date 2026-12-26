@@ -215,7 +215,7 @@ class AuthStore:
             db.close()
 
     def confirm(self, name: str, password: str, ip: str) -> bool:
-        """Whether this is the account's password. Call attempt() first: the limit is shared with the login."""
+        """Whether this is the account's password. Call attempt() first: it has the limits."""
         with self._db() as db:
             row = db.execute(f"SELECT salt, CASE WHEN {LOST} THEN x'' ELSE hash END, {LIMITED} FROM users u "
                              "WHERE name=?", (name,)).fetchone()
