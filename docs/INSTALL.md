@@ -466,7 +466,7 @@ python3 -I current/scripts/pi_install.py status --node porch    # also: logs, se
 **Experimental, for a server on amd64 (x86_64); the Pi's side is hardware-dependent.** Everything that a server and its Pis would download is collected once, on a computer
 with internet, in a folder: the *bundle*. From then on nothing is fetched from the internet.
 
-**One question can still leave the server.** While the broker is stopped or restarts (also at an update, or when a node gets its account), podman asks the network's DNS server for the name `mqtt`, once or twice a second. It is only this name,
+**One question of SignalWeave can still leave the server** (the only one that the test below saw; what else the computer itself asks, such as time servers, is not SignalWeave's and was not tested). While the broker is stopped or restarts (also at an update, or when a node gets its account), podman asks the network's DNS server for the name `mqtt`, once or twice a second. It is only this name,
 or `mqtt.` with the network's own domain; no data goes with it, and an answer cannot take the broker's place, because its certificate is checked. A network that watches its DNS will see it. Without a DNS server in the network it goes nowhere.
 
 **git asks for the computer's own name** when it writes down who moved a folder, unless it has an e-mail address to write. If the name is not in `/etc/hosts`, that question goes to the DNS server too. So the

@@ -15,7 +15,7 @@
 # One name is counted apart and printed, because it is known (docs/THREAT-MODEL.md, T32): while the broker is stopped, core
 # looks for it, and podman passes the question for `mqtt` on to the DNS server of the site. It passes only within such a
 # stop by podman's own events, from 1 s before the broker ended to 2 s after it started again (the events and the network
-# are not of the same moment). Before its first start, and while it runs, the same question fails the run.
+# are not of the same moment, and the time is the one at which the resolver wrote the question down). Before its first start, and while it runs, the same question fails the run.
 #
 # What PASS says, and by what:
 #   every packet    counted by one table from before the network has an address until nothing runs any more; one last look.
@@ -62,6 +62,7 @@ if [ "${1:-}" != --cut-off ]; then
   $PY -c 'import ensurepip' 2>/dev/null || die "$PY has no venv (python3-venv), which the maker of the bundle needs"
   [ "$(git rev-parse --is-shallow-repository)" = false ] || die "a bundle needs the whole history: git fetch --unshallow"
   [ -z "$(git status --porcelain)" ] || echo "NOTE: changes that are not committed are not in the bundles"
+  [ ! -e "${SW_SMOKE_LOG:-/}" ] || [ -f "${SW_SMOKE_LOG:-$0}" ] || die "SW_SMOKE_LOG is no ordinary file"
   base=$(readlink -f "${TMPDIR:-/tmp}") || die "TMPDIR is no folder"
   case $base/ in /run/*|/dev/*|/proc/*|/sys/*) 
     die "TMPDIR is $base: it has to be elsewhere, because the part without a network does not see that folder";; esac
@@ -163,7 +164,9 @@ mount -t tmpfs tmpfs /dev/shm         # podman's locks
 mount -t tmpfs tmpfs /run
 where=$(readlink -m /etc/resolv.conf)
 if [ -e "$where" ]; then echo "nameserver $RESOLVER" > "$W/resolv.conf"; mount --bind "$W/resolv.conf" "$where"
-else mkdir -p "$(dirname "$where")"; echo "nameserver $RESOLVER" > "$where"; fi
+else  # it points into /run, which is ours and empty; anywhere else the file would stay on this computer
+  case $where in /run/*) mkdir -p "$(dirname "$where")"; echo "nameserver $RESOLVER" > "$where";; *) die "/etc/resolv.conf points to $where, which is not there";; esac
+fi
 
 # `podman restart` takes the network down and makes a new one in one process. In a namespace like this podman 5.7 can do
 # both in the same thread, and the new network is then mounted where nobody sees it ("unknown FS magic", about every second
@@ -338,8 +341,11 @@ up_is() {  # <version> <image id of the broker>
 sql() { podman exec "$1" python -c "import json,sqlite3,sys;print(json.dumps(sqlite3.connect(sys.argv[1],timeout=20).execute(sys.argv[2]).fetchall()))" "$2" "$3"; }
 stored() { on $now bash -c "$(declare -f sql); sql $(cid $now $P core) /data/core.db \"select event_id, node_id from events\""; }
 sent() { on nodes bash -c "$(declare -f sql); sql $(cid nodes "$P-$1" edge) /data/spool.db 'select event_id, outcome, sent from spool'"; }
-of_node() { stored | python3 -c "import json,sys;print(sum(n==sys.argv[1] for _,n in json.load(sys.stdin)))" "$1"; }
-more_from() { [ "$(of_node "$1")" -gt "$2" ]; }
+fresh() {  # <node> <time>: an event that was made after that time is on the server, and the node was told so
+  on $now bash -c "$(declare -f sql); sql $(cid $now $P core) /data/core.db \"select event_id, node_id from events where substr(ts, 1, 19) > '$2'\"" > "$W/log/fresh" &&
+    python3 -c "import json,sys;sys.exit(not {i for i, n in json.load(open(sys.argv[1])) if n == sys.argv[2]} & set(open(sys.argv[3]).read().split()))" \
+      "$W/log/fresh" "$1" "$W/log/told-$1"
+}
 nodes=()
 confirmed() {  # what the nodes were told is stored, kept over the whole run: a node can lose its queue as well
   local n folder state
@@ -356,7 +362,6 @@ confirmed() {  # what the nodes were told is stored, kept over the whole run: a 
     sort -u -o "$W/log/told-$n" "$W/log/told-$n"
   done
 }
-told() { if [ -e "$W/log/told-$1" ]; then wc -l < "$W/log/told-$1"; else echo 0; fi; }
 compare() {  # <when>: every event that a node was ever told is stored is on the server
   stored > "$W/log/stored"
   python3 - "$W/log" "${nodes[@]}" > "$W/log/compared" <<'PY' || { cat "$W/log/compared"; die "$1: confirmed events are missing"; }
@@ -371,6 +376,13 @@ for node in nodes:
 sys.exit(bad)
 PY
 }
+stop_nodes() {
+  local n
+  for n in "${nodes[@]}"; do
+    node "$n" stop
+    [ "$(on nodes podman inspect -f '{{.State.Running}}' "$(cid nodes "$P-$n" edge)")" = false ] || die "the node $n does not stop"
+  done
+}
 nodes_run() {  # <when>
   local n state
   for n in "${nodes[@]}"; do
@@ -378,17 +390,16 @@ nodes_run() {  # <when>
     [ "$state" = "true 0" ] || die "$1: the node $n ended in between"
   done
 }
-all_there() {  # <when>: each node sends something new and is told that it is stored, the server still runs as it was started, nothing
+all_there() {  # <when>: each node makes something new and is told that it is stored, the server still runs as it was started, nothing
   # is missing, and nothing tried to leave
-  local n before; local -A had
-  for n in "${nodes[@]}"; do had[$n]=$(told "$n"); before=$(of_node "$n"); wait_until 120 more_from "$n" "$before" || die "$1: nothing new from $n"; done
-  for _ in {1..15}; do
-    confirmed; before=
-    for n in "${nodes[@]}"; do [ "$(told "$n")" -gt "${had[$n]}" ] || before=$n; done
-    [ -n "$before" ] || break
+  local n since old end=$((SECONDS + 120)); since=$(date -u +%Y-%m-%dT%H:%M:%S)
+  while :; do
+    confirmed; old=
+    for n in "${nodes[@]}"; do fresh "$n" "$since" || old=$n; done
+    [ -n "$old" ] || break
+    [ $SECONDS -lt $end ] || die "$1: nothing that $old made since $since is stored and confirmed"
     sleep 2
   done
-  [ -z "$before" ] || die "$1: $before is not told any more that its events are stored"
   nodes_run "$1"; up_is "${is[@]}"; compare "$1"; nothing_left "$1"; ok "$1: $(cat "$W/log/compared")nothing tried to leave"
 }
 node() {  # <name> <command of compose>: a node on another computer, with what an install gives it
@@ -528,10 +539,10 @@ run 0 python3 scripts/server_upkeep.py rollback "$before" --project $P; up_is "$
 upgrade 0 "$B"; up_is "$vb" "$bb"; all_there "updated once more"
 
 step "backup, everything away, restore on another computer"
-for n in "${nodes[@]}"; do node "$n" stop; done; confirmed   # what is confirmed after a backup is not in it
+stop_nodes; confirmed   # what is confirmed after a backup is not in it
 run 0 python3 scripts/server_upkeep.py backup --project $P --to "$W/backups"
 backup=$(sed -n 's/^Backup complete: //p' "$log"); [ -f "$backup/backup.json" ] || die "no backup"
-away
+up_is "$vb" "$bb"; away
 grep -o "$W/server/[^ ]*" /proc/mounts | sort -r | xargs -r umount -l
 rm -rf "$W/server"; [ ! -e "$W/server" ] || die "the first server is still there"
 now=second where=$W/second
@@ -544,8 +555,8 @@ for n in "${nodes[@]}"; do node "$n" start; done
 all_there "restored into an empty podman, and the nodes go on without a new enrolment"
 
 step "the count"
-probes 2; up_is "$vb" "$bb"; nodes_run "at the end"
-for n in "${nodes[@]}"; do node "$n" stop; done; confirmed; compare "at the end"   # nothing is confirmed after this
+probes 2; nodes_run "at the end"
+stop_nodes; confirmed; compare "at the end"; up_is "$vb" "$bb"   # nothing is confirmed after this
 ok "at the end, with the nodes stopped: $(sed 's/; $//' "$W/log/compared")"
 # First everything ends that could still try, and then there is one look, by which all is judged.
 off nodes; away; ended -
