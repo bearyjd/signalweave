@@ -367,3 +367,27 @@ def test_home_assistant_drift_failure_leaves_the_rest_working(tmp_path, monkeypa
     msgs = dict(homeassistant.messages(core, now, ZoneInfo("UTC")))
     assert msgs["signalweave/v1/state/advisories"] == "0" and "signalweave/v1/state/arrivals_today" in msgs
     core.close()
+
+
+def test_the_broker_does_not_keep_an_old_state_for_a_home_assistant_that_starts_later(tmp_path):
+    """Seen with Home Assistant 2026.12.3: it showed the retained values of a core that had long stopped as new."""
+    from signalweave_core.mqtt_ingest import publish_states
+    now, sent = datetime.now(timezone.utc), {}
+
+    class Client:
+        def publish(self, topic, body, qos, retain, properties=None):
+            assert qos == 1 and retain
+            sent[topic] = body, getattr(properties, "MessageExpiryInterval", None)
+    core = CoreService(str(tmp_path / "c.db"), profile="production")
+    say(core, "n1", "door", "presence.enrolled_device", now, {"enrollment_ref": "ann", "present": True},
+        synthetic=False)
+    publish_states(Client(), homeassistant.messages(core, now, ZoneInfo("UTC")))
+    configs = {t: json.loads(body) for t, (body, _) in sent.items() if t.startswith("homeassistant/")}
+    assert len(configs) == 12 and all(sent[t][1] is None for t in configs)  # an entity does not go
+    for conf in configs.values():
+        kept = sent[conf["state_topic"]][1]
+        if "expire_after" in conf:
+            assert 120 < kept < conf["expire_after"]  # longer than two rounds of core
+        else:
+            assert conf["device_class"] == "presence" and kept is None
+    core.close()

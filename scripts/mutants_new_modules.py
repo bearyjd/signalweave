@@ -54,7 +54,7 @@ TARGETS: dict[str, Target] = {
                           "tests/test_coverage_shown.py")),
     "delivery": Target("apps/core/signalweave_core/delivery.py",
                        ("tests/test_alert_delivery.py", "tests/test_gaps_alert_delivery.py",
-                        "tests/test_coverage_shown.py")),
+                        "tests/test_coverage_shown.py", "tests/test_alert_delivery_model.py")),
     "problems": Target("apps/core/signalweave_core/problems.py",
                        ("tests/test_alert_rules.py", "tests/test_gaps_alert_rules.py",
                           "tests/test_alert_viewer.py", "tests/test_viewer_zones.py")),
@@ -179,17 +179,20 @@ TARGETS: dict[str, Target] = {
     "names": Target("apps/api/signalweave_api/names.py", ("tests/test_accounts.py",)),
     "account_routes": Target("apps/api/signalweave_api/app.py", ("tests/test_account_places.py",
                                                                  "tests/test_accounts.py"),
-                             ("own_password", "signed_in", "own_password_change", "new_password_in", "new_name_in",
+                             ("own_password", "signed_in", "signed_in_record", "keep_signed_in", "own_password_change",
+                              "second_step_reset", "second_step_confirm", "audit", "new_password_in", "new_name_in",
                               "another", "account_make", "account_password", "account_role", "account_delete",
                               "account_sign_out", "places_in", "account_changed", "account_in",
                               "account_places", "account_places_change",
                               "account_unlimited", "account_limited")),
+    "audit_page": Target("apps/core/signalweave_core/service.py", ("tests/test_accounts.py",), ("audit_page",)),
     "accounts": Target("apps/api/signalweave_api/auth.py", ("tests/test_second_step.py", "tests/test_api_tokens.py",
                                                             "tests/test_api.py", "tests/test_review_security.py",
                                                             "tests/test_accounts.py", "tests/test_place_limits.py"),
                        ("password_trouble", "must_choose", "choose", "logout_everywhere",
                         "confirm", "login", "session", "delete_user", "attempt", "set_user", "open_session",
-                        "password_of", "forget_step", "session_key", "seal", "forget_limit", "places_of",
+                        "password_of", "forget_step", "forget_asked", "renew",
+                        "session_key", "seal", "forget_limit", "places_of",
                         "who", "shut", "_limited")),
     "second_step": Target("apps/api/signalweave_api/secondstep.py", ("tests/test_second_step.py",)),
     "view": Target("adapters/vision/signalweave_adapter_vision/view.py",
@@ -475,12 +478,11 @@ EQUIVALENT: dict[str, str] = {
         "set at the first look, before it is used",
     "delivery:Sender.__init__:const:0.0#1":
         "set at the first look; before it, a steady clock that is past its first second",
-    "delivery:Sender.tick:const:0.0#1":
+    "delivery:Sender.__init__:const:0.0#2": "a clock that never says less than a second",
+    "delivery:Sender.tick:cmp:now > self._kept[1]#1":
+        "they differ in one microsecond",
+    "delivery:Sender._begin:const:0.0#1":
         "a steady clock is past its first second",
-    "delivery:Sender.tick:const:0.0#2":
-        "a steady clock is past its first second",
-    "delivery:Sender.tick:cmp:0 <= ago < self._pause()#2":
-        "at that instant the wait is over either way",
     "delivery:Sender.tick:guard:if not conf['enabled']:     return#1":
         "nothing is due then, and switching on begins afresh",
     "delivery:Sender._due:const:2#1":

@@ -180,11 +180,12 @@ function askPerson({ title, text, go, method = "POST", path, body = {}, then, ba
   $("#stepasktext").textContent = text; $("#stepgo").textContent = go;
   $("#stepback").hidden = !back; $("#stepback").onclick = back ?? null;
   askFields(fields);
-  const question = {};
+  const question = { title };
   step = { ask: async (form, current) => {
     const given = { password: form.password.value, code: form.code.value };
     if (fields.includes("again") && !sameTwice(form.elements.new_password, form.elements.again, $("#stepmsg"))) return;
     const sent = { ...body, ...asked(form, fields) }, what = fields.includes("name") ? `${title} ${sent.name}` : title;
+    question.title = what;  // two new accounts are two questions
     if (said) accountsSent();
     let got;
     const answer = api(path, { method, body: JSON.stringify({ ...sent, ...given }), limit: said || unknown ? CHANGE_MS : undefined });
@@ -336,9 +337,11 @@ function accountsShow() {
   if ([...msg.children].map((n) => n.textContent).join("\n") !== lines.join("\n")) msg.replaceChildren(...lines.map((l) => el("span", l)));  // it is read out when set
 }
 // Two changes can be under way, so one outcome does not take another away. Of one question asked again only the last counts,
-// but a refusal does not settle what came of a try before it that had no answer.
+// but a refusal does not settle what came of a try before it that had no answer. A refusal goes once the same is asked in a
+// window opened anew, and answered.
 function accountsTell(text, question = null, how = "done") {
-  accountsTold = accountsTold.filter((t) => !question || t.question !== question || (t.how === "unknown" && how === "refused"));
+  accountsTold = accountsTold.filter((t) => !question || (t.question === question ? t.how === "unknown" && how === "refused"
+    : t.how !== "refused" || t.question.title !== question.title));
   accountsTold.push({ question, text, how });
   accountsShow();
 }
