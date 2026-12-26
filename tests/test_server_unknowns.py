@@ -1,6 +1,7 @@
 """scripts/server_helper.py and server_upkeep.py: what the helper does not know, what changes while it decides, and
 what could not be written down (ADR-0043). Most of these did harm in a review. With the faked machine
 of test_server_helper.py."""
+import ast
 import json
 import os
 import signal
@@ -589,3 +590,112 @@ def test_what_was_lost_is_told_also_if_the_way_back_was_cut_off_after_it(server,
     again = len(log(server))
     turns(server, 2)
     assert "repeat them now" not in log(server)[again:]
+
+
+# ------------------------------------------------------------------------------- the minor ones of that review
+
+def test_an_end_that_was_written_late_does_not_cover_a_newer_command(server, monkeypatch):  # noqa: F811
+    """m1: the helper wrote its old "ended" over the "switching" of a rollback that was killed at the terminal."""
+    ask(server, "upgrade", prepare(server)["offer"])
+    room = disk_full(monkeypatch, ended, unlink=True)
+    one = turns(server, 1)
+    assert one.unsaved
+    room()
+    server.clock += 60
+    cut(server, "podman-compose", lambda h: do(h, "rollback", backups(h)[0]))
+    note = state(server, "upkeep.json")
+    turns(server, 1, one)
+    now = state(server, "upkeep.json")
+    assert now["stage"] == note["stage"] == "switching" and now["action"] == "rollback" and not one.unsaved
+
+
+def test_a_person_who_ends_it_meanwhile_does_not_confuse_the_next_start(server):  # noqa: F811
+    """m2: "a start is going on" stayed, so the next stopped server was taken for started, without a start."""
+    failed = {"podman start": lambda h: (125, "Error: no")}
+    server.fail.update(failed)
+    ask(server, "backup")
+    one = turns(server, 3)
+    assert one.mending and not server.services["core"]["running"]
+    server.fail.clear()
+    server.begin(OLD, full=True)
+    assert cli(server, "install")[0] == 0
+    server.clock += 90000
+    turns(server, 1, one)
+    assert not one.mending
+    server.fail.update(failed)
+    ask(server, "backup", ident=TWO)
+    turns(server, 2, one)
+    server.fail.clear()
+    turns(server, 60, one)
+    assert up(server) == ALL and state(server, "upkeep.json")["stage"] == "ended", log(server)
+
+
+def test_a_power_cut_is_not_a_failed_try(server):  # noqa: F811
+    """m3: after three cuts during the way back a server in order was left down until somebody came."""
+    halfway(server)
+    for _ in range(sh.TRIES + 2):
+        server.power(60)
+        cut(server, "podman-compose", lambda h: turns(h, 1))
+    server.power(60)
+    turns(server, 4)
+    assert image_in_use(server) == OLD and up(server) == ALL, log(server)
+
+
+@pytest.mark.parametrize("answer", ["warning", "nonsense"])
+def test_an_answer_of_podman_that_cannot_be_used_is_in_the_log(server, answer):  # noqa: F811
+    """m4: 600 looks started nothing, and the log ended at "What ran before". A warning before the list is no reason."""
+    run = server.run
+
+    def with_a_warning(cmd, *args, **kw):
+        got = run(cmd, *args, **kw)
+        if cmd[:2] != ["podman", "ps"]:
+            return got
+        return 0, f'time="x" level=warning msg="[a]"\n{got[1]}' if answer == "warning" else "what?"
+    server.run = with_a_warning
+    server.power()
+    turns(server, 5)
+    assert (up(server) == ALL) == (answer == "warning")
+    assert ("podman did not say which containers there are" in log(server)) == (answer == "nonsense")
+
+
+def test_what_the_way_back_needs_is_on_the_disk_before_the_journal_names_it(server, monkeypatch):  # noqa: F811
+    """m5: the directory of a backup in its parent, the settings file that is put back, and `replaced-*`."""
+    done, real, keep = [], su.sync_dir, su.keep
+    monkeypatch.setattr(su, "sync_dir", lambda path: (done.append(Path(path)), real(path)))
+    monkeypatch.setattr(su, "keep", lambda path, what: (done.append(what.get("stage")), keep(path, what)))
+    server.images[NEW] = (*server.images[NEW][:2], False, None)
+    server.refuses = True
+    assert do(server, *upgrade(server))[0] == 1
+    (made,) = backups(server)
+    first = done.index("switching")
+    assert {made.parent, server.tmp, made} <= set(done[:first])
+    assert made in done[first:done.index("ended")] and server.tmp in done[first:done.index("ended")]
+
+
+def test_the_unit_promises_no_time_that_the_machine_does_not_give():
+    """m6: at a shutdown the service manager of the account ends sooner than TimeoutStopSec."""
+    assert "has less time than that; then the journal says how to go on" in " ".join(sh.unit.__doc__.split())
+
+
+def test_each_rule_is_kept_in_one_place():
+    """The docstring of `Upkeep` says so. Two reviews found the same kind of fault wherever a rule was kept twice."""
+    calls, words = {}, {}
+    for module in (su, sh):
+        for f in ast.walk(ast.parse(Path(module.__file__).read_text())):
+            if not isinstance(f, ast.FunctionDef):
+                continue
+            for n in ast.walk(f):
+                if isinstance(n, ast.Call):
+                    name = n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")
+                    calls.setdefault(name, set()).add(f.name)
+                elif isinstance(n, ast.Constant) and n.value in ("ps", "ended"):
+                    words.setdefault(n.value, set()).add(f.name)
+    assert {"backup", "go_back", "over", "start_as_before"} <= calls["unseen"]  # 1
+    assert words["ended"] == {"journal", "unfinished", "commit", "over", "start_as_before", "go_back", "install",
+                              "status"}  # the last one only shows it
+    assert words["ps"] == {"listing"}  # 2
+    assert calls["fresh"] == {"go_back"}  # 3
+    assert calls["note_lost"] == {"go_back"}  # 4
+    assert calls["tell_lost"] == {"go_back", "rollback", "install", "tell_left"}
+    for word in ("unseen", "commit", "listing", "Missing", "Helper.fresh", "Mending.prepare", "note_lost", "tell_lost"):
+        assert f"`{word}`" in su.Upkeep.__doc__, word
