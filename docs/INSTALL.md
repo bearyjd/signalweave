@@ -435,7 +435,7 @@ python3 scripts/pi_deploy.py --host user@192.168.1.60 --node porch --server-move
 On a server that was [installed from a bundle](#8-without-internet) the second command needs the bundle of the version that runs, or it is refused:
 
 ```sh
-python3 scripts/pi_deploy.py --host user@192.168.1.60 --node porch --server-moved --bundle ~/signalweave-<version>
+python3 scripts/pi_deploy.py --host user@192.168.1.60 --node porch --server-moved --bundle ~/signalweave-<version>      # with --vision if it has a camera
 ```
 
 The first command makes certificates for the new address and restarts the server. The second changes the address on the Pi and
@@ -479,7 +479,7 @@ The order for a new site, each step explained below: [what each computer needs b
 [carry and compare it](#carry-it-and-compare-the-fingerprint) · [addresses](#addresses-without-a-router) and [clocks](#clocks-without-internet) ·
 [the server](#the-server-from-a-bundle) · [each Pi](#a-pi-from-a-bundle). Later: [update](#update-from-a-bundle) · [restore](#restore-from-a-bundle) · [when there is internet](#when-the-server-gets-internet).
 
-**Only the Pis have no internet?** Make the bundle with `--nodes-only` on any computer or on the server, and leave out the step for the server. **Only the router is missing, and the server
+**Only the Pis have no internet?** Make the bundle with `--nodes-only` on a Linux computer with internet, which can be the server, and leave out the step for the server. **Only the router is missing, and the server
 was installed with internet?** Then you need just the addresses and the clocks.
 
 ### Before you go there

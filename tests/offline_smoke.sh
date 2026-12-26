@@ -10,8 +10,12 @@
 # Three podman stores of their own stand for three computers: the server, the nodes (simulated sensors) and the new
 # server of the restore. Synthetic data only.
 #
+# At the end all of it is stopped first, then the count is read once, and only that is judged.
+#
 # One name is counted apart and printed, because it is known (docs/THREAT-MODEL.md, T32): while the broker is stopped, core
-# looks for it, and podman passes the question for `mqtt` on to the DNS server of the site.
+# looks for it, and podman passes the question for `mqtt` on to the DNS server of the site. It passes only within such a
+# stop by podman's own events, from 1 s before the broker ended to 2 s after it started again (the events and the network
+# are not of the same moment). Before its first start, and while it runs, the same question fails the run.
 #
 # Not shown by this: a real Raspberry Pi, a real closed network, or a computer whose own programs come without internet.
 # What a container tries to reach on its own podman network and fails there is not seen either.
@@ -35,7 +39,7 @@ step() { echo; echo "== $1 ($((SECONDS - begun)) s)"; }
 
 computer() {  # <folder> [<setting>]: a home and a podman of its own
   mkdir -p "$1/.config/containers"; mkdir -m 700 "$1/run"
-  printf '[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\n%s[containers]\nlog_driver = "k8s-file"\n[network]\ndefault_rootless_network_cmd = "slirp4netns"\n' "${2:-}" \
+  printf '[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\nevents_logfile_max_size = "100m"\nhealthcheck_events = false\n%s[containers]\nlog_driver = "k8s-file"\n[network]\ndefault_rootless_network_cmd = "slirp4netns"\n' "${2:-}" \
     > "$1/.config/containers/containers.conf"
 }
 
@@ -51,20 +55,27 @@ if [ "${1:-}" != --cut-off ]; then
   [ -z "$(git status --porcelain)" ] || echo "NOTE: changes that are not committed are not in the bundles"
   W=$(mktemp -d "${TMPDIR:-/tmp}/sw-offline.XXXXXX")
   apart() { local home=$1; shift; env -i "${SYS[@]}" HOME="$W/$home" XDG_RUNTIME_DIR="$W/$home/run" TMPDIR="$W/tmp" "$@"; }
+  launcher=
+  ours() {  # <pid>: does this shell have it as a child, or a child's child? Numbers are used again
+    local p=$1
+    while [ "${p:-0}" -gt 1 ]; do [ "$p" != $$ ] || return 0; p=$(sed -n 's/^PPid:\t//p' "/proc/$p/status" 2>/dev/null) || return 1; done
+    return 1
+  }
   cleanup() {
     local rc=$? home p
     trap - EXIT ERR INT TERM
     # The first process of the part without a network: with it all others there end, containers too. unshare ignores TERM.
-    p=$(cat "$W/cut.pid" 2>/dev/null) && kill -9 "$p" 2>/dev/null || true
-    for p in $(jobs -p); do kill "$p" 2>/dev/null || true; done
+    if [ -n "$launcher" ] && p=$(cat "$W/cut.pid" 2>/dev/null) && ours "$p"; then kill -9 "$p" 2>/dev/null || true; fi
+    for p in $(jobs -pr); do ! ours "$p" || kill "$p" 2>/dev/null || true; done
     wait 2>/dev/null || true
     [ $rc = 0 ] || [ -z "${SW_SMOKE_LOG:-}" ] || cat "$W"/log/* > "$SW_SMOKE_LOG" 2>/dev/null || true
     # files of the containers belong to other user ids: podman's own way in, once more
     apart cut podman unshare rm -rf "$W/server" "$W/nodes" "$W/second" "$W/maker/.local" 2>/dev/null || true
-    for home in maker cut; do  # the process that keeps podman's user namespace: ours, by the number that it wrote
-      p=$(cat "$W/$home/run/libpod/tmp/pause.pid" 2>/dev/null) && kill "$p" 2>/dev/null || true
+    for home in maker cut; do  # the process that keeps podman's user namespace: ours, if its home is
+      p=$(cat "$W/$home/run/libpod/tmp/pause.pid" 2>/dev/null) || continue
+      ! tr '\0' '\n' 2>/dev/null < "/proc/$p/environ" | grep -qxF "HOME=$W/$home" || kill "$p" 2>/dev/null || true
     done
-    rm -rf "$W" || echo "LEFT: $W"
+    rm -rf "$W" || { echo "FAIL: left behind: $W"; rc=1; }
     exit $rc
   }
   trap cleanup EXIT; trap 'exit 130' INT TERM
@@ -98,8 +109,10 @@ if [ "${1:-}" != --cut-off ]; then
   trap - ERR  # from here on the part without a network says itself what is wrong
   # In the background, so that a signal to this script is acted on at once.
   # shellcheck disable=SC2016
-  apart cut podman unshare bash -c 'echo $$ > "$0/cut.pid"; exec unshare -n -m -p -f --mount-proc --kill-child bash "$0/smoke.sh" --cut-off "$0"' "$W" &
-  wait $! || exit 1
+  apart cut podman unshare bash -c 'echo $$ > "$0/cut.pid"; exec unshare -n -m -p -f --mount-proc --kill-child bash "$0/smoke.sh" --cut-off "$0"' "$W" & launcher=$!
+  rc=0; wait $launcher || rc=1
+  launcher=
+  [ $rc = 0 ] || exit 1
   exit 0
 fi
 
@@ -124,8 +137,9 @@ table inet away {
 }
 NFT
 mount -t tmpfs tmpfs /dev/shm         # podman's locks
-mount -t tmpfs tmpfs /run/systemd     # no systemd and no user session: podman would ask them for things outside
-[ ! -d /run/user ] || mount -t tmpfs tmpfs /run/user
+# Nothing of the machine's /run: no systemd, no session, and no service (D-Bus, a resolver, snapd) that could ask the real
+# network for a program in here, where nothing would count it.
+mount -t tmpfs tmpfs /run
 where=$(readlink -m /etc/resolv.conf)
 if [ -e "$where" ]; then echo "nameserver $RESOLVER" > "$W/resolv.conf"; mount --bind "$W/resolv.conf" "$where"
 else mkdir -p "$(dirname "$where")"; echo "nameserver $RESOLVER" > "$where"; fi
@@ -147,48 +161,100 @@ ip link set lo up; ip link add lan0 type dummy
 ip addr add $LAN/24 dev lan0; ip addr add $RESOLVER/32 dev lan0; ip -6 addr add fd87:41::2/64 dev lan0 nodad; ip link set lan0 up
 ip route add default via 10.87.41.1; ip -6 route add default via fd87:41::1
 cat > "$W/resolver.py" <<'PY'
-import socket, sys
+import re, socket, struct, sys, time
+
+
+def question(data):
+    """'name TYPE' of a packet that is exactly one plain question, perhaps with an empty EDNS record; else None."""
+    try:
+        _, flags, *counts = struct.unpack("!6H", data[:12])
+        if flags & 0xFA0F or counts[:3] != [1, 0, 0] or counts[3] > 1:  # an answer, another operation, more than one
+            return None
+        at, words = 12, []
+        while size := data[at]:
+            words.append(data[at + 1:at + 1 + size].decode("ascii"))
+            if size > 63 or not re.fullmatch(r"[A-Za-z0-9_-]+", words[-1]):
+                return None
+            at += 1 + size
+        kind, group = struct.unpack("!2H", data[at + 1:at + 5])
+        rest = data[at + 5:]
+        if not words or group != 1 or (rest if not counts[3] else len(rest) != 11 or rest[:3] != b"\0\0\x29" or rest[9:] != b"\0\0"):
+            return None
+        return f"{'.'.join(words)} { {1: 'A', 28: 'AAAA'}.get(kind, kind)}", data[12:at + 5]
+    except (IndexError, ValueError, struct.error):
+        return None
+
+
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
 s.bind((sys.argv[1], 53))
 with open(sys.argv[2], "w", buffering=1) as log:
     while True:
-        data, who = s.recvfrom(4096)
-        at, words = 12, []
-        while at < len(data) and 0 < data[at] < 64:
-            words.append(data[at + 1:at + 1 + data[at]].decode("ascii", "backslashreplace"))
-            at += 1 + data[at]
-        log.write((repr(".".join(words))[1:-1] or "?") + "\n")  # one line for each packet
-        if len(data) > 12:  # there is no such name; the question goes back as it came
-            s.sendto(data[:2] + bytes([0x81, 0x83]) + data[4:6] + bytes(6) + data[12:at + 5], who)
+        data, who = s.recvfrom(65535)
+        good = question(data)
+        log.write(f"{time.time():.3f} {good[0] if good else '? ' + (data.hex() or 'empty')}\n")  # one line for each packet
+        if good:  # there is no such name
+            s.sendto(data[:2] + bytes([0x81, 0x83, 0, 1]) + bytes(6) + good[1], who)
 PY
 cat > "$W/account.py" <<'PY'
-"""<table> <questions> <meant> [<goal>]: how often the goal was tried; without one, whatever is left without the tries that were meant."""
-import re, sys
-table, questions, meant = (open(p).read() for p in sys.argv[1:4])
-meant = set(meant.splitlines())
+"""<log folder> [<goal>]: how often the goal was tried; without one, whatever is left without the tries that were meant
+(nothing, if all is well), and in the file `stops` the questions for `mqtt` in each stop of the broker."""
+import json, re, sys, time
+from pathlib import Path
+log = Path(sys.argv[1])
+table, meant = (log / "table").read_text(), (log / "meant").read_text().splitlines()
 tried, asked = (int(re.search(rf"counter {n} \{{\s*packets (\d+)", table)[1]) for n in ("tried", "asked"))
 to = {f"{a} {proto} {port}": int(n) for a, proto, port, n in
       re.findall(r"([0-9a-f.:]+) \. (\w+) \. (\w+) counter packets (\d+)", table)}
-names = questions.splitlines()
-if len(sys.argv) > 4:
-    print(to.get(sys.argv[4], 0) + names.count(sys.argv[4]))
+questions = [(float(at), name, kind) for at, name, kind in map(str.split, (log / "questions").read_text().splitlines())]
+names = [name for _, name, kind in questions if kind in ("A", "AAAA")]
+if len(sys.argv) > 2:
+    print(to.get(sys.argv[2], 0) + names.count(sys.argv[2]))
     sys.exit()
+stops = []  # [computer, from, to, questions]
+for events in sorted(log.glob("broker-*")):
+    since = running = None  # when it ended; the container that runs
+    for event in map(json.loads, events.read_text().splitlines()):
+        if event["Type"] != "container" or event.get("Name") != "sw-offline_mqtt_1" or event["Status"] not in ("start", "died"):
+            continue
+        at, starts = event["timeNano"] / 1e9, event["Status"] == "start"
+        if starts == bool(running) or not starts and running != event["ID"]:
+            sys.exit(f"podman's record of the broker on {events.name} is not whole")
+        if starts and since:
+            stops.append([events.name[7:], since, at, 0])
+        running, since = event["ID"] if starts else None, None if starts else at
+    if since:  # until its containers were taken away, or now
+        gone = log / f"gone-{events.name[7:]}"
+        stops.append([events.name[7:], since, float(gone.read_text()) if gone.exists() else time.time(), 0])
 left = [f"{n} packets to {goal}" for goal, n in to.items() if goal not in meant]
 if rest := tried - sum(to.values()):
     left.append(f"{rest} packets without a known destination")
-left += [f"the question for {n}" for n in names if n not in meant and n != "mqtt"]  # the one known name, exactly
-if asked != len(names):
-    left.append(f"{asked} packets to the resolver, but {len(names)} written down")
+for at, name, kind in questions:
+    if name in meant and kind in ("A", "AAAA"):
+        continue
+    stop = next((s for s in stops if s[1] - 1 <= at <= s[2] + 2), None)
+    if name == "mqtt" and kind in ("A", "AAAA") and stop:  # the one known name, exactly
+        stop[3] += 1
+    else:
+        left.append(f"the question {name} {kind} at {time.strftime('%H:%M:%S', time.gmtime(at))}" + " while no broker was stopped" * (name == "mqtt"))
+if asked != len(questions):
+    left.append(f"{asked} packets to the resolver, but {len(questions)} written down")
+left += [f"{goal} was counted before and is no longer" for goal in meant if not to.get(goal) and goal not in names]
+(log / "stops").write_text("".join(f"  {c}, {time.strftime('%H:%M:%S', time.gmtime(a))}, stopped for {b - a:.1f} s: {n}\n" for c, a, b, n in stops))
 print("; ".join(left))
 PY
 : > "$W/log/questions"; : > "$W/log/meant"
 python3 "$W/resolver.py" $RESOLVER "$W/log/questions" & resolver=$!
-account() { nft list table inet away > "$W/log/table" && python3 "$W/account.py" "$W/log/table" "$W/log/questions" "$W/log/meant" "$@"; }
+broker_events() { on $now podman events --since 0 --stream=false --format json > "$W/log/events" && mv "$W/log/events" "$W/log/broker-$now"; }
+table() { nft list table inet away > "$W/log/table"; }
 nothing_left() {  # <when>
   local left
   kill -0 $resolver 2>/dev/null || die "the resolver of this script has ended"
-  for _ in 1 2 3; do left=$(account) || die "the count cannot be read"; [ -n "$left" ] || return 0; sleep 1; done  # it writes a moment later
+  for _ in 1 2 3; do  # it writes a moment later, and so does podman
+    broker_events && table && left=$(python3 "$W/account.py" "$W/log") || die "the count cannot be read"
+    [ -n "$left" ] || return 0
+    sleep 1
+  done
   die "$1: something tried to leave: $left"
 }
 
@@ -215,7 +281,12 @@ nothing_in() {  # <computer> <what podman lists>...
 }
 cid() { on "$1" podman ps -aq --filter "label=com.docker.compose.project=$2" --filter "label=com.docker.compose.service=$3"; }
 wait_until() { local end=$((SECONDS + $1)); shift; while [ $SECONDS -lt $end ]; do "$@" >/dev/null 2>&1 && return 0; sleep 2; done; return 1; }
-healthy() { [ "$(for s in mqtt core api; do on $now podman inspect -f '{{.State.Health.Status}}' "$(cid $now $P $s)"; done | sort -u)" = healthy ]; }
+healthy() {
+  local s id state
+  for s in mqtt core api; do
+    id=$(cid $now $P $s) && [ -n "$id" ] && state=$(on $now podman inspect -f '{{.State.Health.Status}}' "$id") && [ "$state" = healthy ] || return 1
+  done
+}
 version() { on $now podman exec "$(cid $now $P api)" printenv SW_VERSION; }
 answers() { [ "$(curl -s -o /dev/null -w '%{http_code}' --cacert "$where/signalweave/secrets/ca.crt" https://$LAN:$API_PORT/)" = 200 ]; }
 up_is() {  # <version> <image id of the broker>
@@ -231,9 +302,10 @@ of_node() { stored | python3 -c "import json,sys;print(sum(n==sys.argv[1] for _,
 more_from() { [ "$(of_node "$1")" -gt "$2" ]; }
 nodes=()
 confirmed() {  # what the nodes were told is stored, kept over the whole run: a node can lose its queue as well
-  local n folder
+  local n folder state
   for n in "${nodes[@]}"; do
-    if [ "$(on nodes podman inspect -f '{{.State.Running}}' "$(cid nodes "$P-$n" edge)")" = true ]; then sent "$n" > "$W/log/sent-$n"
+    state=$(on nodes podman inspect -f '{{.State.Running}}' "$(cid nodes "$P-$n" edge)")
+    if [ "$state" = true ]; then sent "$n" > "$W/log/sent-$n"
     else  # stopped: a copy of its queue
       folder=$(mktemp -d "$W/tmp/queue.XXXXXX"); on nodes podman cp "$(cid nodes "$P-$n" edge):/data/." "$folder" > /dev/null
       python3 -c "import json,sqlite3,sys;print(json.dumps(sqlite3.connect(sys.argv[1]).execute('select event_id, outcome, sent from spool').fetchall()))" \
@@ -244,10 +316,18 @@ confirmed() {  # what the nodes were told is stored, kept over the whole run: a 
     sort -u -o "$W/log/told-$n" "$W/log/told-$n"
   done
 }
-all_there() {  # <when>: each node sends something new, and every event that a node was ever told is stored is on the server
-  local n before
-  for n in "${nodes[@]}"; do before=$(of_node "$n"); wait_until 120 more_from "$n" "$before" || die "$1: nothing new from $n"; done
-  confirmed; stored > "$W/log/stored"
+told() { if [ -e "$W/log/told-$1" ]; then wc -l < "$W/log/told-$1"; else echo 0; fi; }
+all_there() {  # <when>: each node sends something new and is told that it is stored, and every event that a node was ever told is stored is on the server
+  local n before; local -A had
+  for n in "${nodes[@]}"; do had[$n]=$(told "$n"); before=$(of_node "$n"); wait_until 120 more_from "$n" "$before" || die "$1: nothing new from $n"; done
+  for _ in {1..15}; do
+    confirmed; before=
+    for n in "${nodes[@]}"; do [ "$(told "$n")" -gt "${had[$n]}" ] || before=$n; done
+    [ -n "$before" ] || break
+    sleep 2
+  done
+  [ -z "$before" ] || die "$1: $before is not told any more that its events are stored"
+  stored > "$W/log/stored"
   python3 - "$W/log" "${nodes[@]}" > "$W/log/compared" <<'PY' || { cat "$W/log/compared"; die "$1: confirmed events are missing"; }
 import json, sys
 folder, *nodes = sys.argv[1:]
@@ -273,9 +353,45 @@ node() {  # <name> <command of compose>: a node on another computer, with what a
 }
 
 for home in server nodes second; do computer "$W/$home"; done
-# podman has its health checks run by the systemd that is not here
-(while sleep 2; do for home in server nodes second; do
-  for c in $(on $home podman ps -q 2>/dev/null || true); do on $home timeout 20 podman healthcheck run "$c" >/dev/null 2>&1 || true; done; done; done) &
+# podman has its health checks run by the systemd that is not here: a loop for each computer, until its file is away
+declare -A checks
+for home in server nodes second; do
+  touch "$W/log/checks-$home"
+  (while [ -e "$W/log/checks-$home" ]; do
+    for c in $(on $home podman ps -q 2>/dev/null || true); do on $home timeout 20 podman healthcheck run "$c" >/dev/null 2>&1 || true; done
+    sleep 2
+  done) & checks[$home]=$!
+done
+cat > "$W/others.py" <<'PY'
+"""<home, or - for all> <pid>...: the processes that still run, without these and this one."""
+import os, sys
+home, mine = sys.argv[1], {int(p) for p in sys.argv[2:]} | {os.getpid(), os.getppid()}
+for p in filter(str.isdigit, os.listdir("/proc")):
+    try:
+        state = open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[0]
+        if int(p) not in mine and state != "Z" and (home == "-" or f"HOME={home}".encode() in open(f"/proc/{p}/environ", "rb").read().split(b"\0")):
+            print(p, open(f"/proc/{p}/cmdline").read().replace("\0", " ")[:150])
+    except (FileNotFoundError, ProcessLookupError):
+        pass
+PY
+ended() {  # <home, or - for all>: waits until nothing runs there any more
+  local others i
+  for i in {1..40}; do
+    others=$(python3 "$W/others.py" "$1" $$ $resolver); [ -n "$others" ] || return 0
+    # podman does not always end its two network helpers with the last container. All that runs in here is ours.
+    [ "$i" -lt 5 ] || grep -E '^[0-9]+ [^ ]*/(slirp4netns|aardvark-dns) ' <<< "$others" | cut -d' ' -f1 | xargs -r kill 2>/dev/null || true
+    sleep 1
+  done
+  die "still running: $others"
+}
+off() {  # <computer>: everything of it ends. A mere `podman ps` afterwards would make files in its store again
+  rm "$W/log/checks-$1"; wait "${checks[$1]}"  # what it runs at the moment is let finish
+  on "$1" podman rm -f -a -t 5 > /dev/null
+}
+away() {  # the server: core first, so that it does not look for a broker that is going
+  on $now podman stop -t 10 "$(cid $now $P core)" > /dev/null; off $now
+  broker_events; date +%s.%N > "$W/log/gone-$now"; ended "$W/$now"
+}
 
 step "the bundle"
 about() { python3 -c "import json,sys;d=json.load(open(sys.argv[1]+'/bundle.json'));print(d['version'],d['server']['broker'])" "$1"; }
@@ -299,7 +415,7 @@ echo smoke-test-password | on server podman exec -i "$(cid server $P api)" pytho
 nothing_left "the install"; ok "a server of version $va, healthy, its dashboard answers"
 
 # Each try has a goal of its own, ends in the way that is expected, and is then in the count.
-goal() { account "$1" || die "the count cannot be read"; }
+goal() { table && python3 "$W/account.py" "$W/log" "$1" || die "the count cannot be read"; }
 came() { [ "$(goal "$1")" -gt 0 ]; }
 probe() {  # <who> <exit status> <goal> <command>...
   local who=$1 want=$2 goal=$3 rc=0; shift 3
@@ -351,19 +467,26 @@ step "backup, everything away, restore on another computer"
 for n in "${nodes[@]}"; do node "$n" stop; done; confirmed   # what is confirmed after a backup is not in it
 run 0 python3 scripts/server_upkeep.py backup --project $P --to "$W/backups"
 backup=$(sed -n 's/^Backup complete: //p' "$log"); [ -f "$backup/backup.json" ] || die "no backup"
-on server podman rm -f -a -t 5 >/dev/null
+away
 grep -o "$W/server/[^ ]*" /proc/mounts | sort -r | xargs -r umount -l
 rm -rf "$W/server"; [ ! -e "$W/server" ] || die "the first server is still there"
 now=second where=$W/second
 nothing_in second images "ps -a" "volume ls"
 git clone -q "$B/source.bundle" "$where/signalweave" 2>/dev/null
 run 0 python3 scripts/server_upkeep.py restore "$backup" --project $P --bundle "$B"
+grep -q " events and 1 accounts as of " "$log" || die "the restore does not say that the account is back"
 up_is "$vb" "$bb"
 for n in "${nodes[@]}"; do node "$n" start; done
 all_there "restored into an empty podman, and the nodes go on without a new enrolment"
 
 step "the count"
-sleep 5; probes 2; nothing_left "at the end"
-ok "from the first command without a network to the last, nothing tried to leave but the $(wc -l < "$W/log/meant") tries that were meant"
-echo "known: the DNS server of the site was asked for the name mqtt $(goal mqtt) times, while the broker was stopped (docs/THREAT-MODEL.md, T32)"
+probes 2
+# First everything ends that could still try, and then there is one look, by which all is judged.
+off nodes; away; ended -
+sleep 1; kill -0 $resolver || die "the resolver of this script has ended"
+kill $resolver; wait $resolver 2>/dev/null || true
+table; left=$(python3 "$W/account.py" "$W/log") || die "the count cannot be read"
+[ -z "$left" ] || die "at the end: something tried to leave: $left"
+ok "from the first command without a network until all was stopped, nothing tried to leave but the $(wc -l < "$W/log/meant") tries that were meant"
+echo "known: questions to the DNS server of the site for the name mqtt, by the stops of the broker (docs/THREAT-MODEL.md, T32):"; cat "$W/log/stops"
 echo; echo "PASS ($passed checks, $((SECONDS - begun)) s for the part without a network). Counted in a network namespace of this user, without sudo."

@@ -1477,14 +1477,19 @@ def test_a_server_from_a_bundle_that_moved_tells_its_pis_with_the_command_of_the
         settings.write("SW_PULL=never\n")
     guide = (Path(pi_deploy.__file__).parents[1] / "docs/INSTALL.md").read_text()
     section = guide.split("### The server has a new address")[1].split("\n### ")[0]
-    lines = [ln.split("  #")[0].split() for ln in section.splitlines() if "--server-moved" in ln]
+    found = [ln.split("  # ") for ln in section.splitlines() if "--server-moved" in ln]
+    assert [what.split("with ")[1] for _, what in found] == ["--vision if it has a camera"] * 2
+    lines = [command.split() for command, _ in found]
     online, offline = (ln[ln.index("--node") + 2:] for ln in lines)
     assert offline[:2] == ["--server-moved", "--bundle"] and len(offline) == 3
     with pytest.raises(ValueError, match="Add --bundle"):
         deploy(monkeypatch, *common, *online)
+    given, names = deploy(monkeypatch, *common, *offline[:2], str(folder), "--vision")
+    camera = pi.parser().parse_intermixed_args(given)
+    assert camera.server_moved and camera.vision and camera.wheels and "yolox_nano.onnx" in names
     given, names = deploy(monkeypatch, *common, *offline[:2], str(folder))
     parsed = pi.parser().parse_intermixed_args(given)  # and the installer takes it, packages and all
-    assert parsed.server_moved and parsed.wheels and "wheels/a-1-py3-none-any.whl" in names
+    assert parsed.server_moved and parsed.wheels and not parsed.vision and "wheels/a-1-py3-none-any.whl" in names
     args.release, args.broker, args.server_moved, args.wheels, args.python = "v2", parsed.broker, True, folder, None
     filled = []
     monkeypatch.setattr(pi, "from_folder", lambda args: ("", {folder / "w": "0"}, ""))
