@@ -787,6 +787,8 @@
   reach the events database. A restored accounts file is still compared by hand (docs/PI-OPERATIONS.md): an older version records none.
 - [ ] Accounts limited to places (ADR-0041): alerts and tokens by place when somebody asks. The dialog for the admin and the
   warning in the zone editor before a given name is used again are built. PostgreSQL: tests exist, see the pull request for what was run.
+- [ ] Dialog for these accounts: a change that the server finishes later than the page's second look (45 s) shows only when the list is loaded
+  again. In the zone editor no detection boxes show if the answer with them always takes longer than the next picture (10 s).
 - [ ] `needs_detector` in `/api/summary` looks at all cameras, also those that show a viewer no zone. To see it: one camera whose `sensor.adapter`
   says `vehicle_events: false` gives true; add a second one that can tell vehicles and whose zones are masked, and a viewer gets false.
   An account limited to places is told of its own cameras only.

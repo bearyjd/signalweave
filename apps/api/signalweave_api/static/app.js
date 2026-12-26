@@ -1141,6 +1141,7 @@ async function overview() {
         if (img.naturalWidth > 0) previewAspect = img.naturalHeight / img.naturalWidth;
         if (previewUrl) URL.revokeObjectURL(previewUrl);
         previewUrl = url;
+        detBoxes = []; detGen++;  // they were those of the picture before
         if (zoneDraft) { refreshDraft(); loadBoxes(mine, gen).catch(unlessSignedOut); }
       };
       img.onerror = () => {  // a frame that cannot be drawn: the older one is out of date too
