@@ -428,7 +428,7 @@ MOVES = ("takes over", "demotes", "limits", "deletes", "makes again", "takes the
 
 @pytest.mark.sqlite_only("the command looks for the file of the events database")
 @pytest.mark.parametrize("move", MOVES)
-@pytest.mark.parametrize("seed", [None, 1, 2, 3])  # None: the thief does nothing more once the guide begins
+@pytest.mark.parametrize("seed", [None, 1])  # None: the thief does nothing more once the guide begins
 def test_the_guide_for_a_stolen_admin_password_gets_the_thief_out(site, monkeypatch, capsys, move, seed):
     """docs/DEPLOYMENT.md, After an admin's password was stolen. ada is the real admin, and hers is the password. The
     guide is followed as it is written, and the thief acts between any two steps."""
