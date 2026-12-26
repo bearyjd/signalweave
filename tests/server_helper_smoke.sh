@@ -14,7 +14,8 @@
 # start, and what was written but not synced to the disk is not lost. The pauses between two requests (an hour) are taken
 # out of the helper's notes by hand. No browser: tests/dashboard_smoke.py has the page.
 #
-# Usage: tests/server_helper_smoke.sh     (rootless podman on amd64, no sudo; needs network for images; about 40 minutes)
+# Usage: tests/server_helper_smoke.sh     (rootless podman on amd64, no sudo; needs network for images; about 3 hours, one of them
+#      without power: LONG=60 makes that a minute)
 # Publishes no port. Touches only the container and the volumes named sw-hs-*, and removes them and its image at the end.
 # KEEP=1 leaves them, and then the next run begins with them, with the images already built inside.
 set -Eeuo pipefail
@@ -66,9 +67,10 @@ podman exec $M install -d -o podman -g podman /home/podman/signalweave
 wait_until 60 podman exec $M loginctl enable-linger podman || die "linger"
 wait_until 60 manager || die "no service manager for the account"
 boot_id() { podman exec $M cat /proc/sys/kernel/random/boot_id; }
-power() {  # <how>: "gone" or "off"; prints nothing, sets $away to the seconds until the API answers again
+power() {  # <how>: "gone" or "off", <seconds without power>; prints nothing, sets $away to the seconds until the API answers again
   local before; before=$(boot_id)
   if [ "$1" = gone ]; then podman kill -s KILL $M >/dev/null; podman wait $M >/dev/null; else podman stop -t 200 $M >/dev/null; fi
+  sleep "${2:-0}"
   local since=$SECONDS
   podman start $M >/dev/null
   wait_until 60 manager || die "no service manager after the start"
@@ -220,7 +222,11 @@ elif do == "no-pause":
 EOF
 HLOG=/home/podman/.local/state/signalweave/signalweave/helper.log
 UNIT=signalweave-server-signalweave.service
-no_pause() { in_ systemctl --user stop $UNIT; client no-pause; in_ systemctl --user start $UNIT; }
+no_pause() {  # and only the newest two backups, as the helper makes no more than 8
+  in_ systemctl --user stop $UNIT; client no-pause
+  in_ sh -c 'ls -d /home/podman/backups/signalweave-* 2>/dev/null | head -n -2 | xargs -r rm -rf'
+  in_ systemctl --user start $UNIT
+}
 version() { client state | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])'; }
 all_there() { local said; said=$(client events) || die "$1: $said"; echo "    $1: $said"; }
 runs() { in_ podman ps --format '{{.Label "com.docker.compose.service"}}' | sort | paste -sd' '; }
@@ -302,7 +308,7 @@ ok "a clean shutdown and a start: all of it runs again (the dashboard after $awa
 newest() { in_ sh -c 'ls -d /home/podman/backups/signalweave-* | tail -1'; }
 strike() {  # <who>: the machine, or one process with SIGKILL
   case "$1" in
-    machine) power gone ;;
+    machine) power gone "${OUTAGE:-0}" ;;
     compose) in_ sh -c 'kill -KILL $(pgrep -f "podman-compose .* up")' ;;
     helper) in_ sh -c 'kill -KILL $(systemctl --user show -p MainPID --value '$UNIT')' ;;
     upkeep) in_ sh -c 'kill -KILL $(pgrep -f "server_upkeep.py upgrade" | sort -n | tail -1)' ;;
@@ -321,7 +327,10 @@ cut_making() {  # <how many containers are there then> <who is killed> <expected
   [ "$(runs)" = "api core edge mqtt" ] || die "these run: $(runs)"
   client more; all_there "after it"
 }
-cut() {  # <seconds after it> <what the log says then> <expected: old or new>
+back_to_one() {  # after a cut that ended with the new version
+  [ "$(version)" = "$v1" ] || { no_pause; asked back "done None $v1"; }
+}
+cut() {  # <seconds after it> <what the log says then> <expected: old, new, or by_use: new if it had stored something>
   local from id said want=$v1
   no_pause
   from=$(client mark)
@@ -331,32 +340,40 @@ cut() {  # <seconds after it> <what the log says then> <expected: old or new>
   power gone
   said=$(client ended "$id" 900) || die "$2: $said"
   echo "    $1 s after \"$2\": $said, the dashboard after $away s"
-  [ "$3" = new ] && want=$v3
-  case "$3:$said" in
+  local how=$3
+  if [ "$how" = by_use ]; then  # rule 3, and the log says which
+    how=old; in_ sh -c "tail -c +$from $HLOG" | grep -q "after the new version had been in use" && how=new
+    echo "    the new version had stored $([ $how = new ] && echo something || echo nothing)"
+  fi
+  [ "$how" = new ] && want=$v3
+  case "$how:$said" in
     old:"not_done interrupted $want"|old:"went_back interrupted $want"|new:"done None $want") ;;
-    *) die "expected the $3 version" ;;
+    *) die "expected the $how version" ;;
   esac
   [ "$(journal)" = ended ] || die "the journal says $(journal)"
   [ "$(runs)" = "api core edge mqtt" ] || die "these run: $(runs)"
   client more; all_there "after it"
+  back_to_one
 }
 cut 0 "copy the events and the accounts" old
 cut 0 "write SW_IMAGE" old
 cut 0 "start the new version" old
-cut 4 "start the new version" old
-cut 0 "wait up to" old
+cut 4 "start the new version" by_use
+cut 0 "wait up to" by_use
+cut 20 "wait up to" by_use
 cut 0 "Upgrade complete" new
-no_pause
-asked back "done None $v1"
 in_ sh -c 'nohup python3 scripts/server_upkeep.py upgrade --image localhost/signalweave:'"$v3"' --to /home/podman/backups > /tmp/terminal 2>&1 &'
-client until /tmp/terminal 0 "wait up to" || die "the upgrade at the terminal"
+client until /tmp/terminal 0 "write SW_IMAGE" || die "the upgrade at the terminal"
+from=$(client mark)
 power gone
-wait_until 300 sh -c "podman exec $M grep -q 'The version before the upgrade runs again' $HLOG" || die "it did not go back"
+client until $HLOG "$from" "The version before the upgrade runs again" || die "it did not go back"
+client wait-api 300
 [ "$(version)" = "$v1" ] && [ "$(journal)" = ended ] || die "after a cut at the terminal: $(version), $(journal)"
 client more; all_there "after it"
-ok "the power went at 7 points of an upgrade: the old version with all its events, or the new one if it was done, and the dashboard says which"
+ok "the power went at 8 points of an upgrade: the old version with all its events, or the new one if it was done or had stored something, and the dashboard says which"
 cut_making 1 machine "went_back interrupted $v1"
 cut_making 3 machine "went_back interrupted $v1"
+OUTAGE=${LONG:-3900} cut_making 2 machine "went_back interrupted $v1"
 cut_making 2 compose "went_back unhealthy $v1"
 cut_making 2 helper "went_back interrupted $v1"
 ok "SIGKILL while podman-compose makes the containers, of the machine, of podman-compose and of the helper: the old version runs, with the edge"
@@ -382,14 +399,31 @@ client wait-api 300 || die "the new version does not answer"
 sleep 60
 not_finished
 client state | grep -q '"open": *"upgrade"' || die "the dashboard does not say that an upgrade is open: $(client state)"
+from=$(client mark)
 power gone
-sleep 60
-[ "$(version)" = "$v3" ] && [ "$(journal)" = person ] && [ "$(runs)" = "api core edge mqtt" ] || die "in use and then no power: $(version), $(journal), $(runs)"
-not_finished
-in_ python3 scripts/server_helper.py install >/dev/null || die "install as the word of a person"
+client until $HLOG "$from" "The new version runs, and its data was not touched" || die "it was not finished"
+client wait-api 300; sleep 60
+[ "$(version)" = "$v3" ] && [ "$(runs)" = "api core edge mqtt" ] || die "in use and then no power: $(version), $(runs)"
 in_ python3 scripts/server_helper.py status >/dev/null && [ "$(journal)" = ended ] || die "it is not settled"
 client more; all_there "after it"
-ok "an upgrade that was killed at the terminal is left to a person: status, the log and the dashboard say so, and what they name ends it"
+ok "an upgrade that was killed at the terminal is left to a person until the machine starts again: status, the log and the dashboard say so, what they name ends it, and after a start the version that had been in use runs"
+
+# a container that somebody made with podman-compose run has the labels of core
+in_ podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile full run --no-deps core python -c 'print(1)' > "$tmp/once" 2>&1 </dev/null || true
+once=$(in_ podman ps -a --format '{{.Names}}' | grep core_tmp) || die "no such container: $(cat "$tmp/once")"
+echo "    $once: $(in_ podman inspect --format '{{json .Config.Labels}} {{.HostConfig.RestartPolicy.Name}} {{.State.Status}}' "$once")"
+echo "    core:  $(in_ podman inspect --format '{{json .Config.Labels}} {{.HostConfig.RestartPolicy.Name}} {{.State.Status}}' signalweave_core_1)"
+in_ podman update --restart=no "$once" >/dev/null; in_ podman stop -t 2 "$once" >/dev/null 2>&1 || true
+from=$(client mark)
+sleep 100
+power gone
+sleep 60
+[ "$(runs)" = "api core edge mqtt" ] || die "with a container of podman-compose run these run: $(in_ podman ps -a)"
+[ "$(in_ podman inspect --format '{{.State.Status}}' "$once")" != running ] || die "$once was started"
+! in_ sh -c "tail -c +$from $HLOG" | grep "was stopped" || die "it was taken for the service"
+in_ podman rm -f "$once" >/dev/null
+client more; all_there "after it"
+ok "a container of podman-compose run is not taken for core, and not started"
 
 # ---------------------------------------------------------------- 4. what a look every 15 seconds costs
 usage() { in_ sh -c 'cat /sys/fs/cgroup$(systemctl --user show -p ControlGroup --value '$UNIT')/cpu.stat' | sed -n 's/^usage_usec //p'; }
