@@ -4232,6 +4232,35 @@ def no_answer(page, first, answer) -> None:
           and "ann see everything: nothing was changed" in lines[0]
           and "ben see everything: it is not known" in lines[1] and "as of now" in lines[3], lines)
 
+    # what was refused is no longer said once the same went through, asked in a new window
+    def ask_again(name: str, **answered) -> None:
+        page.evaluate(ask, name)
+        answer()
+        while not waiting:
+            page.wait_for_timeout(50)
+        waiting.pop().fulfill(content_type="application/json", **answered)
+    waiting.clear()
+    page.evaluate("accountsSay()")
+    for name in ("eve", "fay"):
+        ask_again(name, status=403, body='{"detail": "Wrong password."}')
+        expect(said).to_contain_text(name)
+        page.click("#stepclose")
+    refused = said.locator("span").all_inner_texts()
+    ask_again("eve", body="{}")
+    expect(said).to_contain_text("eve sees all.")
+    lines = said.locator("span").all_inner_texts()
+    check("places: a refusal goes when the same is done after all, and that of another account stays",
+          len(refused) == 2 and len(lines) == 2 and "fay see everything: nothing was changed" in lines[0]
+          and lines[1] == "eve sees all.", [refused, lines])
+
+    # a window that is closed and opened again at once: the browser tells of the closing only afterwards
+    page.evaluate(ask, "gil")
+    page.evaluate("(n) => { closeStep(); (" + ask + ")(n); }", "hal")
+    page.wait_for_timeout(200)
+    check("places: a window opened again at once stays open, and still knows what it asks",
+          page.evaluate("$('#stepbox').open && !!step?.ask") and "hal" in page.inner_text("#steptitle"))
+    page.click("#stepclose")
+
     # no answer at all: the time limit, made short here
     page.evaluate("""() => { const real = AbortSignal.timeout.bind(AbortSignal); window.limits = [];
         AbortSignal.timeout = (ms) => { window.limits.push(ms); return real(ms === 30000 ? 300 : ms); }; }""")
@@ -4406,6 +4435,16 @@ def redrawn(page, tab, node: str, sensor: str, zone: str) -> None:
     refresh()
     check("places: with a zone half drawn the box moves with the picture", box.get_attribute("x") == "384",
           box.get_attribute("x"))
+    late: list = []
+    page.unroute("**/api/preview/detections")
+    page.route("**/api/preview/detections", late.append)
+    refresh()
+    check("places: a new picture does not wear the boxes of the one before", len(late) == 1 and box.count() == 0
+          and picture.count() == 1, (len(late), box.count()))
+    boxes(late[0])
+    expect(box).to_have_count(1)
+    page.unroute("**/api/preview/detections")
+    page.route("**/api/preview/detections", boxes)
     page.evaluate("document.querySelector('#zones-map').scrollIntoView({block: 'center'})")
     at = page.locator("#zones-map svg").bounding_box()  # the pointer goes down on its edge, and it goes meanwhile
     page.mouse.move(at["x"] + at["width"] * 0.6, at["y"] + at["height"] * 0.4)
@@ -4795,7 +4834,7 @@ def main() -> None:
                     (403, "/api/account/second-step"), (403, "/api/account/second-step/confirm"),  # by second_step
                     (409, "/api/accounts/second-step-rule"), (500, "/api/account"),
                     (403, "/api/accounts/places"), (409, "/api/accounts/places"),  # by limited_account
-                    (409, "/api/accounts/unlimited"),
+                    (409, "/api/accounts/unlimited"), (403, "/api/accounts/unlimited"),
                     (500, "/api/alerts"),  # made up by saved_alerts
                     *(b for b in bad_responses if b[0] == 409 and b[1].endswith("/settings")),  # made up by line_editor
                     (422, "/api/alerts/delivery"),  # the address that delivery_settings sees refused
