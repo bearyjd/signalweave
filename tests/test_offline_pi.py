@@ -1465,3 +1465,33 @@ def test_what_cannot_be_read_is_not_empty(installer):
     with pytest.raises(ValueError, match="nothing shows"):  # and it was not marked as ours meanwhile
         pi.stage(root, args)
     assert (closed / "notes").exists()
+
+
+def test_a_server_from_a_bundle_that_moved_tells_its_pis_with_the_command_of_the_guide(bundled, installer, monkeypatch):
+    """Without --bundle the command is refused there, because nothing is downloaded without being asked (SW_PULL)."""
+    import pi_deploy
+    state, folder, common = bundled
+    pi, args, root, calls = installer
+    active(pi, args)
+    with open(common[1], "a") as settings:
+        settings.write("SW_PULL=never\n")
+    guide = (Path(pi_deploy.__file__).parents[1] / "docs/INSTALL.md").read_text()
+    section = guide.split("### The server has a new address")[1].split("\n### ")[0]
+    lines = [ln.split("  #")[0].split() for ln in section.splitlines() if "--server-moved" in ln]
+    online, offline = (ln[ln.index("--node") + 2:] for ln in lines)
+    assert offline[:2] == ["--server-moved", "--bundle"] and len(offline) == 3
+    with pytest.raises(ValueError, match="Add --bundle"):
+        deploy(monkeypatch, *common, *online)
+    given, names = deploy(monkeypatch, *common, *offline[:2], str(folder))
+    parsed = pi.parser().parse_intermixed_args(given)  # and the installer takes it, packages and all
+    assert parsed.server_moved and parsed.wheels and "wheels/a-1-py3-none-any.whl" in names
+    args.release, args.broker, args.server_moved, args.wheels, args.python = "v2", parsed.broker, True, folder, None
+    filled = []
+    monkeypatch.setattr(pi, "from_folder", lambda args: ("", {folder / "w": "0"}, ""))
+    monkeypatch.setattr(pi, "environment", lambda *a, **k: None)
+    monkeypatch.setattr(pi, "fill", lambda python, dest, wanted, wheels: filled.append(wheels))
+    monkeypatch.setattr(pi, "unusable", lambda *a: "")
+    monkeypatch.setattr(pi, "validate", lambda *a: None)
+    assert json.loads((root / "broker.json").read_text())["broker"] != parsed.broker
+    assert pi.install(args)["release"] == "v2" and filled == [{folder / "w": "0"}]
+    assert json.loads((root / "broker.json").read_text())["broker"] == parsed.broker

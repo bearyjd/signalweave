@@ -429,7 +429,13 @@ Give the server its old address back if you can. Otherwise, on the server:
 
 ```sh
 python3 scripts/signalweave_init.py --reissue-certs
-python3 scripts/pi_deploy.py --host user@192.168.1.60 --node porch --server-moved      # for each Pi
+python3 scripts/pi_deploy.py --host user@192.168.1.60 --node porch --server-moved      # for each Pi, with --vision if it has a camera
+```
+
+On a server that was [installed from a bundle](#8-without-internet) the second command needs the bundle of the version that runs, or it is refused:
+
+```sh
+python3 scripts/pi_deploy.py --host user@192.168.1.60 --node porch --server-moved --bundle ~/signalweave-<version>
 ```
 
 The first command makes certificates for the new address and restarts the server. The second changes the address on the Pi and
@@ -460,9 +466,12 @@ python3 -I current/scripts/pi_install.py status --node porch    # also: logs, se
 **Experimental, for a server on amd64 (x86_64); the Pi's side is hardware-dependent.** Everything that a server and its Pis would download is collected once, on a computer
 with internet, in a folder: the *bundle*. From then on nothing is fetched from the internet.
 
+**One question can still leave the server.** While the broker is stopped or restarts (also at an update, or when a node gets its account), podman asks the network's DNS server for the name `mqtt`, once or twice a second. It is only this name,
+or `mqtt.` with the network's own domain; no data goes with it, and an answer cannot take the broker's place, because its certificate is checked. A network that watches its DNS will see it. Without a DNS server in the network it goes nowhere.
+
 | | |
 |---|---|
-| Tried, on one amd64 computer | `tests/offline_smoke.sh`: check, install, two nodes with simulated sensors, an update, a version that fails, a backup, and a restore into an empty podman. It runs in a network that leads nowhere and counts what tries to leave: nothing did. Every event that a node was told is stored was on the server |
+| Tried, on one amd64 computer | `tests/offline_smoke.sh`: check, install, two nodes with simulated sensors, a version that fails, an update, a rollback, a backup, and a restore into an empty podman, with an older and a newer broker. It runs in a network that leads nowhere and counts what tries to leave: nothing but the one question named above. Every event that a node was told is stored was on the server |
 | Tried on a Pi | only what [HARDWARE-BENCHMARKS.md](../research/HARDWARE-BENCHMARKS.md) lists |
 | **Not tried** | a real closed network, a Pi together with a server in one, setting the clocks as described here, a computer that never had internet |
 
@@ -483,7 +492,7 @@ These come from each computer's own system and are not in the bundle:
 
 ### Make the bundle
 
-On an amd64 computer with internet, git, `python3-venv` and podman; for `--nodes-only` any computer will do, without podman. For a server that runs already, the source has to be in the version that the server shall have; for `--nodes-only`,
+On an amd64 computer with internet, git, `python3-venv` and podman; for `--nodes-only` any computer with Linux will do, without podman (not Windows; macOS was not tried). For a server that runs already, the source has to be in the version that the server shall have; for `--nodes-only`,
 in the one that it has (`git -C ~/signalweave rev-parse HEAD` on the server shows it).
 
 ```sh
@@ -528,7 +537,7 @@ A server that was installed elsewhere is moved with:
 python3 scripts/signalweave_init.py --bind 192.168.1.50 --reissue-certs
 ```
 
-Repeat every `--host` name that you gave at the install, or the new certificates lack it. Then [tell each Pi](#the-server-has-a-new-address) that has a node already. If the address is the one the server had before, nothing has to be moved.
+Repeat every `--host` name that you gave at the install, or the new certificates lack it. Then [tell each Pi](#the-server-has-a-new-address) that has a node already, with `--bundle` if the server came from one. If the address is the one the server had before, nothing has to be moved.
 
 ### Clocks without internet
 
@@ -589,6 +598,7 @@ the update below, or go back with the `git checkout` that the message gives.
 On the server, whose folder has to be in the bundle's version, with the usual commands and `--bundle`:
 
 ```sh
+cd ~/signalweave
 python3 scripts/offline_bundle.py check ~/signalweave-<version>
 python3 scripts/pi_deploy.py check --host user@192.168.1.60 --node porch --vision --bundle ~/signalweave-<version>
 python3 scripts/pi_deploy.py --host user@192.168.1.60 --node porch --vision --bundle ~/signalweave-<version>
