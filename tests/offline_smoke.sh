@@ -380,7 +380,7 @@ stop_nodes() {
   local n
   for n in "${nodes[@]}"; do
     node "$n" stop
-    [ "$(on nodes podman inspect -f '{{.State.Running}}' "$(cid nodes "$P-$n" edge)")" = false ] || die "the node $n does not stop"
+    [ "$(on nodes podman inspect -f '{{.State.Running}} {{.RestartCount}}' "$(cid nodes "$P-$n" edge)")" = "false 0" ] || die "the node $n does not stop, or had ended before"
   done
 }
 nodes_run() {  # <when>
@@ -547,7 +547,7 @@ stop_nodes; confirmed   # what is confirmed after a backup is not in it
 run 0 python3 scripts/server_upkeep.py backup --project $P --to "$W/backups"
 backup=$(sed -n 's/^Backup complete: //p' "$log"); [ -f "$backup/backup.json" ] || die "no backup"
 up_is "$vb" "$bb"; away
-grep -o "$W/server/[^ ]*" /proc/mounts | sort -r | xargs -r umount -l
+{ grep -o "$W/server/[^ ]*" /proc/mounts || true; } | sort -r | xargs -r umount -l
 rm -rf "$W/server"; [ ! -e "$W/server" ] || die "the first server is still there"
 now=second where=$W/second
 nothing_in second images "ps -a" "volume ls"
