@@ -39,14 +39,14 @@ function refusal(r, body) {
   const d = body.detail;
   return Array.isArray(d) ? d.map((x) => x.msg).join("; ") : d || r.statusText || `error ${r.status}`;
 }
-async function api(path, { as, ...options } = {}) {
+async function api(path, { as, limit, ...options } = {}) {  // `limit`: how long to wait at most, in ms
   if (leaving && !path.startsWith("/api/logout")) throw new SignedOut();
   const mine = session;
   await countOver(path);  // while a person taps for a count check, nothing else is asked for or handed out
   if (mine !== session) throw new SignedOut();  // it waited for that, and somebody signed out meanwhile
   const asked = performance.now();
   try {
-    const r = await fetch(path, { signal: options.method || as === "blob" ? undefined : AbortSignal.timeout(ANSWER_MS),
+    const r = await fetch(path, { signal: limit ? AbortSignal.timeout(limit) : options.method || as === "blob" ? undefined : AbortSignal.timeout(ANSWER_MS),
       ...options, headers: { "x-signalweave": "1", "content-type": "application/json" } });
     const at = Date.parse(r.headers.get("date"));  // to the second
     if (at && asked >= clockAsked) {  // an answer that a newer one overtook may be from before the server's clock was set
@@ -199,7 +199,7 @@ function drawLine(s, names, top, line, i, W, H) {
   const move = (e, to) => {
     const before = sayLine(line, W, H);
     line.points = withEnd(line.points, e, to);
-    layMap(); listLines();
+    layMap(); listLines(); showSeen();
     if (sayLine(line, W, H) !== before) $("#linesaid").textContent = `${sayLine(line, W, H)}.`;
   };
   ends.forEach(({ h }, e) => {
@@ -227,6 +227,24 @@ function drawLine(s, names, top, line, i, W, H) {
 
 const cameraOf = (x) => `${x.node_id}/${x.sensor_id}`;
 // The map is the picture of one camera: two have no place in common.
+// The picture and the boxes of what was detected on it, each in a group of its own that takes no clicks: they can change while
+// a pointer is down or a zone is half drawn, and always change together.
+const showsPicture = () => !!(zoneDraft && previewUrl && $("#zoneoverlay").checked && !$("#zoneoverlayrow").hidden);
+function fillBackdrop(s) {
+  const picture = s.querySelector(".picture"), boxes = s.querySelector(".detected"), [W, H] = s.getAttribute("viewBox").split(" ").slice(2).map(Number);
+  boxes.replaceChildren();
+  if (!showsPicture()) { picture.replaceChildren(); return; }
+  if (!picture.firstChild) picture.append(svg("image", { x: 0, y: 0, width: W, height: H, preserveAspectRatio: "none", class: "backdrop" }));
+  picture.firstChild.setAttribute("href", previewUrl);
+  if (!$("#zoneboxes").checked) return;
+  const unit = (v) => typeof v === "number" && v >= 0 && v <= 1;
+  detBoxes.filter((b) => KINDS.includes(b.kind) && b.box.length === 4 && b.box.every(unit)).forEach((b) => {  // a box and a class name, nothing else
+    const [x1, y1, x2, y2] = b.box;
+    boxes.append(svg("rect", { x: x1 * W, y: y1 * H, width: (x2 - x1) * W, height: (y2 - y1) * H, class: "detbox" }));
+    const t = svg("text", { x: x1 * W + 3, y: Math.max(12, y1 * H - 3), class: "detlabel" });
+    t.textContent = b.kind; boxes.append(t);
+  });
+}
 function drawZones() {
   if (lineHeld && zoneDraft) return;  // it is drawn anew when the end is let go
   const camera = zoneDraft ? cameraOf({ node_id: zoneDraft.node, sensor_id: zoneDraft.sensor }) : $("#zonecam").value;
@@ -235,13 +253,13 @@ function drawZones() {
   $("#zonecard").hidden = !camera;
   $("#zonesnone").hidden = zones.length > 0;
   $("#zonesnone").textContent = zoneDraft ? "No zones are drawn yet." : "No zones of this camera are known now.";
-  const backdrop = !!(zoneDraft && previewUrl && $("#zoneoverlay").checked && !$("#zoneoverlayrow").hidden);
+  const backdrop = showsPicture();
   const box = $("#zones-map"), W = 640, H = backdrop ? Math.round(W * previewAspect) : 360;
   const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: zoneDraft ? "group" : "img",
     "aria-label": [`Property zones and lines of ${camera}`, ...lines.map((l) => sayLine(l, W, H))].join(". "), class: "zonemap" });
   s.append(svg("rect", { x: 0, y: 0, width: W, height: H, class: "frame" }));
-  if (backdrop) s.append(svg("image", { href: previewUrl, x: 0, y: 0, width: W, height: H, preserveAspectRatio: "none", class: "backdrop" }));
-  const unit = (v) => typeof v === "number" && v >= 0 && v <= 1, labels = [];
+  s.append(svg("g", { class: "picture" }));
+  const labels = [];
   zones.filter((z) => z.polygon.length >= 3).forEach((z, i) => {
     s.append(svg("polygon", { points: z.polygon.map(([x, y]) => `${x * W},${y * H}`).join(" "), class: `zone z${i % 4}` }));
     const label = svg("text", { x: z.polygon[0][0] * W + 6, y: z.polygon[0][1] * H + 16 });
@@ -250,14 +268,8 @@ function drawZones() {
     const centre = [0, 1].map((k) => places.reduce((sum, p) => sum + p[k], 0) / places.length);
     labels.push({ node: label, places: [...places, centre, ...places.map(([x, y]) => [x, y - 26])] });
   });
-  if (zoneDraft && backdrop && $("#zoneboxes").checked) {  // latest detections: a box and a class name, nothing else
-    detBoxes.filter((b) => KINDS.includes(b.kind) && b.box.length === 4 && b.box.every(unit)).forEach((b) => {
-      const [x1, y1, x2, y2] = b.box;
-      s.append(svg("rect", { x: x1 * W, y: y1 * H, width: (x2 - x1) * W, height: (y2 - y1) * H, class: "detbox" }));
-      const t = svg("text", { x: x1 * W + 3, y: Math.max(12, y1 * H - 3), class: "detlabel" });
-      t.textContent = b.kind; s.append(t);
-    });
-  }
+  s.append(svg("g", { class: "detected" }));
+  fillBackdrop(s);
   if (zoneDraft) {  // dashed outlines of suggested zones, to accept or discard
     suggestions.forEach((g, i) => {
       s.append(svg("polygon", { points: g.polygon.map(([x, y]) => `${x * W},${y * H}`).join(" "), class: "suggestion" }));
@@ -309,24 +321,49 @@ function listLines() {
 }
 
 function dropPreview() {  // no frame to show or to draw behind the editor
+  const had = previewUrl || detBoxes.length;
   URL.revokeObjectURL($("#preview").src);
   $("#preview").removeAttribute("src");
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = null;
   detBoxes = []; detGen++;
-  if (zoneDraft) showDraft();
+  if (zoneDraft && had) refreshDraft();  // else nothing changes, and the map must not be drawn anew under somebody's hand
 }
 
-function showDraft() {
+const showSeen = () => {
+  const seen = zoneDraft ? sayRedrawn(zoneDraft) : "";
+  if ($("#zoneseen").textContent !== seen) $("#zoneseen").textContent = seen;  // it is read out when set
+};
+// What a refresh changes waits while a pointer is down in the editor: what it was put on would be gone when it is let go, and
+// the click with it. The map also waits while a zone is half drawn. A picture that is out of date goes at once either way.
+let draftDown = false, draftLate = false;
+const LET_GO_MS = 100;  // on a touch screen the click comes after the finger is up
+$("#zonecard").addEventListener("pointerdown", () => { draftDown = true; }, true);
+["pointerup", "pointercancel"].forEach((kind) => addEventListener(kind, () => {
+  if (!draftDown) return;
+  draftDown = false;
+  setTimeout(() => { if (draftLate && !draftDown && zoneDraft) refreshDraft(); }, LET_GO_MS);
+}, true));
+function newBackdrop() {
+  const s = $("#zones-map svg");
+  if (s) fillBackdrop(s);
+}
+function refreshDraft() {
+  draftLate = draftDown;
+  if (draftDown) newBackdrop(); else showDraft(!zoneDraft.points.length);
+}
+
+function showDraft(map = true) {
   $("#zonecam").disabled = !!zoneDraft;  // it names the camera that is being edited
   $("#zonedraft").hidden = !zoneDraft;
+  showSeen();
   if (!zoneDraft) return;
   // /api/preview is one frame from one camera, with no node or sensor: offer it only when there is one camera to edit
   $("#zoneoverlayrow").hidden = !previewUrl || $("#zonecam").options.length > 1;
   $("#zoneboxrow").hidden = $("#zoneoverlayrow").hidden || !$("#zoneoverlay").checked;
   $("#zonesuggestrow").hidden = $("#zoneoverlayrow").hidden;
   if ($("#zoneboxrow").hidden) $("#zoneboxes").checked = false;
-  drawZones();
+  if (map) drawZones(); else newBackdrop();
   drawSuggestions();
   const can = zoneDraft.can === "yes";
   $("#linetools").hidden = !can; $("#linecannot").hidden = can; $("#linecannot").textContent = can ? "" : LINE_CANNOT[zoneDraft.can];
@@ -341,7 +378,7 @@ function showDraft() {
 }
 
 // Latest detections over the preview (experimental). Fetched only while the box is ticked, through the guarded route.
-async function loadBoxes(mine = session, gen = previewGen) {
+async function loadBoxes(mine = session, gen = previewGen, show = refreshDraft) {
   if (!zoneDraft || !$("#zoneboxes").checked) return;
   const mineBoxes = ++detGen;
   let out = null;
@@ -349,9 +386,9 @@ async function loadBoxes(mine = session, gen = previewGen) {
   if (mine !== session || gen !== previewGen || mineBoxes !== detGen || !zoneDraft) return;  // a newer frame or request owns it
   detBoxes = out && Array.isArray(out.boxes) ? out.boxes : [];
   $("#zoneboxmsg").textContent = out ? `${out.note} ${detBoxes.length ? "" : "Nothing detected in the latest frame."}`.trim() : "No detections available now.";
-  showDraft();
+  show();
 }
-$("#zoneboxes").onchange = () => { detBoxes = []; detGen++; if ($("#zoneboxes").checked) loadBoxes().catch(unlessSignedOut); else showDraft(); };
+$("#zoneboxes").onchange = () => { detBoxes = []; detGen++; if ($("#zoneboxes").checked) loadBoxes(session, previewGen, showDraft).catch(unlessSignedOut); else showDraft(); };
 
 // Suggested zones (experimental): computed on the server from coarse counts; accepted into the editor or discarded.
 function drawSuggestions() {
@@ -459,12 +496,12 @@ $("#zoneedit").onclick = () => {
   const camera = $("#zonecam").value, [node, sensor] = camera.split("/"), n = ++zoneOpening, chosen = mapCamera;
   // what is drawn on and its stamps come in one answer, so that no change can lie between them
   Promise.all([api(`/api/zones/drawn?${new URLSearchParams({ node, sensor })}`), zonePresets.length ? zonePresets : api("/api/zones/presets"),
-    api("/api/lines"), api("/api/lines/cameras")]).then(([now, presets, allLines, able]) => {
+    api("/api/lines"), api("/api/lines/cameras"), seersOn(node, sensor)]).then(([now, presets, allLines, able, seers]) => {
     if (n !== zoneOpening) return;  // another camera was chosen, or the editor closed
     zonePresets = presets; fillPresets();
     const here = (l) => l.node_id === node && l.sensor_id === sensor, closed = whyClosed(now.unknown, camera);
     if (closed) { $("#zonemsg").textContent = closed; return; }  // what is sent replaces every zone, so it must start from what is there
-    zoneDraft = { node, sensor, points: [], zones: now.zones.map((z) => ({ zone: z.name, polygon: z.polygon })),
+    zoneDraft = { node, sensor, seers, points: [], zones: now.zones.map((z) => ({ zone: z.name, polygon: z.polygon })),
       lines: now.lines.map((l) => ({ line: l.name, points: l.points })), stamps: now.stamps,
       others: allLines.filter((l) => !here(l)).map((l) => l.line),
       can: now.stamps.lines ? "yes" : able.find((c) => here(c) && c.can !== "yes")?.can ?? "older" };
@@ -510,12 +547,24 @@ $("#zoneundo").onclick = () => { zoneDraft?.points.pop(); showDraft(); };
 $("#zonecancel").onclick = () => { closeDraft(); $("#zonemsg").textContent = ""; load("Overview"); };
 $("#zonesend").onclick = async () => {
   if (zoneDraft.outdated) { $("#zonemsg").textContent = zoneDraft.outdated; return; }
-  const draft = zoneDraft, all = () => JSON.stringify([draft.zones, draft.lines]), settings = draftSettings(draft), before = all(), sent = draftWas(draft);
-  if (settings.zones ? !draft.zones.length : !settings.lines) {
-    $("#zonemsg").textContent = draft.can === "yes" && !settings.zones ? "Add a zone or a line." : "Add at least one zone."; return;
-  }
-  const body = JSON.stringify(draftToSend(draft));
+  const draft = zoneDraft, all = () => JSON.stringify([draft.zones, draft.lines]);
+  if (draft.sending) return;  // a second click
+  const nothing = (settings) => {
+    const none = settings.zones ? !draft.zones.length : !settings.lines;
+    if (none) $("#zonemsg").textContent = draft.can === "yes" && !settings.zones ? "Add a zone or a line." : "Add at least one zone.";
+    return none;
+  };
+  if (nothing(draftSettings(draft))) return;
+  draft.sending = true; $("#zonemsg").textContent = "Sending...";
   try {
+    draft.seers = await seersOn(draft.node, draft.sensor);  // another admin may have given a place since
+    if (zoneDraft !== draft) return;
+    // from here to the request nothing can change: the question is about what is sent
+    const settings = draftSettings(draft), before = all(), sent = draftWas(draft), body = JSON.stringify(draftToSend(draft));
+    if (nothing(settings)) return;
+    const seen = sayRedrawn(draft);
+    showSeen();
+    if (seen && !confirm(`${seen} Send it?`)) { $("#zonemsg").textContent = "Not sent."; return; }
     const out = await api(`/api/nodes/${encodeURIComponent(draft.node)}/settings`, { method: "POST", body });
     const changed = all() !== before;  // while it was sent: the editor stays open with that
     if (zoneDraft === draft && !changed) closeDraft();
@@ -530,7 +579,7 @@ $("#zonesend").onclick = async () => {
     // the camera may have other zones than the editor was opened with: this draft is not sent later either
     if (e.status === 409) draft.outdated = `${e.message} What is drawn here cannot be sent: press Cancel first.`;
     $("#zonemsg").textContent = draft.outdated || e.message;
-  }
+  } finally { draft.sending = false; }
 };
 
 // "Needs attention": fixed wording from the server, written with textContent only. Redrawn only when it changed, so
@@ -768,10 +817,12 @@ async function refreshFirstRun() {
 
 // An account that sees only the places it was given (ADR-0041) has the views that are made for it, and above them a line
 // that says so. It never says whether there is more, or the names of what cannot be shown.
+const PLACES_NAMED = 8;  // the others are behind "All places"
+const placeNames = (shown) => shown.map((p) => (shown.filter((x) => x.place === p.place).length > 1 ? `${p.place} (${p.node_id}, ${p.sensor_id})` : p.place));
 function sayPlaces({ given, shown }) {
   if (!given) return "No place has been given to this account yet. Ask an admin.";
-  const twice = (p) => shown.filter((x) => x.place === p.place).length > 1;
-  const names = shown.map((p) => (twice(p) ? `${p.place} (${p.node_id}, ${p.sensor_id})` : p.place)).join(", ");
+  const all = placeNames(shown), more = all.length > PLACES_NAMED + 1 ? all.length - PLACES_NAMED : 0;
+  const names = more ? `${all.slice(0, PLACES_NAMED).join(", ")} and ${more} more` : all.join(", ");
   const places = (n) => `${n} place${n === 1 ? "" : "s"}`;
   return [shown.length ? `You see ${places(shown.length)}: ${names}. Other parts of this site are not shown.` : "",
     given > shown.length ? `You were given ${places(given)}; ${given - shown.length} cannot be shown now. Ask an admin.` : ""].filter(Boolean).join(" ");
@@ -780,6 +831,9 @@ function drawPlaces() {
   const says = me?.places ? sayPlaces(me.places) : "";
   $("#placesnote").hidden = !says;
   if ($("#placesnote").textContent !== says) $("#placesnote").textContent = says;  // it is read out when set
+  const all = me?.places?.shown.length > PLACES_NAMED + 1 ? placeNames(me.places.shown).join(", ") : "";
+  $("#placesall").hidden = !all;
+  if ($("#placeslisted").textContent !== all) $("#placeslisted").textContent = all;
 }
 async function refreshPlaces() {
   const mine = session, n = ++frGen;
@@ -1087,7 +1141,7 @@ async function overview() {
         if (img.naturalWidth > 0) previewAspect = img.naturalHeight / img.naturalWidth;
         if (previewUrl) URL.revokeObjectURL(previewUrl);
         previewUrl = url;
-        if (zoneDraft) { showDraft(); loadBoxes(mine, gen).catch(unlessSignedOut); }
+        if (zoneDraft) { refreshDraft(); loadBoxes(mine, gen).catch(unlessSignedOut); }
       };
       img.onerror = () => {  // a frame that cannot be drawn: the older one is out of date too
         URL.revokeObjectURL(url);
@@ -1574,7 +1628,9 @@ async function pollPending() {
 }
 
 async function revertPush(c) {
-  if (!confirm(`Put back what ${c.node_id} had before change ${c.seq}? This sends a new command; it does not repeat the old one.`)) return;
+  let seen;
+  try { seen = await sayPutBack(c); } catch (e) { if (!(e instanceof SignedOut)) $("#cmdmsg").textContent = e.message; return; }
+  if (!confirm(`Put back what ${c.node_id} had before change ${c.seq}? This sends a new command; it does not repeat the old one.${seen}`)) return;
   const send = (more) => api(`/api/nodes/${encodeURIComponent(c.node_id)}/settings/revert`, { method: "POST",
     body: JSON.stringify({ seq: c.seq, ...more }) });
   const sent = (out) => { $("#cmdmsg").textContent = `Revert sent (command ${out.seq}); waiting for the node.`; load("Admin"); };
@@ -1931,8 +1987,8 @@ function forget(keepAddress) {
   resetTokens();
   resetSecondStep();
   $("#reportform").reset(); $("#reportform button").disabled = false; reportPicked = false; $("#reportmsg").textContent = "";
-  $("#placesnote").hidden = true;
-  ["#placesnote", "#whoname", "#stats", "#presence", "#zones-map", "#linesnoroom", "#zonecam", "#zonecamsaid", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
+  $("#placesnote").hidden = $("#placesall").hidden = true; $("#placesall").open = false;
+  ["#placesnote", "#placeslisted", "#zoneseen", "#whoname", "#stats", "#presence", "#zones-map", "#linesnoroom", "#zonecam", "#zonecamsaid", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#baseline", "#baselinenote", "#digest", "#digestunusual", "#digestrule", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#versions", "#versionsmsg", "#commands", "#pushresults", "#retention", "#retentionmsg", "#datamsg",
     "#watchday", "#watchgone", "#watchmsg", "#watchperiod", "#rfwatched", "#histwatched",

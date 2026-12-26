@@ -43,12 +43,15 @@ function closeAsk() {
   if ($("#askbox").open) $("#askbox").close();
 }
 
-function chooseOption(node, sensor, choice, real) {
-  const what = choiceName(choice), none = choice.option === "absent";
+async function chooseOption(node, sensor, choice, real) {
+  const what = choiceName(choice), none = choice.option === "absent", mine = session, at = tab, n = ++asking;
+  let seen = "";
+  try { if (!none) seen = await sayOtherSensor(node, sensor); } catch (e) { unlessSignedOut(e); return; }
+  if (mine !== session || at !== tab || n !== asking) return;  // somebody went on meanwhile
   askFirst(none ? `No sensor in place of ${sensor}?` : `Use ${what} for ${sensor}?`,
-    real ? `This starts a real sensor on ${node}, as soon as the node receives it. What it observes is stored.`
+    (real ? `This starts a real sensor on ${node}, as soon as the node receives it. What it observes is stored.`
       : none ? `${node} then stops this simulated sensor. You can choose it again later.`
-        : `${node} changes as soon as it receives it.`,
+        : `${node} changes as soon as it receives it.`) + seen,
     none ? "Use no sensor" : real ? "Start the real sensor" : "Use it", real,
     (more) => api(`/api/nodes/${encodeURIComponent(node)}/settings`, { method: "POST",
       body: JSON.stringify({ options: { [sensor]: choice.option }, ...more }) }),

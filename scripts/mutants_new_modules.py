@@ -172,7 +172,11 @@ TARGETS: dict[str, Target] = {
                              "unanswered_changes", "commands")),
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
     "tokens": Target("apps/api/signalweave_api/tokens.py", ("tests/test_api_tokens.py",)),
-    "places": Target("apps/api/signalweave_api/places.py", ("tests/test_place_limits.py",)),
+    "places": Target("apps/api/signalweave_api/places.py", ("tests/test_account_places.py",
+                                                             "tests/test_place_limits.py")),
+    "account_routes": Target("apps/api/signalweave_api/app.py", ("tests/test_account_places.py",),
+                             ("places_in", "limits_changed", "account_in", "account_places", "account_places_change",
+                              "account_unlimited", "account_limited")),
     "accounts": Target("apps/api/signalweave_api/auth.py", ("tests/test_second_step.py", "tests/test_api_tokens.py",
                                                             "tests/test_api.py", "tests/test_review_security.py",
                                                             "tests/test_place_limits.py"),
@@ -865,9 +869,12 @@ EQUIVALENT: dict[str, str] = {
     "accounts:AuthStore.delete_user:swap:forget_step(db, name)#1":
         "different tables, in one transaction",
     "accounts:AuthStore.confirm:const:0#1": "an unknown user has an empty hash, and inverted it is still empty",
-    "places:Limits.lift:swap:db.execute('BEGIN IMMEDIATE')#1":
-        "the look for a damaged file comes before the lock: no program makes that damage meanwhile, and all that is "
-        "changed is read after the lock",
+    "places:Limits.change:swap:db.execute('DELETE FROM sessions WHERE name=?', (name,))#1":
+        "without the audit record both are taken back",
+    "places:Limits.lift:swap:db.execute('DELETE FROM sessions WHERE name=?', (name,))#1":
+        "without the audit record both are taken back",
+    "places:Limits.lift:swap:_same(db, name, seen)#1":
+        "two refusals, and which of them is told first when both are true",
     "places:Limits.change:swap:db.execute('INSERT INTO limited VALUES (?,?)', (name, salt))#1":
         "different tables, in one transaction",
     "places:Limits.change:swap:db.executemany('INSERT INTO places VALUES (?,?,?,?)', [(name, *place) #1":

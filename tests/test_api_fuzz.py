@@ -115,6 +115,9 @@ ROUTES = [
     ("POST", "/api/account/second-step", (), ("code",), (), "viewer"),  # without the password, whose failure is audited
     ("PUT", "/api/accounts/second-step-rule", (), ("rule", "code"), (), "admin"),
     ("POST", "/api/accounts/second-step-reset", (), ("name", "code"), (), "admin"),
+    ("PUT", "/api/accounts/places", (), ("name", "seen", "add", "remove", "code"), (), "admin"),
+    ("POST", "/api/accounts/unlimited", (), ("name", "seen", "code"), (), "admin"),
+    ("POST", "/api/accounts/limited", (), ("name", "new_password", "add", "code"), (), "admin"),
     ("POST", "/api/nodes/{node}/settings/revert", (), ("seq",), ("node",), "admin"),
     ("POST", "/api/nodes/{node}/settings", (), ("adapters", "zones"), ("node",), "admin"),
     ("POST", "/api/attention/ignore", (), ("id", "hours"), (), "admin"),

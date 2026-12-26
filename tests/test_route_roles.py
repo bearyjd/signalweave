@@ -106,6 +106,10 @@ ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/accounts"): "admin",
     ("PUT", "/api/accounts/second-step-rule"): "admin",
     ("POST", "/api/accounts/second-step-reset"): "admin",
+    ("GET", "/api/accounts/places"): "admin",  # who sees only some places (tests/test_account_places.py)
+    ("PUT", "/api/accounts/places"): "admin",
+    ("POST", "/api/accounts/unlimited"): "admin",
+    ("POST", "/api/accounts/limited"): "admin",
     ("GET", "/api/retention"): "operator",
     ("GET", "/api/setup"): "admin",
     ("PUT", "/api/retention"): "admin",
@@ -155,6 +159,7 @@ BODIES = {"/api/delete": {"confirm": "no"}, "/api/privacy/forget": {}, "/api/pri
           "/api/tokens/{token_id}/revoke": {}, "/api/account/second-step": {}, "/api/account/second-step/confirm": {},
           "/api/account/second-step/off": {}, "/api/account/recovery-codes": {},
           "/api/accounts/second-step-rule": {}, "/api/accounts/second-step-reset": {},
+          "/api/accounts/places": {}, "/api/accounts/unlimited": {}, "/api/accounts/limited": {},
           "/api/countchecks": {}, "/api/countchecks/{check_id}/taps": {}, "/api/countchecks/{check_id}/stop": {},
           "/api/attention/unignore": {}, "/api/attention/maintenance": {}, "/api/attention/maintenance/end": {},
           "/api/alerts/rules": {}, "/api/alerts/rules/{rule_id}": {}, "/api/alerts/quiet": {},
@@ -234,7 +239,8 @@ def test_each_route_as_each_role(app, role):
 
 def test_a_limited_account_is_refused_on_every_other_route(app, env):
     """Also with places that it was given: it is the route that decides, and a new one that says nothing refuses."""
-    Limits(AuthStore(env[1])).change("viewer", [("node-a", "driveway-cam", "driveway")])
+    Limits(AuthStore(env[1])).change("viewer", [("node-a", "driveway-cam", "driveway")],
+                                      shown={("node-a", "driveway-cam", "driveway")})
     c = client(app, "viewer")
     assert set(LIMITED) <= {k for k, need in ROUTES.items() if need == "viewer"}
     for (method, pattern), need in ROUTES.items():

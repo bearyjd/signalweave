@@ -2,7 +2,6 @@
 
 Every probe is faked (no podman, camera, network or clock is touched); openssl is real, so the certificates are real.
 """
-import importlib.util
 import io
 import json
 import os
@@ -19,10 +18,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("signalweave_init", ROOT / "scripts/signalweave_init.py")
-si = importlib.util.module_from_spec(spec)
-sys.modules["signalweave_init"] = si  # dataclasses look the module up
-spec.loader.exec_module(si)
+sys.path.insert(0, str(ROOT / "scripts"))
+import signalweave_init as si  # noqa: E402 - as the scripts import each other, so that there is one of it, whichever test comes first
 
 needs_openssl = pytest.mark.skipif(not shutil.which("openssl"), reason="needs openssl")
 

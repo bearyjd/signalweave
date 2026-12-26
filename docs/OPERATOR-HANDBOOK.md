@@ -156,6 +156,14 @@ From then on, signing in asks for the password and then for the code. So do maki
 An admin can ask it of every admin or of everyone: Admin, **Sign-in**. Turn on your own first. Those without one are signed out and set it up when
 they next sign in, so tell them at once: whoever knows the password first can do it.
 
+## Let somebody see only some places
+Experimental, for an admin. In **Admin, Sign-in** press **Places...** beside a viewer, tick the zones and lines that this person may see, and confirm with your password. The person is signed out and
+sees only those at the next sign-in. For somebody new, use **New account that sees only some places**. A zone that is drawn later is hidden from them until you tick it.
+
+- When the zone editor says that a name is among somebody's places, that person will see whatever you draw under it. Use another name if they should not.
+- "Cannot sign in" in the list: open **Places...**, it says why and what to do on the server.
+- What it does not hide, and the same with a command: [DEPLOYMENT.md](DEPLOYMENT.md#accounts-that-see-only-some-places-experimental).
+
 ## Give a tool read access
 
 Experimental. An admin can make a token with which a tool of the site reads figures. It cannot change anything.

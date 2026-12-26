@@ -32,6 +32,7 @@
     <span id="loaderror" class="error" role="alert"></span> <button id="reload" type="button" class="quiet">Refresh</button></p>
 
   <p id="placesnote" class="placesnote" role="status" hidden></p>
+  <details id="placesall" class="placesnote" hidden><summary>All places</summary><p id="placeslisted"></p></details>
 
   <section data-tab="Overview" hidden>
     <p id="overview-source" class="sourceline" hidden></p>
@@ -162,6 +163,7 @@
             <p class="muted">Drag a ring to move that end, or go to it with Tab and use the arrow keys (with Shift in larger steps). Put the line where the feet of people can be seen, across the way they take. Where they walk from side to side in the picture, an upright line counts better than a level one. Keep it away from places where people stand about and from the edge of a protected zone.</p>
           </div>
           <p id="linesaid" role="status"></p>
+          <p id="zoneseen" class="error" role="status"></p>
           <p><button id="zonesend" type="button">Send to node</button> <button id="zonecancel" type="button" class="quiet">Cancel</button></p>
         </div>
         <p id="zonemsg" class="muted"></p>
@@ -321,6 +323,7 @@
       <p class="muted">With a second step, signing in takes a code from an app on the phone as well as the password. Everybody turns it on alone,
         with <b>Your sign-in</b> at the top of the page. If somebody lost the phone and the recovery codes, <b>Reset</b> takes it away again.</p>
       <div class="scroll"><table id="accounts" class="stack" aria-labelledby="accountstitle"></table></div>
+      <p><button id="accountnew" type="button" class="quiet">New account that sees only some places...</button> <span class="muted">Other accounts are made on the server.</span></p>
       <form id="ruleform" class="row"><label>Who must have a second step <select name="rule"><option value="nobody">nobody: everybody chooses</option>
         <option value="admins">admins</option><option value="everyone">everyone</option></select></label><button>Change</button></form>
       <p id="accountsmsg" role="status"></p></div>
@@ -370,7 +373,7 @@
     <label>Your password <input name="password" type="password" maxlength="256" autocomplete="current-password" required></label>
     <label class="codefield" hidden>Code from your app, or a recovery code <input name="code" maxlength="64" autocomplete="one-time-code" autocapitalize="off" spellcheck="false"></label>
     <p class="clocknote bad" hidden></p>
-    <p><button id="stepgo">Continue</button></p>
+    <p class="stepbuttons"><button id="stepgo">Continue</button> <button id="stepback" type="button" class="quiet" hidden>Back</button></p>
   </form>
   <form id="stepkey" autocomplete="off" hidden>
     <p id="stepwhy"></p>
@@ -392,6 +395,26 @@
     <p><label><input type="checkbox" id="stepkept"> I have written them down</label></p>
     <p><button id="stepdone" type="button" disabled>Continue</button></p>
   </div>
+  <form id="stepplaces" autocomplete="off" hidden>
+    <p id="placestrouble" class="error"></p>
+    <p id="placessaid"></p>
+    <div id="placesnew">
+      <label>Name to sign in with <input id="placesname" maxlength="64" autocapitalize="off" spellcheck="false" autocomplete="off"></label>
+      <label>Password for it, at least 12 characters <input id="placespassword" type="password" minlength="12" maxlength="256" autocomplete="new-password"></label>
+      <p><label><input type="checkbox" id="placesshow"> Show the password</label></p>
+    </div>
+    <div id="placeslist" role="group" aria-label="Places by node and camera"></div>
+    <p id="placesnobody" class="muted"></p>
+    <details><summary>What this does not promise</summary>
+      <ul>
+        <li>It limits what this dashboard and its API answer to this account. Whoever has the server, a backup, or an account of an operator or admin sees everything.</li>
+        <li>Places tell about their neighbours: who enters the yard came through the gate. A zone over the whole picture is the whole camera.</li>
+        <li>That a camera was off, and that something was deleted for the whole site, can be seen.</li>
+        <li>What was downloaded or photographed before stays with the person.</li>
+        <li>Alerts on a phone, Home Assistant and the figures for monitoring are for the whole server, not for one account.</li>
+      </ul></details>
+    <p class="stepbuttons"><button id="placesgo">Continue</button> <button id="placeslift" type="button" class="quiet">Let it see everything...</button></p>
+  </form>
   <p id="stepmsg" role="alert"></p>
   <p><button id="stepclose" type="button" class="quiet">Close</button></p>
 </dialog>
@@ -415,6 +438,7 @@
 <script src="/static/versions.js"></script>
 <script src="/static/countcheck.js"></script>
 <script src="/static/signin.js"></script>
+<script src="/static/accounts.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>
