@@ -128,6 +128,8 @@ LIMITED: dict[tuple[str, str], str] = {
     ("POST", "/api/account/second-step/off"): "own", ("POST", "/api/account/recovery-codes"): "own",
     ("GET", "/api/range"): "all",  # dates into times
     ("GET", "/api/history"): "filtered", ("GET", "/api/history/choices"): "filtered",
+    ("GET", "/api/events"): "filtered", ("GET", "/api/summary"): "filtered", ("GET", "/api/digest"): "filtered",
+    ("GET", "/api/progress"): "filtered", ("GET", "/api/first-run"): "filtered", ("GET", "/api/report"): "filtered",
 }
 SIGN_OUT = ("/api/logout", "/api/logout-everywhere")  # these end the session of the test that calls them
 STATE_CHANGING = {k for k in ROUTES if k[0] not in ("GET", "HEAD")}

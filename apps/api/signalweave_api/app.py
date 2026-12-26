@@ -47,6 +47,7 @@ from signalweave_analytics import (
     wet_days,
     zone_counts,
 )
+from signalweave_analytics.digest import hour_floor
 from signalweave_analytics.progress import DETECTOR_ASK, DETECTOR_COMMAND
 from signalweave_core import (
     CoreService,
@@ -60,7 +61,7 @@ from signalweave_core import (
     storagewatch,
 )
 from signalweave_core.alertrules import ACTIVITY_TYPES, COOLDOWNS, MAX_RULES, AlertRules, TooManyRules
-from signalweave_core.arrivals import COUNTED, arrivals, coverage_json, lines_json, periods, totals
+from signalweave_core.arrivals import COUNTED, arrivals, coverage_json, known_only, lines_json, periods, totals
 from signalweave_core.attention import (
     IGNORE_HOURS,
     MAINTENANCE_MINUTES,
@@ -69,12 +70,12 @@ from signalweave_core.attention import (
     without_node_times,
 )
 from signalweave_core.attention import reference as attention_reference
-from signalweave_core.cameras import OPERATOR_TYPES
+from signalweave_core.cameras import OPERATOR_TYPES, line_names
 from signalweave_core.checklist import checklist
 from signalweave_core.countcheck import KINDS as COUNT_KINDS
 from signalweave_core.countcheck import NOTE as COUNT_NOTE
 from signalweave_core.countcheck import Busy, CountChecks, NotYours
-from signalweave_core.coverage import CROSSED, Scope, coverage
+from signalweave_core.coverage import CROSSED, Coverage, Scope, coverage
 from signalweave_core.service import Places, StillWaiting, TooLarge, TooManyCommands, Unrevertable
 from signalweave_core.storage import sqlite_fault_kind, sqlite_is_fault
 from signalweave_core.suggest import HOURS as SUGGEST_HOURS
@@ -338,7 +339,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     viewer_or_token, operator_or_token = reads("viewer"), reads("operator")
     event_reader = reads("viewer", events=True)
-    range_reader, history_reader = reads("viewer", limited=True), reads("viewer", events=True, limited=True)
+    # these answer a limited account too, with what `allowed` gives it (ADR-0041)
+    figure_reader, history_reader = reads("viewer", limited=True), reads("viewer", events=True, limited=True)
     attention_reader = reads("viewer", unrecorded=True)  # it says that the disk is full, which stops the records
 
     def now() -> datetime:
@@ -714,7 +716,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def events(type: str | None = None, prefix: str | None = None, limit: int = Query(100, ge=1, le=1000),
                skip_states: str | None = Query(None, pattern=r"^[a-z_]{1,20}(,[a-z_]{1,20}){0,7}$"),
                keep: int | None = Query(None, ge=1, le=1000),
-               who=Depends(event_reader), c: CoreService = Depends(core)):
+               who=Depends(history_reader), c: CoreService = Depends(core)):
         """`skip_states` (labels, comma separated) and `keep` apply to the rows `limit` selected, in that order:
         leave out the events whose metadata state is listed, then keep the newest `keep`. The Overview feed shows
         only the newest 50 non-ok health events of the last 300, and need not carry the rest to the browser."""
@@ -754,7 +756,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     @app.get("/api/range")
     def day_range(since: Day = None, until: Day = None, tz_override: str | None = Query(None, alias="tz"),
-                  who=Depends(range_reader)):
+                  who=Depends(figure_reader)):
         """The instants a range starts and ends that begins with the day `since` and ends before the day `until`, for
         the forms that take dates. It holds no instant of a day outside, also where midnight comes twice."""
         z = zone(tz_override)
@@ -801,6 +803,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         learning-progress card. Call it within `c.snapshot()` together with the other figures of the answer."""
         now_ = reference(c)
         seen = arrivals(c, parse_ts(since), now_, z, synthetic, zones, hours)
+        if isinstance(zones, Places):  # the weather is of no place
+            return {"since": since, "now": now_, "seen": seen, "strata": None, "weather": None}
         buckets = c.rain_by_bucket(since) if synthetic is None else None  # the rollup does not tell the two apart
         rain = None if buckets is None else rain_by_day(buckets, z)
         # no rollup yet (core backfills it), or an offset that does not line up with its buckets (none in use
@@ -817,21 +821,31 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return hour_of_week_baseline(seen.events, z, skip={seen.today}, strata=a["strata"], outages=seen.spans,
                                      span=(min(seen.daily), max(seen.daily)) if seen.daily else None)
 
-    def needs_detector(c: CoreService, synthetic: bool | None) -> bool:
+    def needs_detector(c: CoreService, synthetic: bool | None, zones: tuple | Places | None = None,
+                       seen: Coverage | None = None) -> bool:
         """True when every camera of the chosen source is known (by its own description) to emit no vehicle events,
-        as with the motion detector: its quiet days are then not data. A node that does not say is not judged."""
-        forgotten = c.forgotten_nodes()
-        cams = [e["metadata"] for (node, _), e in c.latest_sensor_adapters(synthetic).items()
-                if node not in forgotten and e["metadata"].get("vision_events") is True]
+        as with the motion detector: its quiet days are then not data. A node that does not say is not judged. For a
+        limited account only the cameras of its zones are asked, and with one that is not shown it is not known.
+        `seen`: the coverage of its visits up to now."""
+        forgotten, own = c.forgotten_nodes(), None
+        if isinstance(zones, Places):
+            if seen is None or seen.unseen(now=True):
+                return False
+            lines = line_names(c)
+            own = {place[:2] for place in zones if place not in lines}
+        cams = [e["metadata"] for key, e in c.latest_sensor_adapters(synthetic).items()
+                if key[0] not in forgotten and (own is None or key in own)
+                and e["metadata"].get("vision_events") is True]
         return bool(cams) and not any(m.get("vehicle_events") is not False for m in cams)
 
     @app.get("/api/summary")
     def summary(days: int = Query(35, ge=1, le=400), tz_override: str | None = Query(None, alias="tz"),
                 source: str = Query("all", pattern="^(all|real|simulated)$"),
-                who=Depends(viewer_or_token), c: CoreService = Depends(core)):
+                who=Depends(figure_reader), c: CoreService = Depends(core)):
         """`source`: all (the default), real or simulated events only. The answer says how many of each kind
         the window holds (`provenance`; `passages`: those at lines, which are not among the others), so a page that
-        shows both can say so."""
+        shows both can say so. An account that is limited to places gets nothing about the weather, and None for a 0
+        of which it is not known that it is one."""
         z, syn = zone_for(who, tz_override), SOURCES[source]
         with c.snapshot():  # so that the counts and what was watched are of one state
             zones = allowed(c, who)["zones"]
@@ -842,7 +856,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             departures = arrivals_by_day(evs, z, "vision.vehicle.exited", first, last)
             dwell = dwell_durations(evs)
             occupancy = occupancy_series(evs, tz=z)
-            nd = needs_detector(c, syn)
+            nd = needs_detector(c, syn, zones, seen.coverage)
             base = baseline(a, z)
             if nd:  # no vehicle events can exist: a typical 0 would be a claim, so no cell has a value
                 base = {**base, "all": [[None] * 24 for _ in range(7)]}
@@ -853,14 +867,17 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             counts = c.synthetic_counts(since, exclude=CROSSED, zones=zones)  # a passage is no visit
             every = c.synthetic_counts(since, zones=zones)
             passages = {k: every[k] - counts[k] for k in counts}
-            weather_counts = c.synthetic_counts(since, "weather.")
-            total = {k: every[k] + weather_counts[k] for k in counts}  # rain from the other kind skews the comparison
+            total = every
+            if weather is not None:  # rain from the other kind skews the comparison
+                weather_counts = c.synthetic_counts(since, "weather.")
+                total = {k: every[k] + weather_counts[k] for k in counts}
             at_lines = lines_json(seen, z, c)
             if any("gone" in line for line in at_lines.values()):  # the list of the cameras can be behind their reports
                 reported = {x["line"] for x in current_lines(c)}
                 for line in reported & at_lines.keys():
                     at_lines[line].pop("gone", None)
-            return {
+            covered = coverage_json(seen, z)
+            answer = {
                 "timezone": str(z),
                 "source": source,
                 **limited(who),
@@ -870,7 +887,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 "departures_by_day": departures,
                 "arrivals_by_week": weekly(daily, counted_again(evs, daily, z)),
                 "departures_by_week": weekly(departures, counted_again(evs, departures, z, "vision.vehicle.exited")),
-                "weather": weather,
+                **({} if weather is None else {"weather": weather}),
                 "zones": zone_counts(evs),
                 **({"lines": at_lines} if at_lines else {}),
                 "heatmap": hour_of_week_heatmap(evs, tz=z),
@@ -884,13 +901,14 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 "outage_rule": f"{RULE} {LEFT_OUT_RULE}",
                 "anomalies": [] if nd else detect_anomalies(daily, incomplete_days=skip, wet_days=a["strata"]),
                 "incomplete_days": sorted(skip & set(daily)),
-                "coverage": coverage_json(seen, z),
+                "coverage": covered,
             }
+            return known_only(seen, z, answer, covered) if isinstance(zones, Places) else answer
 
     @app.get("/api/digest")
     def digest(tz_override: str | None = Query(None, alias="tz"), hours: int = Query(24, ge=1, le=72),
                source: str = Query("all", pattern="^(all|real|simulated)$"),
-               who=Depends(viewer_or_token), c: CoreService = Depends(core)):
+               who=Depends(figure_reader), c: CoreService = Depends(core)):
         """The last `hours` complete local hours (default a day): arrivals, typical stay, unusual hours with the
         expected range, hours that were not watched throughout, sensors with gaps. Computed on each request,
         from fixed templates; nothing is sent anywhere. Experimental: not checked on real data."""
@@ -899,24 +917,35 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             zones = allowed(c, who)["zones"]
             a = analysis(c, window_for(who, c, DIGEST_HISTORY_DAYS), z, syn, zones, by_hour(who))
             seen = a["seen"]
-            nd = needs_detector(c, syn)
+            nd = needs_detector(c, syn, zones, seen.coverage)
+            end = hour_floor(a["now"], z)
+            watched = coverage(c, end - timedelta(hours=hours), end, a["now"], seen.scope)
             out = (not_measured_digest(z, now=a["now"], hours=hours) if nd else
                    build_digest(seen.events, z, now=a["now"], site=seen.coverage.site, sensors=seen.coverage.sensors,
-                                losses=seen.coverage.losses, hours=hours,
+                                losses=seen.coverage.losses, hours=hours, limited=isinstance(zones, Places),
+                                unseen=watched.unseen(), no_zone=watched.no_zone(),
                                 first_day=date.fromisoformat(min(seen.daily)) if seen.daily else None))
             out["lines"] = [said_to(who["role"], line) for line in out["lines"]]
-            period = [parse_ts(out["window"][edge]) for edge in ("start", "end")]
             counts = c.synthetic_counts(a["since"], exclude=CROSSED, zones=zones)
-            watched = coverage(c, *period, a["now"], seen.scope)
             out["lines"] += view_lines(watched.notes, z, by_hour=watched.by_hour)
+            if isinstance(zones, Places):  # as in the summary: a 0 only where it is known to be one
+                starts = [parse_ts(h["start"]) for h in out["hours"]]
+                times = watched.over([(format_ts(at), at, at + timedelta(hours=1)) for at in starts])
+                out["hours"] = [h if h["count"] or times[h["start"]].some else {**h, "count": None}
+                                for h in out["hours"]]
+                if not out["camera_report_hours"]:
+                    out |= {k: out[k] or None for k in ("arrivals", "visits")}
             return {"source": source, **limited(who),
                     "provenance": {**counts, "mixed": bool(counts["real"] and counts["simulated"])},
                     "experimental": True, "needs_detector": nd, **out, "coverage": watched.as_json()}
 
-    def progress_of(c: CoreService, a: dict, z: ZoneInfo, syn: bool | None) -> dict:
+    def progress_of(c: CoreService, a: dict, z: ZoneInfo, syn: bool | None,
+                    zones: tuple | Places | None = None) -> dict:
+        seen = a["seen"].coverage
         return learning_progress(daily=a["seen"].daily, skip=a["seen"].skip, baseline=baseline(a, z),
                                  weather=a["weather"], today=a["now"].astimezone(z).date(), tz=z,
-                                 needs_detector=needs_detector(c, syn), real_only=syn is False)
+                                 needs_detector=needs_detector(c, syn, zones, seen), real_only=syn is False,
+                                 not_shown=seen.unseen(now=True), no_zone=seen.no_zone(now=True))
 
     def progress_for(c: CoreService) -> dict:
         """What the metrics read: real data only, the card's default window."""
@@ -926,25 +955,29 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.get("/api/progress")
     def progress(days: int = Query(35, ge=1, le=400), tz_override: str | None = Query(None, alias="tz"),
                  source: str = Query("all", pattern="^(all|real|simulated)$"),
-                 who=Depends(viewer_or_token), c: CoreService = Depends(core)):
+                 who=Depends(figure_reader), c: CoreService = Depends(core)):
         """How much history the anomaly baseline, the hour-of-week baseline and the rain comparison have, against
         what each needs, and when each is expected to start. Fixed-template texts only."""
         z, syn = zone_for(who, tz_override), SOURCES[source]
         with c.snapshot():
             zones = allowed(c, who)["zones"]
             a = analysis(c, window_for(who, c, days), z, syn, zones, by_hour(who))
-            out = progress_of(c, a, z, syn)
+            out = progress_of(c, a, z, syn, zones)
             out["features"] = [{**f, "text": said_to(who["role"], f["text"])} for f in out["features"]]
             counts = c.synthetic_counts(a["since"], exclude=CROSSED, zones=zones)
-            weather_counts = c.synthetic_counts(a["since"], "weather.")
-            total = {k: counts[k] + weather_counts[k] for k in counts}  # as in the summary
+            total = counts
+            if a["weather"] is not None:  # as in the summary
+                weather_counts = c.synthetic_counts(a["since"], "weather.")
+                total = {k: counts[k] + weather_counts[k] for k in counts}
         return {"timezone": str(z), "source": source, "window_days": days,
                 "provenance": {**counts, "mixed": bool(total["real"] and total["simulated"])}, **out}
 
     @app.get("/api/first-run")
-    def first_run(who=Depends(viewer), c: CoreService = Depends(core)):
+    def first_run(who=Depends(anybody), c: CoreService = Depends(core)):
         """Whether the sensors now reporting are simulated, real or both, and the next step. The dashboard turns
-        `state` and `next_step` into fixed texts; a silent sensor is not counted (it may have been replaced)."""
+        `state` and `next_step` into fixed texts; a silent sensor is not counted (it may have been replaced). For a
+        limited account these are the sensors of its places, and there is no step: `unknown` if some of it cannot be
+        shown, and None for a 0 then."""
         may = allowed(c, who)
         status = c.sensor_status(reference(c), **may)  # once: a second call could differ only by a clock tick
         live = [v for v in status.values() if not v["stale"]]
@@ -955,8 +988,13 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         step = {"empty": "start_edge", "silent": "check_edge", "simulated": "enable_real",
                 "mixed": "finish_switching", "real": "none"}[state]
         counts = c.synthetic_counts(window(c, 24), "", **may)
-        return {"state": state, "next_step": step, "sensors": {"simulated": simulated, "real": len(live) - simulated},
-                "events_24h": counts}
+        sensors = {"simulated": simulated, "real": len(live) - simulated}
+        if isinstance(may["zones"], Places):
+            step = "none"
+            if may["zones"].missing:
+                state = state if state in ("simulated", "mixed") else "unknown"
+                sensors, counts = ({k: n or None for k, n in of.items()} for of in (sensors, counts))
+        return {"state": state, "next_step": step, "sensors": sensors, "events_24h": counts}
 
     @app.get("/api/setup")
     def setup(tz_override: str | None = Query(None, alias="tz"), who=Depends(admin), c: CoreService = Depends(core)):
@@ -1909,7 +1947,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.get("/api/report")
     def report(since: Day, until: Day, by: str = Query("day", pattern="^(day|week)$"),
                source: str = Query("real", pattern="^(real|simulated)$"),
-               tz_override: str | None = Query(None, alias="tz"), who=Depends(viewer_or_token),
+               tz_override: str | None = Query(None, alias="tz"), who=Depends(figure_reader),
                c: CoreService = Depends(core)):
         """A CSV file of the visits in each day or ISO week from the day `since` up to the day `until`, which is not
         in it: a row for the site, one for each zone and one for each line, with what was watched (ADR-0029). Weeks are

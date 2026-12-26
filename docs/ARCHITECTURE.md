@@ -1321,7 +1321,7 @@ dashboard's export begins with the coverage rows unless a person unticks the box
 
 7. *Viewers.*
    - Judged by the same health reports as for others. No time of receipt is shown: where one is the limit, it is rounded to the hour (`known_from`, and the beginning of a camera of which nothing came live). But receipts decide `clock`, `expired` and part of `deleted`. Nothing depends on `node.status` or on lost events.
-   - Reasons a viewer may read: `failed`, `off`, `restarted`, `silent`, `not_heard`, `expired`, `motion_only`, `no_camera`, `not_shown`. Any other is `other`. For `refused` a viewer therefore learns at most that something was amiss with that camera on that day.
+   - Reasons a viewer may read: `failed`, `off`, `restarted`, `silent`, `not_heard`, `expired`, `motion_only`, `no_camera`, `not_shown`. `place_not_shown` only for an account limited to places (ADR-0041). Any other is `other`. For `refused` a viewer therefore learns at most that something was amiss with that camera on that day.
    - *Zones:* the coverage of a zone is that of the cameras that show it to the viewer now. Which cameras named it earlier is left out completely, so a zone that was masked for a day looks the same as one that never was. `changes_from` and `zones` are null, and `changes` holds only when a camera first reported, was removed or returned. The page says, always and to every viewer, that zone changes are shown to operators only and that the figures cover what this account may see.
    - *What is a camera* must not follow from an event in a zone that is not shown: until it has described itself, a camera is judged for a viewer by its name and by the events they may see. A deletion that removed nothing counts for a viewer like any other, or it would tell whether there had been an event.
    - *`not_shown`:* a camera without a health report for 7 days (or as long as short-term data is kept, if that is less) no longer shows its zones to viewers, so its earlier events are missing from their figures. For a viewer all its time is `not_shown`. This is decided from health reports alone. A camera that reports, with every zone masked or without zones, is judged like any other: the server cannot tell the two apart, and must not hint at it.
@@ -2360,7 +2360,7 @@ documentation says that a tmpfs hides what the image has in that folder, and not
 
 ### ADR-0041: An account can be limited to places, and every route is shut to it unless it is opened
 
-**Accepted** (2026-12-25), built in part, experimental: `signalweave_api/places.py`, `Places` in core's `service.py`. Of the views only the History is open so far.
+**Accepted** (2026-12-25), built in part, experimental: `signalweave_api/places.py`, `Places` in core's `service.py`. Open are Overview, Activity (with the report) and History.
 
 **Context.** Every viewer sees every zone that is not masked. A guest or a helper should see the gate and nothing else, "on every route and in every export".
 The filter for viewers is not enough for that: it lets pass what names no zone (radio, GPS, weather, health), and the coverage names every camera. Tried with two installs that differ only in
@@ -2379,6 +2379,9 @@ what was not given, 16 of 18 viewer requests gave different answers with only th
    A sensor that never said what it is makes the list "not certain". It is judged by its reports and by what it sent in these places, and not by core's list, which goes by everything it sent. If an admin marked such a one as removed, that does not count here.
    For an ordinary viewer too, its kind no longer goes by events in zones that viewers are not shown: a list that was complete can then be "not certain". Operators see no difference. A cache cannot take it for a viewer's answer with the same zones.
 5. *What cannot be shown is said.* If a place that was given is not shown now, the list is "not certain", not complete. The page says how many were given and how many cannot be shown.
+   A count over it has the reason `place_not_shown` for all of the period, and nobody counts as watching (`some_s` is 0), whatever the other cameras did. A count of 0 is then `null`, or an empty cell in the report. No day or hour is judged or learned from, and the progress card gives no date.
+   Visits are at zones only, so a line or a door that cannot be shown leaves the count of them alone, and only the list and its own figure are not certain. That needs a record that it was a line at that time, or a sensor that is certainly no camera; else it counts as a zone.
+   For these accounts a 0 is `null` too for a time in which nobody is known to have watched; others get the 0 and the coverage beside it, as before. For *vehicles present* that time is now. `provenance` says what the answer is made of, so it keeps its 0.
 6. *An older version must not let the account in.* It would ignore the new tables and show everything. So the stored password hash is inverted, byte for byte, and the session is stored under another key: the
    older version answers 401 and leaves everything as it is. **The seal is against an older program's ignorance, and not against a person who has the file**, who can invert it back. It is
    reversible so that ending the limit gives the account back with the same password.
@@ -2387,6 +2390,21 @@ what was not given, 16 of 18 viewer requests gave different answers with only th
    If that row is lost and the account had no places, nothing shows the damage: nobody can sign in, but `add NAME` then makes an ordinary viewer.
    What an admin changes is one transaction, and it ends the sessions of the account. The command, the account list and the audit log (`auth.shut`) name an account that is shut.
 8. *Only what viewers are shown now can be given*, so that a typing mistake does not wait for a zone of that name. Changes to accounts and places made with the command are in the audit log.
+
+9. *What is open*, each with `allowed` before anything is counted, never a filter over a finished answer: `/api/events`, `/api/history`, `/history/choices`, `/api/summary`, `/api/digest`, `/api/progress`,
+   `/api/first-run`, `/api/report`, `/api/me`, `/api/range` and the account's own sign-in. Everything else is refused: sensors and their timeline, the list of problems, alerts, radio, `/api/privacy`, tokens, and all that operators and admins have.
+   - Totals are of the places. In the report the row `site` is that total, and `figures` says `places`. The page calls it "all your places".
+   - Visits are missed only by a camera of which the account has a zone. One of which it has only a line counts for that line alone.
+     This goes by time: while all that was given of a camera were lines, it can miss no visit and is not in the total, and while nothing given was a zone, the total is not known and never 0. So the total says at any time what follows from the zones alone, whatever period is asked for. In an hour of the digest of which only a part is known to be watched, the number stays and is marked `incomplete`, also when it is 0; it is left out only if nothing of the hour is known to be watched.
+     What a name was is told by the descriptions of its camera, and by a visit that was seen there. The figures of the zone and of the line of that name are each "not certain" while it was the other. Between two descriptions that differ, both are: for the hour before the second, or for as long as the camera was not heard before that. Then the total is not certain either.
+     While its camera did not name it, it counts as what it was before, so that the account does not learn when it was masked. A change is therefore told as of the next description that names it.
+     If it was masked for all of the time in which it was a line (or a zone), no description says that it ever was one, and the answers are as if it had not been. They then differ from those without the mask, but do not say why.
+     Of a sensor that never said what it is, its own reports of the place tell what it was. The first of them speaks for the time before, back to where such reports are kept from (that goes by the settings, and not by the place, so a mask at the start does not show). For the time before that, if the sensor was heard then, it is "not certain". If the name changed from one to the other while it was masked, and only reports older than that reach still tell of the first, then the answers for the masked time change when the clean-up takes these reports: before it nobody is known to have watched there, after it the later kind speaks for that time.
+   - An account of whose places none is a zone now is told that no visits are counted for it, in the digest and the progress card, and not since when or until when to wait.
+   - *Vehicles present* and *sensors reporting* go by the health reports of the cameras and contacts of the places as well: a camera that failed or started anew says nothing of who is still there. No other health report is read, and none is shown.
+   - Whether a vehicle detector is missing goes by the cameras of the zones among the places. If one that may be a zone is not shown now, it is not known.
+   - Nothing of the weather: no wet or dry days, no comparison, and a simulated weather station does not make the data "mixed".
+   - `first-run` names no next step. Its state is `unknown` if a place is not shown and nothing simulated is known.
 
 **Owner to confirm**
 
@@ -2397,7 +2415,7 @@ what was not given, 16 of 18 viewer requests gave different answers with only th
 | 3 | A zone redrawn, or used for another place, under the same name | is still shown, its old events too. An editor warning is to come |
 | 4 | Limited people cannot sign in while an older version runs | yes; otherwise they would see everything |
 | 5 | No weather, radio or list of problems for them | yes: they are about the site, not about a place |
-| 6 | Start with the History only | yes: the rest is refused, so the promise holds already |
+| 6 | Start with the History only | done: Overview, Activity and the report followed |
 | 7 | Alerts and API tokens by place | when somebody asks for it |
 | 8 | "Site" | one server is one site. Two groups that must not know of each other get two servers |
 

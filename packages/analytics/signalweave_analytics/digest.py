@@ -128,9 +128,11 @@ def _no_gap(losses: Sequence[Mapping[str, Any]]) -> str:
 def build_digest(events: list[Ev], tz: tzinfo, *, now: datetime, site: Sequence[SiteStretch],
                  sensors: Mapping[tuple[str, str], Sequence[Stretch]], first_day: date | None,
                  losses: Sequence[Mapping[str, Any]] = (), hours: int = 24, min_days: int = 3,
-                 threshold: float = 3.5) -> dict[str, Any]:
+                 threshold: float = 3.5, limited: bool = False, unseen: bool = False,
+                 no_zone: bool = False) -> dict[str, Any]:
     """The summary of the last `hours` complete local hours. `events`: vision events from at least the history window;
-    `site` and `sensors` ((node, sensor) -> stretches): what was watched in that time, all together and each."""
+    `site` and `sensors` ((node, sensor) -> stretches): what was watched in that time, all together and each.
+    `limited`: for an account that sees only some places (ADR-0041); `unseen` and `no_zone` as in core's `Coverage`."""
     end = hour_floor(now, tz)
     start = end - hours * HOUR
     report = hour_report(events, tz, start=start, hours=hours, spans=unwatched(site), first_day=first_day,
@@ -152,13 +154,19 @@ def build_digest(events: list[Ev], tz: tzinfo, *, now: datetime, site: Sequence[
     high = sum(h["status"] == "unusual_high" for h in unusual)
     period = f"the {hours} hours from {moment(start, tz)} to {moment(end, tz)}"
     lines = [f"Arrivals: {arrivals} in {period}." if arrivals or watched_hours else
-             f"Arrivals: not known for {period}: no camera is known to have been watching."]
+             f"Arrivals: not counted for {period}: this account was given no zone, and only there visits are counted."
+             if no_zone else f"Arrivals: not known for {period}: " + (
+                 "a place cannot be shown." if unseen else "no camera is known to have been watching.")]
+    if unseen:
+        lines.append("A place that this account was given cannot be shown now, so nothing here is complete.")
     lines.append(f"Typical stay: {round(median(dwell) / 60, 1)} minutes over {len(dwell)} visits." if dwell
                  else "Typical stay: no completed visit to time.")
-    lines.append("Unusual hours: none." if not unusual else
+    lines.append(f"Unusual hours: {'not known' if limited and not watched_hours else 'none'}." if not unusual else
                  f"Unusual hours: {len(unusual)} ({high} busier, {len(unusual) - high} quieter than usual).")
-    lines.append(f"Hours not judged because not every camera is known to have been watching: {counts['incomplete']}. "
-                 "They are left out of the typical values." if counts["incomplete"] else _no_gap(losses))
+    if not no_zone:
+        lines.append("Hours not judged because not every camera is known to have been watching: "
+                     f"{counts['incomplete']}. They are left out of the typical values." if counts["incomplete"]
+                     else _no_gap(losses))
     if counts["insufficient_data"]:
         lines.append(f"Hours with too little history to judge: {counts['insufficient_data']}.")
     if gaps:

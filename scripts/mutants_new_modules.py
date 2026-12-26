@@ -64,8 +64,9 @@ TARGETS: dict[str, Target] = {
     "exporting": Target("apps/api/signalweave_api/exporting.py",
                         ("tests/test_event_history.py", "tests/test_event_export_large.py", "tests/test_reports.py")),
     "reports": Target("apps/core/signalweave_core/arrivals.py",
-                      ("tests/test_reports.py", "tests/test_lines_api.py", "tests/test_lines.py"),
-                      ("periods", "totals", "_in_parts")),
+                      ("tests/test_reports.py", "tests/test_lines_api.py", "tests/test_lines.py",
+                       "tests/test_place_limits.py"),
+                      ("periods", "totals", "_in_parts", "known_only")),
     "report_counts": Target("packages/analytics/signalweave_analytics/metrics.py", ("tests/test_reports.py",),
                             ("visits_by_day", "week_of", "weekly", "counted_again")),
     "restart_guard": Target("apps/edge/signalweave_edge/restart_guard.py",
@@ -75,7 +76,7 @@ TARGETS: dict[str, Target] = {
                        ("tests/test_lines.py", "tests/test_gaps_coverage.py", "tests/test_coverage.py",
                         "tests/test_coverage_viewer.py",
                         "tests/test_arrivals.py", "tests/test_coverage_shown.py", "tests/test_coverage_agree.py",
-                        "tests/test_reports.py")),
+                        "tests/test_reports.py", "tests/test_place_limits.py")),
     "cameras": Target("apps/core/signalweave_core/cameras.py",
                       ("tests/test_lines.py", "tests/test_gaps_coverage.py", "tests/test_cameras.py",
                        "tests/test_node_care_api.py",
@@ -768,10 +769,30 @@ EQUIVALENT: dict[str, str] = {
         "it only saves the query: the days would be of time before the period, or none are found",
     "coverage:_Reader._vehicle_days:cmp:s.history.began <= max(self.since, s.expected.spans[0][0])#1":
         "it only saves the query: the days would be of time before the period, or none are found",
+    **{f"coverage:_Reader.{name}:const:64#1": "no name of a zone or a line is longer than 32"
+       for name in ("_not_shown", "_turns.find", "_of")},
+    **{f"coverage:Coverage.{name}:{what}#1":
+       "what a place was last, it is for ever after, so a moment more or less of the end of the period is the same"
+       for name in ("unseen", "no_zone") for what in ("const:1", "arith:self.until - timedelta(microseconds=1)")},
+    "coverage:_Reader._turns.find:cmp:parse_ts(entry['expected'][0][0]) < history.began#1":
+        "expected from the moment at which the records begin: there is no time before them",
+    "coverage:_Reader._doubtful_from.find:cmp:since - parse_ts(last) > GAP#1":
+        "a silence of exactly GAP: either is an answer",
+    "coverage:_Reader._doubtful_from:const:2#1":
+        "the name of what is remembered: with the zone in it, it is only looked up once more",
+    "coverage:_Reader._never.find:cmp:at < end#1":
+        "it adds a moment, and a moment has no length",
+    "coverage:_Reader._turns_reported:cmp:parse_ts(heard) >= kept#1":
+        "first heard at the moment from which the reports are kept: it was expected at no time before that",
+    "coverage:_Reader._turns_reported:cmp:at <= kept#1":
+        "a turn at the very moment from which the reports are kept: what came before it lasts no time",
+    **{f"coverage:_Reader._seen_within:{what}#1":
+       "it only saves the query, which finds the same" for what in (
+           "cmp:first >= start", "cmp:first < end", "bool:first < end and last >= start")},
+    **{f"coverage:_Reader._seen_within:cmp:{what}#1":
+       "a visit at the very moment of the change belongs to either time" for what in ("last < end", "last >= start")},
     "coverage:_Reader._vehicles:cmp:first < end#1":
         "it adds a moment, and a moment has no length",
-    "coverage:_Reader._site:cmp:self.since < self.until#1":
-        "`lay_over` gives nothing for a period of no length",
     "coverage:_Reader._changes:cmp:end < LAST#1":
         "the year 9999 is after every period, so `add` leaves it out",
     "cameras:_vehicle_days:const:10#1":

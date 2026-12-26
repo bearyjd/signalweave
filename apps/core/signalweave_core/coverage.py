@@ -53,6 +53,7 @@ from .cameras import LIVE, OPERATING, named
 from .service import DEFAULT_RETENTION, RETENTION_CAP, CoreService, Places, _in_zones, _without, sort_key
 
 Key = tuple[str, str]  # (node, sensor), as the audit log names them
+Place = tuple[str, str, str]  # (node, sensor, zone or line)
 Span = tuple[datetime, datetime]
 FIRST, LAST = (at.replace(tzinfo=timezone.utc) for at in (datetime.min, datetime.max))
 DAY = timedelta(days=1)
@@ -61,10 +62,12 @@ BEGUN = "begun"  # and here it was started
 MOVED_AGO = timedelta(days=7)  # so long before a view was taken as right the camera may have been moved
 DUE = timedelta(hours=1)  # a sensor describes itself this often
 STRONG = ("expired", "deleted", "refused", "clock")  # these come before every other reason
-FOR_VIEWERS = ("failed", "off", "restarted", "silent", "not_heard", "expired", "motion_only", "no_camera", "not_shown")
+FOR_VIEWERS = ("failed", "off", "restarted", "silent", "not_heard", "expired", "motion_only", "no_camera", "not_shown",
+               "place_not_shown")
 # what the figures count: vehicles, and the visits to each zone. A passage at a line is none (see `counts`)
 COUNTED = ("vision.vehicle.", "vision.person.", "vision.animal.", "vision.package.")
 CROSSED = tuple(t for t in sorted(EVENT_TYPES) if crossing_of(t))
+SEEN_AT = {"line": CROSSED, "zone": tuple(t for t in sorted(EVENT_TYPES) if t.startswith(COUNTED) and t not in CROSSED)}
 VEHICLE = ("vision.vehicle.entered", "vision.vehicle.exited")
 OTHER_KINDS = tuple(t for t in sorted(EVENT_TYPES) if t.startswith(("vision.person.", "vision.animal.",
                                                                     "vision.package.")))
@@ -392,6 +395,9 @@ class Coverage:
     by_hour: bool = False  # `notes` are by whole hours
     lines_now: frozenset[str] = frozenset()  # what the cameras last reported, a silent one too; none for a viewer
     no_vehicles: bool = False  # with `any_kind`: a camera of these can tell no vehicle, for some of the time
+    # when something that belongs to this was given to a limited account and cannot be shown now
+    not_shown: Spans = field(default_factory=Spans)
+    zoned: Spans | None = None  # when something that it was given may have been a zone; None: this is not about that
 
     def over(self, periods: Iterable[tuple[Hashable, datetime, datetime]]) -> dict[Hashable, Times]:
         return over(self.site, periods)
@@ -437,6 +443,15 @@ class Coverage:
     @cached_property
     def times(self) -> Times:
         return self.over([("all", self.since, self.until)])["all"]
+
+    def unseen(self, *, now: bool = False) -> bool:
+        """`now`: at the end of the period, and not at any time in it."""
+        return self.not_shown.hits(self.until - timedelta(microseconds=1) if now else self.since, self.until)
+
+    def no_zone(self, *, now: bool = False) -> bool:
+        """This is of visits, and nothing that a limited account was given is a zone."""
+        return self.zoned is not None and not self.unseen(now=now) and not self.zoned.hits(
+            self.until - timedelta(microseconds=1) if now else self.since, self.until)
 
     @property
     def state_now(self) -> str | None:
@@ -600,6 +615,11 @@ class _Reader:
         self.names: dict[Key, Key] = {named(*pair): pair for pair in self._once(("sensors",), core._sensors)
                                       if not (self.viewer and pair[0] in self.forgotten)}
         self.listed = cameras.load(core)
+        self.kept_from = self._once(("kept", self.viewer), lambda: _kept_from(self.core, self.now, self.viewer))
+        # before `_only_those_of`: a place that cannot be shown now may be of a sensor that has no other
+        # Whether one that never said what it is stands on the list goes by all that it sent, so it is none of these
+        self.entries = {key: e for e in (self.listed or {"cameras": []})["cameras"]
+                        if e["setup"] and (key := (e["node"], e["sensor"])) in self.names}
         if self.limited:
             self._only_those_of(scope.viewer_zones)
         self.found: dict[Key, _Sensor] = {}
@@ -611,7 +631,8 @@ class _Reader:
         """Every other sensor is as if it had never been there. The list of cameras counts as full only for one of these
         that is missing from it. Whether a sensor that never described itself is on the list goes by all that it sent,
         so it is not looked up there."""
-        mine = {place[:2] for place in places}
+        # a visit is never at a line, so a camera of which these were only lines all the time cannot have missed one
+        mine = {place[:2] for place in places if self.what != "zone" or self._was(place, "zone")}
         self.names = {key: pair for key, pair in self.names.items() if pair in mine}
         if self.listed:
             listed = [e for e in self.listed["cameras"] if (e["node"], e["sensor"]) in {named(*pair) for pair in mine}]
@@ -625,12 +646,170 @@ class _Reader:
                                     for key, kind in kinds.items() if kind == "unknown"))
             self.listed = {"cameras": listed, "full": full}
 
-    def _some_not_shown(self, zone: str | None) -> bool:
-        """Whether a place of a limited account that this is about cannot be shown now. A count without it is not
-        complete, and must not look so."""
-        return self.limited and any(
-            zone in (None, redact(place)[:64]) and self._named_by_filter(named(node, sensor))
-            for node, sensor, place in self.scope.viewer_zones.missing)
+    def _not_shown(self, zone: str | None) -> Spans:
+        """The time in which a place of a limited account that this is about cannot be shown now. A count without it is
+        not complete, and must not look so. A place that was certainly no zone then is missing in no count of visits."""
+        out: list[Span] = []
+        for place in self.scope.viewer_zones.missing if self.limited else ():
+            if zone in (None, redact(place[2])[:64]) and self._named_by_filter(named(*place[:2])):
+                if not self._of_visits():
+                    return Spans([(FIRST, LAST)])
+                out += () if self._is_contact(place) else _rest(self._never(place, "zone")).spans
+        return Spans(out)
+
+    # -- what a place of a limited account was ----------------------------------------------------------------
+    def _of_visits(self) -> bool:
+        """Whether nothing is counted but visits, which are at zones only: not at a line, nor at a door."""
+        return bool(self.scope.types) and all(t.startswith(COUNTED) for t in self.scope.types) and self.what == "zone"
+
+    def _is_contact(self, place: Place) -> bool:
+        """Whether its sensor is certainly no camera, by what it says of itself and what it sent there."""
+        pair = place[:2]
+        return self._once(("contact", place), lambda: cameras.kind(
+            self.core, *pair, cameras._simulated(self.core, *pair), *_in_zones(Places((place,))))) == "other"
+
+    def _turns(self, place: Place) -> list[tuple[datetime, str | None]]:
+        """What it was, a zone or a line, from when on, by the first description that says so. The first of these also
+        speaks for the time before, back to where the records begin. While its camera did not name it, it was what it
+        had been before: that it was masked for a while is not for a viewer, nor that this could not be told."""
+        def find() -> list[tuple[datetime, str | None]]:
+            lines = self._once(("lines",), lambda: cameras.line_names(self.core))
+            now = "line" if place in lines else "zone"
+            key, name = named(*place[:2]), redact(place[2])[:64]
+            entry = self.entries.get(key)
+            if not entry:
+                return self._turns_reported(place, now)
+            history = self._history(key, entry)
+            said = [(history.began, history.first), *((at, new) for _, at, new in history.changes)]
+            kinds = [(at, "zone" if name in setup["zones"] else "line") for at, setup in said
+                     if name in cameras.places(setup)]
+            out = [turn for i, turn in enumerate(kinds) if not i or turn[1] != kinds[i - 1][1]]
+            if not out:
+                return [(FIRST, now)]
+            # before the records it may have been either, if the camera was there
+            out[0] = (history.began if parse_ts(entry["expected"][0][0]) < history.began else FIRST, out[0][1])
+            if out[-1][1] != now and place in self.scope.viewer_zones:
+                out.append((parse_ts(entry["taken"]), now))  # the records are some minutes behind what it reports
+            return out
+        return self._once(("turns", place), find)
+
+    def _turns_reported(self, place: Place, now: str) -> list[tuple[datetime, str | None]]:
+        """Of a sensor that never said what it is, core has no record. What it reported of this place tells it, and
+        nothing else that it sent. The first of these also speaks for the time before, back to where they are kept from:
+        that goes by the settings, so it is the same if the place was masked at first. If the sensor was heard earlier
+        than that, nothing tells what the place was then: None."""
+        def find() -> dict[Place, list[tuple[datetime, str]]]:
+            only, names = _in_zones(tuple(p for p in (*self.scope.viewer_zones, *self.scope.viewer_zones.missing)
+                                          if named(*p[:2]) not in self.entries))
+            out: dict[Place, list[tuple[datetime, str]]] = {}
+            for node, sensor, zone, ts, kind in self.core.db.execute(
+                    "SELECT node_id, sensor_id, zone, ts, event_type FROM events WHERE event_type IN "
+                    f"('sensor.lines', 'sensor.zones') AND zone IS NOT NULL{only} ORDER BY ts, rowid", names):
+                turns = out.setdefault((node, sensor, zone), [])
+                was = "line" if kind == "sensor.lines" else "zone"
+                if not turns or turns[-1][1] != was:
+                    turns.append((parse_ts(ts), was))
+            return out
+        turns = self._once(("reported",), find).get(place)
+        if not turns:
+            return [(FIRST, now)]
+        (heard,) = self.core.db.execute("SELECT MIN(ts) FROM events WHERE event_type='sensor.health' AND node_id=? AND "
+                                        "sensor_id=?", place[:2]).fetchone()
+        kept, _ = self._stored_from(("sensor.lines", "sensor.zones"))
+        if not heard or parse_ts(heard) >= kept:
+            return [(FIRST, turns[0][1]), *turns[1:]]
+        old = sum(at <= kept for at, _ in turns) or 1  # some may wait for the next sweep
+        return [(FIRST, None), (kept, turns[old - 1][1]), *turns[old:]]
+
+    def _doubtful_from(self, place: Place, at: datetime) -> datetime:
+        """From when on it may have been what a description at this time says: for as long as one takes, and for as long
+        as the camera had not been heard before."""
+        since = at - DUE
+
+        def find() -> datetime:
+            (last,) = self.core.db.execute(
+                "SELECT MAX(ts) FROM events WHERE event_type='sensor.health' AND node_id=? AND sensor_id=? AND ts<=?",
+                (*place[:2], sort_key(format_ts(since)))).fetchone()
+            return parse_ts(last) if last and since - parse_ts(last) > GAP else since
+        return self._once(("doubtful", place[:2], at), find)
+
+    def _never(self, place: Place, what: str) -> Spans:
+        """When it was certainly no zone (or no line), but the other. What was seen there tells more than the records: a
+        description that core could not read is in none."""
+        def find() -> Spans:
+            turns = self._turns(place)
+            ends = [self._doubtful_from(place, at) for at, _ in turns[1:]] + [LAST]
+            out = Spans((at, end) for (at, was), end in zip(turns, ends, strict=True)
+                        if was not in (what, None) and at < end)
+            wrong = [(seen[0] - DUE, seen[1] + DUE) for a, b in out.clipped(self.since, self.until)
+                     if (seen := self._seen_within(place, what, a, b))]
+            return _rest(_rest(out), Spans(wrong)) if wrong else out
+        return self._once(("never", place, what), find)
+
+    def _seen_within(self, place: Place, what: str, start: datetime, end: datetime) -> Span | None:
+        """The first and the last visit (or passage) there in this time. Only a day that is not all within it is asked
+        for again: what was seen earlier or later on that day tells nothing of this time."""
+        seen: list[datetime] = []
+        for first, last in self._seen_at(what).get(place, ()):
+            if first >= start and last < end:
+                seen += first, last
+            elif first < end and last >= start:
+                kinds = SEEN_AT[what]
+                row = self.core.db.execute(
+                    f"SELECT MIN(ts), MAX(ts) FROM events WHERE event_type IN ({', '.join('?' * len(kinds))}) "
+                    "AND ts>=? AND ts<? AND node_id||''=? AND sensor_id||''=? AND zone=?",
+                    (*kinds, *(sort_key(format_ts(at)) for at in (max(first, start), min(last, end))), *place)
+                ).fetchone()
+                seen += (parse_ts(ts) for ts in row if ts)
+        return (min(seen), max(seen)) if seen else None
+
+    def _seen_at(self, what: str) -> dict[Place, list[Span]]:
+        """The first and the last visit (or passage) of each day of the period in each of the places that are shown, if
+        it was ever anything else."""
+        def find() -> dict[Place, list[Span]]:
+            only, names = _in_zones(Places(tuple(
+                p for p in self.scope.viewer_zones if any(was not in (what, None) for _, was in self._turns(p)))))
+            kinds = SEEN_AT[what]
+            out: dict[Place, list[Span]] = {}
+            for node, sensor, zone, first, last in self.core.db.execute(
+                    f"SELECT node_id, sensor_id, zone, MIN(ts), MAX(ts) FROM events WHERE event_type IN "
+                    f"({', '.join('?' * len(kinds))}) AND ts>=? AND ts<=?{only} "
+                    "GROUP BY node_id, sensor_id, zone, substr(ts, 1, 10)",
+                    (*kinds, *(sort_key(format_ts(at)) for at in (self.since, self.until)), *names)):
+                out.setdefault((node, sensor, zone), []).append((parse_ts(first), parse_ts(last)))
+            return out
+        return self._once(("seen", what), find)
+
+    def _was(self, place: Place, what: str) -> bool:
+        """Whether it was, or may have been, a zone (or a line) at any time of the period in which its camera was
+        expected."""
+        entry, maybe = self.entries.get(named(*place[:2])), _rest(self._never(place, what))
+        return any(maybe.hits(a, b) for a, b in (
+            self._expected_in(entry) if entry else Spans([(FIRST, LAST)])).clipped(self.since, self.until))
+
+    def _had(self, key: Key, zone: str | None) -> Spans:
+        """`_names_zone` for a limited account, of the places that it was given: when one of them certainly was."""
+        return Spans(s for place in self._of(key, zone) for s in self._surely(place).spans)
+
+    def _surely(self, place: Place) -> Spans:
+        turns = self._turns(place)
+        begins = [FIRST, *(self._doubtful_from(place, at) for at, _ in turns[1:])]
+        ends = [at for at, _ in turns[1:]] + [LAST]
+        return _rest(Spans((a, b) for (_, was), a, b in zip(turns, begins, ends, strict=True) if was != self.what))
+
+    def _of(self, key: Key, zone: str | None) -> list[Place]:
+        return [p for p in self.scope.viewer_zones if named(*p[:2]) == key and zone in (None, redact(p[2])[:64])]
+
+    def _never_any(self, key: Key) -> Spans:
+        """When all that was given of this camera were certainly lines: then it can have missed no visit."""
+        return _rest(Spans(s for place in self._of(key, None) for s in _rest(self._never(place, "zone")).spans))
+
+    def _either(self, key: Key) -> Spans:
+        """When one of them may have been a zone or a line, beside one that certainly was a zone. The figure of the
+        first is not certain, so the total is not, though the camera watched."""
+        either = Spans(s for place in self._of(key, None)
+                       for s in _rest(self._surely(place), self._never(place, "zone")).spans)
+        return _rest(_rest(self._had(key, None)), _rest(either))
 
     def _once(self, key: tuple, make: Callable[[], Any]) -> Any:
         if key not in self.shared:
@@ -891,7 +1070,9 @@ class _Reader:
     def _shows(self, zone: str | None) -> set[Key]:
         """The cameras that show a viewer this zone or line (None: any line)."""
         places = self.scope.viewer_zones or ()
-        if self.what is not None:
+        if self.limited and self.what is not None:
+            places = [place for place in places if self._was(place, self.what)]
+        elif self.what is not None:
             lines = self._lines_shown()
             places = [place for place in places if (place in lines) == (self.what == "line")]
         return {named(n, s) for n, s, z in places if zone in (None, z)}
@@ -1002,6 +1183,9 @@ class _Reader:
             out = _say(out, before, UNKNOWN, "not_recorded", lambda why: why is None)
             out = _say(out, _rest(before, self._names_zone(s.history, zone)), UNKNOWN, "zone_not_reported",
                        lambda why: why not in STRONG)
+        elif self.limited and (self._asked(zone) or self.what == "zone") and self.what:
+            out = _say(out, _rest(self._had(s.key, zone)), UNKNOWN, "zone_not_reported",
+                       lambda why: why not in STRONG)
         if s.entry and s.entry["kind"] == "unknown":  # it may be no camera at all
             out = lay_over(out, Spans([(FIRST, LAST)]), "not_recorded")
         ended = self.log.ended.get(s.key, [])
@@ -1033,22 +1217,33 @@ class _Reader:
             there = {key: s for key, s in there.items()
                      if s.history is None or self._names_zone(s.history, zone).spans}
         parts = {key: self._stretches(s, zone) for key, s in there.items()}
-        if asked and not self.viewer:
+        if asked and (not self.viewer or self.limited and self.what):
             # a camera that no longer names the zone is missing only while no other one does
-            has = {key: Spans(x for a, b in self._names_zone(s.history, zone).spans for x in s.expected.clipped(a, b))
-                   for key, s in there.items() if s.history}
+            has = {key: Spans(x for a, b in (self._had(key, zone) if self.viewer else self._names_zone(
+                s.history, zone)).spans for x in s.expected.clipped(a, b)) for key, s in there.items() if s.history}
             for key, mine in has.items():
                 others = Spans(x for other, spans in has.items() if other != key for x in spans.spans)
                 unnamed = _rest(mine, Spans([(FIRST, there[key].history.began)]))
                 away = Spans(x for a, b in others.spans for x in unnamed.clipped(a, b))
                 parts[key] = _within(parts[key], _rest(away))
+        elif self.limited and self.what == "zone":  # the total, too, is of the time in which it could miss a visit
+            parts = {key: _within(stretches, _rest(self._never_any(key))) for key, stretches in parts.items()}
         parts = {key: stretches for key, stretches in parts.items() if stretches}
         layers: dict[Key | None, Sequence[Stretch]] = dict(parts)
-        if self._some_not_shown(zone) or self.of_cameras and (self.listed is None or self.listed["full"]):
-            why = "other" if self.viewer else "not_recorded"  # there may be cameras that are not on the list
-            layers[None] = lay_over([Stretch(self.since, self.until, UNKNOWN, why)], Spans([(FIRST, self.known_from)]),
-                                    "expired") if self.since < self.until else []
+        doubtful = Spans(x for key in parts for a, b in self._either(key).spans for x in there[key].expected.clipped(
+            a, b)) if self.limited and self.what == "zone" and not asked else Spans()
+        unseen, whole = self._not_shown(zone), Stretch(self.since, self.until, UNKNOWN, "place_not_shown")
+        blank = _within([whole], unseen)
+        if self.of_cameras and (self.listed is None or self.listed["full"]):
+            # there may be cameras that are not on the list
+            doubtful = Spans([(FIRST, LAST)])
+        blank += _within([whole._replace(reason="other" if self.viewer else "not_recorded")],
+                         _rest(unseen, _rest(doubtful)))
+        if blank:
+            layers[None] = lay_over(sorted(blank), Spans([(FIRST, self.known_from)]), "expired")
         site = combine(layers, self.since, self.until)
+        if unseen.spans:  # whatever the others watched, a count of 0 says nothing
+            site = joined(s._replace(some=s.some and not unseen.hits(s.start, s.end)) for s in site)
         # without a camera, what expired is no less gone
         site = [part for s in site for part in ([
             s._replace(start=a, end=b, missing=((None, UNKNOWN, why),))
@@ -1059,7 +1254,6 @@ class _Reader:
 
     # -- all of it ------------------------------------------------------------------------------------------
     def read(self) -> Coverage:
-        self.kept_from = self._once(("kept", self.viewer), lambda: _kept_from(self.core, self.now, self.viewer))
         self.health_from, _ = self._stored_from(("sensor.health",))
         self.known_from, exact = self._stored_from(LISTED if self.whole else self.scope.types)
         self.log = self._log_of(self.scope.types)
@@ -1087,7 +1281,14 @@ class _Reader:
         names = None if self.viewer else tuple(sorted({z for setup in setups for z in setup["zones"]}))
         shown = {place for place in self.scope.viewer_zones or () if named(*place[:2]) in there}
         lines = self._lines_shown() if self.viewer else set()
-        lined = {z for *_, z in shown & lines} if self.viewer else {z for x in setups for z in x.get(cameras.LINES, {})}
+        if self.limited:  # `there` is without a camera of which it has only lines
+            lined = {p[2] for p in self.scope.viewer_zones if self._was(p, "line")
+                     and self._named_by_filter(named(*p[:2]))}
+            lines = {p for p in lines if not self._was(p, "zone")}  # one that was a zone in this time is in both lists
+        elif self.viewer:
+            lined = {z for *_, z in shown & lines}
+        else:
+            lined = {z for x in setups for z in x.get(cameras.LINES, {})}
         cut = [s for s in there.values() if any(
             a < b for a, b in s.expected.clipped(self.since, min(s.known_from, self.until)))]
         known = max([self.known_from, *(s.known_from for s in cut)])
@@ -1102,7 +1303,9 @@ class _Reader:
             lines_now=frozenset() if self.viewer else frozenset(
                 line for s in self.found.values() if s.history and s.history.present
                 for line in s.history.present.get(cameras.LINES, {})),
-            no_vehicles=self.no_vehicles)
+            no_vehicles=self.no_vehicles, not_shown=self._not_shown(None),
+            zoned=Spans(s for p in self.scope.viewer_zones if not self._is_contact(p)
+                        for s in _rest(self._never(p, "zone")).spans) if self.limited and self._of_visits() else None)
 
     def _unsettled(self, s: _Sensor) -> list[Span]:
         """The time at the end of the period of which the node may still hold reports back."""

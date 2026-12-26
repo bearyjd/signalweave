@@ -785,10 +785,11 @@
   keep the prefix.
 - [x] Account changes made with the command (added, deleted, password, role, limited, places, unlimited) are in the audit log (`account.*`), if it can
   reach the events database. A restored accounts file is still compared by hand (docs/PI-OPERATIONS.md): an older version records none.
-- [ ] Accounts limited to places (ADR-0041): next Overview, Activity and the report; then a dialog for the admin and a warning in the zone editor before
+- [ ] Accounts limited to places (ADR-0041): next a dialog for the admin and a warning in the zone editor before
   a given name is used again; alerts and tokens by place when somebody asks. PostgreSQL: tests exist, see the pull request for what was run.
 - [ ] `needs_detector` in `/api/summary` looks at all cameras, also those that show a viewer no zone. To see it: one camera whose `sensor.adapter`
   says `vehicle_events: false` gives true; add a second one that can tell vehicles and whose zones are masked, and a viewer gets false.
+  An account limited to places is told of its own cameras only.
 - [ ] `/api/privacy` names a sensor and its node to a viewer once a consent has an end, also if no zone of it is shown. To see it:
   `POST /api/privacy/consent` for a sensor as admin, then `GET /api/privacy` as viewer. Decide whether that is meant.
 - [x] Losses at a node are shown to operators and admins as the advisory `events_lost` (and `spool_damaged`), with the number, until 7 days after the
