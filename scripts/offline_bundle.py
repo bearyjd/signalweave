@@ -476,7 +476,16 @@ podman-compose, and Python 3.11 or later.
        python3 scripts/signalweave_init.py --check --bundle ~/{name}
        python3 scripts/signalweave_init.py --node <name> --bundle ~/{name}
 
-   A server that has data cannot be updated or restored from a bundle yet.
+   A server that runs already, from an earlier bundle: first the folder, then the server. The backup it makes and the
+   way back are in the guide:
+
+       cd ~/signalweave
+       git fetch ~/{name}/source.bundle HEAD && git merge --ff-only FETCH_HEAD
+       python3 scripts/server_upkeep.py upgrade --bundle ~/{name}
+
+   A server from its backup, on a new computer, after the clone:
+
+       python3 scripts/server_upkeep.py restore <backup> --bundle ~/{name}
 """ * server
     return f"""SignalWeave without internet: {name}
 {needs}

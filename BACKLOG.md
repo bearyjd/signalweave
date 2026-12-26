@@ -1163,7 +1163,12 @@
   `tests/test_offline_pi.py`; `tests/test_offline_install.py` installs and updates for real in a sandbox without a network (amd64).
 - [x] The trials on a real Pi without a network are in `research/HARDWARE-BENCHMARKS.md` (prepared, never switched on).
 - [ ] On that Pi: switched on with a server.
-- [ ] The server's images in the bundle, `SW_PULL=never`, update and restore from it (the next parts of ROADMAP item 9).
+- [x] The server's images in the bundle, `SW_PULL=never`, update and restore from it (ADR-0040, `tests/test_offline_server.py`, `tests/test_offline_upgrade.py`; podman is simulated there).
+- [x] An update and a restore from a bundle with real images (2026-12-26, one amd64 computer, mosquitto 2.1.2 and 2.1.4; the older one started on the queue of the newer one).
+- [ ] The same on a computer without a network, as a script that anyone can run (the proof, ROADMAP item 9).
+- [ ] Three rare cases in which a message does not name the way that works (found with random orders on a simulated podman): a plain `upgrade` of a stopped server whose folder was moved, without
+  internet, gives only the start line (the `git checkout` helps); after a failed plain upgrade and an `image prune -a` the way back names the version before, whose broker is gone; and after `podman untag` of the
+  pinned name the setup command says `git checkout` although the folder is there already.
 - [ ] Owner decision: camera packages always in, as built (`--no-camera` leaves them out)?
 - [ ] Owner decision: `--wheels` refuses folders with other versions than the list, as built?
 - [ ] Owner decision: a signing key. Until then a bundle proves only what ADR-0039 says.

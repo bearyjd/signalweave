@@ -241,7 +241,12 @@ TARGETS: dict[str, Target] = {
                             "image_trouble", "feed")),
     "offline_upkeep": Target("scripts/server_upkeep.py", ("tests/test_offline_server.py",),
                              ("nothing_to_download", "go_online", "known_id", "local", "start_line", "chosen",
-                              "startable", "given_image", "keep_image")),
+                              "startable", "given_image", "keep_image", "broker_here")),
+    "offline_upgrade": Target("scripts/server_upkeep.py", ("tests/test_offline_upgrade.py",),
+                              ("keep_broker", "other_broker", "look_into", "not_backwards", "older_than_bundle", "load",
+                               "knows_schema", "from_the_bundle", "say_folder", "version_of", "which_bundle",
+                               "running_broker", "broker_word", "same_broker", "broker_of", "way_to_start",
+                               "pin", "have_broker", "left_broker", "other_than", "other_way")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
@@ -924,6 +929,12 @@ EQUIVALENT: dict[str, str] = {
     "offline_bundle:save:const:0#3": "any fixed date gives the same file each time",
     "offline_bundle:server_parts:const:600#1": "a slightly longer wait for git",
     "offline_bundle:server_parts:swap:save(server, dest / SERVER)#1": "two files that do not depend on each other",
+    "offline_upgrade:Upkeep.keep_broker:ret:return False#1": "None counts as no for the only caller that asks",
+    "offline_upgrade:Upkeep.left_broker:ret:return ''#1": "None is no name either: the callers ask with `if`",
+    "offline_upgrade:Upkeep.left_broker:ret:return ''#2": "None is no name either: the callers ask with `if`",
+    "offline_upgrade:Upkeep.same_broker:const:10#1": "a slightly longer wait for a broker that is healthy or not",
+    "offline_upgrade:Upkeep.from_the_bundle:swap:self.older_than_bundle(version, 'The server that runs')#1":
+        "two reasons to refuse, both before the first change",
 }
 
 # Survivors that are probably behaviour but that no test could be built for (said so, not hidden): they are reported

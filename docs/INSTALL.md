@@ -342,7 +342,7 @@ python3 scripts/server_upkeep.py upgrade
 python3 scripts/pi_deploy.py --host user@192.168.1.60 --node porch      # with --vision if it has a camera
 ```
 
-The server's upgrade makes a backup first and goes back by itself if the new version is not healthy. On the Pi your settings and
+Without internet: [from a bundle](#update-a-server-without-internet). The server's upgrade makes a backup first and goes back by itself if the new version is not healthy. On the Pi your settings and
 waiting events stay, the version before is kept for `rollback`, and older ones are deleted. A version from before the lines (ADR-0038) counts
 at none. When it next saves its settings it also loses the lines that the server sent, and that some were taken away: send them again after the
 next update. `rollback` names the cameras this is about. Running the command twice
@@ -388,6 +388,7 @@ scp user@192.168.1.60:.local/share/signalweave/porch/remote.json porch-remote.js
 The Pi starts by itself if `status` says so under "after a reboot". The server **does not**: sign in and run
 `python3 scripts/signalweave_init.py` again (with `--allow-public-bind` if the server listens on a public address or on `0.0.0.0`). It changes nothing and starts what is stopped. Nothing is lost meanwhile, because the
 nodes keep their events. There is [an example for starting it at boot](DEPLOYMENT.md#after-a-host-reboot), not tested yet.
+If the server went back after an [upgrade from a bundle](#update-a-server-without-internet), the command can say that the broker of this folder is not on this machine: do the `git checkout` that it gives, then run it again.
 
 ### Once in two years
 
@@ -555,9 +556,9 @@ between the two.
 
 ### A server without internet
 
-**Experimental.** For a **first install** on an amd64 (x86_64) computer with rootless podman. What was tried: the images of a bundle were made, loaded into
-an empty podman and given their names, on one computer. A start on a computer without a network was not tried yet. **A server cannot be updated or restored from
-a bundle yet.** That needs internet for now.
+**Experimental.** For an amd64 (x86_64) computer with rootless podman. What was tried: the images of a bundle were made, loaded into
+an empty podman and given their names, on one computer. A start on a computer without a network was not tried yet. [Updating](#update-a-server-without-internet) and
+[restoring](#restore-a-server-without-internet) from a bundle were tried with real images on that computer, also with a version and a broker that fail, a cut in the middle and a restore into an empty podman. That computer had a network, but podman's way to the registries was blocked.
 
 **Before the computer goes where there is no internet:** it needs `git`, `openssl`, `podman`, `podman-compose` and Python 3.11 or later
 from its own system. They are not in the bundle.
@@ -594,12 +595,55 @@ If it was cut off while it loaded an image, also with Ctrl-C, podman can leave l
 runs, you can delete those of your user.
 
 **From then on nothing is downloaded without being asked.** `signalweave.env` has the line `SW_PULL=never`. What would download stops before it changes
-anything and says so: an update that has to build an image, a restore whose images are not here, `pi_deploy.py` without `--bundle`. Backups work as usual.
+anything and says so: an update or a restore without `--bundle` whose images are not here, `pi_deploy.py` without `--bundle`. Backups work as usual.
 If podman lost an image, for example after `podman system prune`, run the setup again with the same bundle. A server that was upgraded since keeps its own image and gets only the broker's from there. If its own image is
-lost too, get that back first: run the setup without `--bundle`, and it says how. For the bundle, the folder has to stay on the bundle's version for that. It also has to fit what the server runs: if you updated it and a start now says that the broker's image is not the one that this folder names, go
-back with the `git checkout` that the message gives.
+lost too, get that back first: run the setup without `--bundle`, and it says how. For the bundle, the folder has to stay on the bundle's version for that. It also has to fit what the server runs: if you updated the folder and a start now says that the broker's image is not the one that this folder names, finish
+the update below, or go back with the `git checkout` that the message gives.
 
-**If the server gets internet later:**
+#### Update a server without internet
+
+First carry the new bundle, compare its fingerprint and look for damage, as in step 2: the third line below runs programs that came with it. Then the folder, the server, and each Pi:
+
+```sh
+cd ~/signalweave
+git fetch ~/signalweave-<new version>/source.bundle HEAD && git merge --ff-only FETCH_HEAD
+python3 scripts/server_upkeep.py upgrade --bundle ~/signalweave-<new version> --dry-run
+python3 scripts/server_upkeep.py upgrade --bundle ~/signalweave-<new version>
+python3 scripts/pi_deploy.py --host user@192.168.1.60 --node porch --bundle ~/signalweave-<new version>     # with --vision if it has a camera
+```
+
+The second line only goes forward. If git refuses it, you changed files here, or the bundle is from another line of the source: nothing was changed. If it says
+`Already up to date`, the bundle is not newer than the folder. The server keeps running meanwhile, but do not start it with the setup command between the second and
+the fourth line: it refuses, because the broker can be another one.
+
+The upgrade checks all of the bundle, loads the images, makes a backup and starts the new server **and** the new broker. If the new version is not healthy, both go back by themselves. The same
+does the `rollback` command that it prints, also later. After going back the folder is still the newer one: to start the old server
+again with the setup command, first go back with the `git checkout` that the message gives. To try the update once more, only repeat the upgrade. After a power cut, repeat it too: it finishes, or names the command that does.
+An older bundle is refused, and so is one whose source does not have the version that runs in its history. The images of before stay until you remove them.
+
+A server that was installed with internet can be updated in this way too, if its version is in the history of the bundle. From then on it downloads nothing without being asked.
+If that upgrade fails, or you go back later, the server has the broker and the settings of before again, and with them the right to download. The folder can name a newer broker than the one that then runs:
+the message says so, with the `git checkout` to do before you use the setup command. The bundle of the version that already runs changes nothing on such a server; the command says so.
+
+If such a server was stopped after the folder was moved, the upgrade asks for a start first, and the folder names a broker that is not here yet. The message has the commands: the folder back, the start, the folder forward again.
+
+If git says that the folder is a *shallow clone* (made with `--depth`), the upgrade cannot compare the versions. It says so, and what helps.
+
+#### Restore a server without internet
+
+**Keep the last bundle beside the backup.** Only together are they a server. The last line of `backup` names the version of the bundle that is needed, or a newer one. On the new computer, after steps 1 and 2 and the
+`git clone` of step 3:
+
+```sh
+python3 scripts/server_upkeep.py restore <backup> --bundle ~/signalweave-<version>
+```
+
+Add `--bind` with this computer's address if it is another one than before. A bundle that is older than the backup is refused before anything is made. Backups from before this function do not say from which commit the
+server was: then only the form of the database is compared, and a line with ATTENTION asks you to see for yourself that the bundle is not older. If the server had a broker of your own
+(`SW_BROKER_IMAGE`), the restored one gets that of the bundle, and a line says so. The rest is as in
+[Restore](DEPLOYMENT.md#restore).
+
+#### When the server gets internet
 
 ```sh
 python3 scripts/signalweave_init.py --online           # downloads the broker's image first, then restarts the server for a moment

@@ -83,6 +83,8 @@ def python(argv):
 class Podman(su.Host):
     """One project. An image is (id, version, healthy, what it does to the database when it starts)."""
 
+    pinned = su.si.broker_pin(su.ROOT)[0]  # what compose takes if the settings name none
+
     def __init__(self, tmp):
         self.tmp, self.volume, self.argv, self.clock = tmp, tmp / "volume", [], 0.0
         self.images = {OLD: ("1" * 64, None, True, None), NEW: ("2" * 64, "new", True, None),
@@ -109,6 +111,8 @@ class Podman(su.Host):
 
     def ident(self, name):
         name = name.removeprefix("localhost/")  # podman finds both
+        if name == self.pinned:
+            name = "broker"
         return next((n for n, v in self.images.items() if name in (n.removeprefix("localhost/"), v[0])), None)
 
     def make(self, image, full, running):
@@ -1597,7 +1601,7 @@ def test_the_way_back_puts_back_every_file_the_upgrade_touched(server, monkeypat
     elif fails == "compose":
         server.fail["podman-compose"] = times(1)
     else:
-        monkeypatch.setattr(su.si, "set_env_value", lambda *_: (_ for _ in ()).throw(OSError(28, "No space")))
+        monkeypatch.setattr(su.si, "set_env_values", lambda *_: (_ for _ in ()).throw(OSError(28, "No space")))
     seen = []
     server.fail["podman rm"] = lambda _: None
     init = su.init_secrets.init
@@ -2110,7 +2114,7 @@ def test_secrets_outside_the_source_tree_are_put_back_too(server, monkeypatch):
     init = su.init_secrets.init
     monkeypatch.setattr(su.init_secrets, "init", lambda *a, **k: (init(*a, **k), full.__setitem__(
         0, True)))
-    monkeypatch.setattr(su.si, "set_env_value", lambda *_: (_ for _ in ()).throw(OSError(28, "No space")))
+    monkeypatch.setattr(su.si, "set_env_values", lambda *_: (_ for _ in ()).throw(OSError(28, "No space")))
     code, text = cli(server, "upgrade", "--image", NEW)
     acl = server.tmp / "secrets" / "acl"
     assert code == 3 and running(server) and f"cp {backups(server)[0]}/secrets/acl {acl}" in text, text
@@ -2248,7 +2252,7 @@ def test_a_second_try_in_the_same_second_leaves_what_the_first_one_kept(tmp_path
     upgraded(h, True)
     (made,) = backups(h)
     with monkeypatch.context() as mp:
-        mp.setattr(su.si, "set_env_value", lambda *_: (_ for _ in ()).throw(OSError(28, "No space")))
+        mp.setattr(su.si, "set_env_values", lambda *_: (_ for _ in ()).throw(OSError(28, "No space")))
         code, text = do(h, "rollback", made)
     assert code == 3 and "The snapshot is in place" in text, text
     (first,) = made.glob("replaced-*")
