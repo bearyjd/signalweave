@@ -42,7 +42,7 @@ OLD_BROKER_ID=ceaa1d541610ed761c1399787c4108d4cfa6eec6a28bdefe4d169c9d675d18ee
 SYS=(PATH="$PATH" USER="${USER:-user}" LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 DISABLE_HC_SYSTEMD=true)
 
 die() { echo "FAIL: $1"; trap - ERR; exit 1; }
-trap 'echo "FAIL: unexpected error (exit $?) at line $LINENO"' ERR
+trap 'echo "FAIL: unexpected error (exit $?) at line $LINENO" >&2' ERR  # the output of a command that fails may go elsewhere
 begun=$SECONDS
 step() { echo; echo "== $1 ($((SECONDS - begun)) s)"; }
 
@@ -450,13 +450,17 @@ off() {  # <computer>: everything of it ends. A mere `podman ps` afterwards woul
   # podman 5.7 removes them side by side, and with containers that need each other it can leave one running and still end
   # with 0 (10 of 45 tries with three plain containers; in a run of this script it was the broker). So look, and repeat.
   local rest; for _ in {1..5}; do
-    on "$1" podman rm -f -a -t 5 > /dev/null; rest=$(on "$1" podman ps -a -q); [ -n "$rest" ] || return 0
+    # It can also stop at a mount that is still in use ("directory not empty", seen on GitHub). What counts is what is left.
+    on "$1" podman rm -f -a -t 5 > /dev/null || echo "  podman rm -f -a on $1 ended with an error"
+    rest=$(on "$1" podman ps -a -q) || die "podman does not say what is left on $1"
+    [ -n "$rest" ] || return 0
+    sleep 1
     echo "  podman rm -f -a left on $1: $rest"
   done
   die "podman does not remove $rest"
 }
 away() {  # the server: core first, so that it does not look for a broker that is going
-  on $now podman stop -t 10 "$(cid $now $P core)" > /dev/null; off $now
+  on $now podman stop -t 10 "$(cid $now $P core)" > /dev/null || echo "  podman stop ended with an error"; off $now
   broker_events; date +%s.%N > "$W/log/gone-$now"; ended "$W/$now"
 }
 
