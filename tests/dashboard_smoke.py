@@ -4433,6 +4433,7 @@ def redrawn(page, tab, node: str, sensor: str, zone: str) -> None:
     page.evaluate("() => { window.wasMap = document.querySelector('#zones-map svg'); }")
     seen["x"] = 0.6
     refresh()
+    expect(box).to_have_attribute("x", "384")  # there is none until the new answer is there
     check("places: with a zone half drawn the box moves with the picture", box.get_attribute("x") == "384",
           box.get_attribute("x"))
     late: list = []
@@ -4452,6 +4453,7 @@ def redrawn(page, tab, node: str, sensor: str, zone: str) -> None:
     page.mouse.down()
     seen["x"] = None
     refresh()
+    expect(page.locator("#zoneboxmsg")).to_contain_text("Nothing detected")  # the answer has come, not only the picture
     check("places: and goes when nobody is there", box.count() == 0 and picture.count() == 1)
     page.mouse.up()
     page.wait_for_timeout(200)
