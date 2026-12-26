@@ -143,7 +143,7 @@ function closeStep() {  // also for who signs out, or leaves the page
 }
 function resetSecondStep() {
   askedFrom = null;
-  closeStep(); accountsGen++;
+  closeStep(); accountsGen++; accountsSending = 0; accountsNow = null;
   codeFields(false); askLoginCode(false);
   $("#login").reset();
   $("#signinnote").hidden = true; $("#signinnote").replaceChildren();
@@ -168,15 +168,26 @@ async function stepRun(form, work) {
   } finally { if (n === stepGen) button.disabled = false; }
 }
 // Asks for the password, and the code if there is a second step, and sends both with `body`. `back`: to what was asked before.
-function askPerson({ title, text, go, method = "POST", path, body = {}, then, back }) {
+// `said`: for a change that the list of accounts shows, what to say when it is done. The person may close this window at any
+// moment, or the connection fail: the list is loaded again all the same, and the outcome stands beside it.
+function askPerson({ title, text, go, method = "POST", path, body = {}, then, back, said }) {
   stepGen++;
   showStep("ask", title);
   $("#stepasktext").textContent = text; $("#stepgo").textContent = go;
   $("#stepback").hidden = !back; $("#stepback").onclick = back ?? null;
   step = { ask: async (form, current) => {
     const given = { password: form.password.value, code: form.code.value };
-    const got = await api(path, { method, body: JSON.stringify({ ...body, ...given }) });
-    if (current()) await then(got);
+    if (said) accountsSent();
+    let got;
+    try { got = await api(path, { method, body: JSON.stringify({ ...body, ...given }) }); } catch (e) {
+      if (said && !(e instanceof SignedOut)) accountsAnswered(e.status < 500 ? `${title}: nothing was changed. ${e.message}`
+        : `${title}: it is not known whether this was done (${e.message}). The list is as of now, and is loaded once more soon.`, !(e.status < 500));
+      throw e;
+    }
+    if (said) {
+      if (current()) closeStep();
+      await accountsAnswered(said);
+    } else if (current()) await then(got);
   } };
   $("#stepask").elements.password.focus();
 }
@@ -298,19 +309,26 @@ function noteSignIn(got, code) {  // what a person should know right after signi
 
 // ---- for all accounts, by an admin ----
 const RULE_WORDS = { nobody: "nobody", admins: "every admin", everyone: "everyone" };
-let accountsNow = null;
+const LOOK_AGAIN_MS = 15000;  // a request whose answer was lost may still be at work for this long
+let accountsNow = null, accountsSending = 0;  // changes that were sent and have no answer yet
+const ACCOUNT_HEAD = ["Name", "Role", "Second step", ""];
+const accountsUnknown = (why) => { accountsNow = null; table($("#accounts"), ACCOUNT_HEAD, [], why); };
+function accountsSent() {  // what the list said is not known to be true any more
+  accountsGen++; accountsSending++;
+  accountsUnknown("Not known now: a change is being saved. Then the list is loaded again.");
+}
 async function loadAccounts() {
   const n = ++accountsGen, got = await api("/api/accounts");
-  if (n !== accountsGen) return;
+  if (n !== accountsGen || accountsSending) return;  // it may be from before the change
   accountsNow = got;
   const held = $("#accounts").contains(document.activeElement) ? labelOf(document.activeElement) : null;
-  table($("#accounts"), ["Name", "Role", "Second step", ""], got.accounts.map((a) => {
+  table($("#accounts"), ACCOUNT_HEAD, got.accounts.map((a) => {
     const td = el("td");
     if (a.on && a.name !== me?.name) {
       const b = el("button", "Reset", "quiet"); b.type = "button"; b.setAttribute("aria-label", `Reset the second step of ${a.name}`);
       b.onclick = () => askPerson({ title: `Reset the second step of ${a.name}`, go: "Reset it",
         text: "Do this only if you are sure who asks. All devices of this account are signed out, and the password alone signs in until the second step is set up again. API tokens that it made go on working: revoke them below if in doubt.",
-        path: "/api/accounts/second-step-reset", body: { name: a.name }, then: () => accountsChanged(`The second step of ${a.name} is reset.`) });
+        path: "/api/accounts/second-step-reset", body: { name: a.name }, said: `The second step of ${a.name} is reset.` });
       td.append(b);
     }
     if (a.role === "viewer" || "places" in a) td.append(td.firstChild ? " " : "", placesButton(a));
@@ -320,11 +338,16 @@ async function loadAccounts() {
   if (held) focusOn(held);
   $("#ruleform").rule.value = got.rule;
 }
-async function accountsChanged(said) {
-  closeStep();
-  try { await loadAccounts(); } catch (e) { if (e instanceof SignedOut) return; said += ` The list could not be loaded again: ${e.message}.`; }
+async function accountsAnswered(said, again = false) {
+  const mine = session;
+  accountsSending--;
   $("#accountsmsg").textContent = said;
+  try { await loadAccounts(); } catch (e) {
+    if (e instanceof SignedOut || mine !== session) return;
+    accountsUnknown(`The list could not be loaded again: ${e.message}. Reload the page to see it.`);
+  }
   focusBack();
+  if (again) setTimeout(() => { if (mine === session && me?.role === "admin" && tab === "Admin") loadAccounts().catch(() => {}); }, LOOK_AGAIN_MS);
 }
 function ruleText(rule, accounts) {
   if (rule === "nobody") return "Nobody has to have a second step any more. Whoever has one keeps it.";
@@ -359,11 +382,12 @@ function setUpSecondStep() {
     ev.preventDefault();
     const rule = ev.target.rule.value;
     $("#accountsmsg").textContent = "";
-    if (!accountsNow || rule === accountsNow.rule) { $("#accountsmsg").textContent = "Nothing to change: that is the rule now."; return; }
+    if (!accountsNow) { $("#accountsmsg").textContent = "The list of accounts is not loaded. Wait for it, or reload the page."; return; }
+    if (rule === accountsNow.rule) { $("#accountsmsg").textContent = "Nothing to change: that is the rule now."; return; }
     const order = Object.keys(RULE_WORDS), asksMore = order.includes(accountsNow.rule) && order.indexOf(rule) > order.indexOf(accountsNow.rule);
     if (asksMore && !me?.second_step) { $("#accountsmsg").textContent = "Turn on your own second step first, with Your sign-in at the top. That shows that codes fit this server's clock."; return; }
     askPerson({ title: "Who must have a second step", text: `${ruleText(rule, accountsNow.accounts)}${asksMore ? " Use a code from the app here, not a recovery code." : ""}`, go: "Change it",
-      method: "PUT", path: "/api/accounts/second-step-rule", body: { rule }, then: () => accountsChanged(`Changed. A second step is asked of ${RULE_WORDS[rule]}.`) });
+      method: "PUT", path: "/api/accounts/second-step-rule", body: { rule }, said: `Changed. A second step is asked of ${RULE_WORDS[rule]}.` });
   };
   addEventListener("pagehide", closeStep);  // the browser may keep the page, to go back to
 }

@@ -39,13 +39,14 @@ function givenToNobody(shown, accounts) {
   const left = limited.length ? shown.filter((p) => !given.has(placeKey(p))) : [];
   return left.length ? `${left.length} place${left.length === 1 ? " was" : "s were"} given to nobody: ${someOf(left.map(placeName))}. Only accounts without a limit see ${left.length === 1 ? "it" : "them"}.` : "";
 }
-function sayPlacesChange(name, first, { add, remove }, left) {
+// `left`: how many places it has then that are shown now; `kept`: how many it keeps that are not
+function sayPlacesChange(name, first, { add, remove }, left, kept = 0) {
   const said = [];
   if (first) said.push(left ? `${name} will see only ${someOf(add.map(placeName))}.` : `${name} will see nothing until you give it a place.`);
   else {
     if (add.length) said.push(`${name} will also see ${someOf(add.map(placeName))}, with what was seen there before.`);
     if (remove.length) said.push(`${name} will no longer see ${someOf(remove.map(placeName))}.`);
-    if (!left) said.push("Then it sees nothing.");
+    if (!left) said.push(`Then it sees nothing${kept ? `: what it keeps (${counted(kept)}) is not there now` : ""}.`);
   }
   return `${said.join(" ")} It is signed out on all its devices.`;
 }
@@ -72,12 +73,22 @@ function sayRedrawn(draft) {
     return `${name} is among the places of ${someOf(names)}. ${one ? "This account sees" : "These accounts see"} whatever you draw under this name. If ${one ? "it" : "they"} should not, use another name.`;
   }).join(" ");
 }
-// The same for putting back what a camera had: which of its names come back is known to the server only, so all are said.
+// The same for putting back what a camera had, or what a sensor was: which of its names come back is not known here, so all are said.
 async function sayPutBack({ node_id: node, settings }) {
-  const sensors = [...new Set([...Object.keys(settings.zones ?? {}), ...Object.keys(settings.lines ?? {})])];
+  const sensors = [...new Set([...Object.keys(settings.zones ?? {}), ...Object.keys(settings.lines ?? {}), ...Object.keys(settings.options ?? {})])];
   if (!sensors.length) return "";
   const { accounts } = await api("/api/accounts/places");
   return sensors.flatMap((s) => [...seersOf(accounts, node, s)].map(([place, names]) => ` ${someOf(names)} will see ${place} if it is among what is put back.`)).join("");
+}
+// And for another sensor in the place of this one: it says itself what its zones are called.
+async function sayOtherSensor(node, sensor) {
+  let seers;
+  try { seers = await seersOn(node, sensor); } catch (e) {
+    rethrowSignedOut(e);
+    return " It could not be checked which limited accounts have places on this sensor. They see what it reports under the same names.";
+  }
+  const all = [...seers].map(([place, names]) => `${place} (${someOf(names)})`);
+  return all.length ? ` These places on it were given to accounts that see only some: ${someOf(all)}. They see what the new sensor reports under the same names.` : "";
 }
 async function seersOn(node, sensor) { return seersOf((await api("/api/accounts/places")).accounts, node, sensor); }
 
@@ -120,13 +131,13 @@ function showPlaces() {
   $("#placessaid").textContent = !a ? "It is a viewer, and sees only the places that you tick. You can also tick none now, and give it some later."
     : fixed ? "" : first ? `${a.name} sees everything that viewers see now. If you go on, it sees only the places that you tick.`
       : `${a.name} sees only the places that are ticked. A zone or line that is drawn later is hidden from it until you give it here.`;
-  $("#placestrouble").textContent = a?.trouble ? `${a.trouble}${a.damaged ? "" : " The button below does the same as --unlimited."}` : "";
+  $("#placestrouble").textContent = a?.trouble ? `${a.trouble}${fixed ? "" : " The button below does the same as --unlimited."}` : "";
   $("#placesnew").hidden = !!a;
   document.querySelectorAll("#placesnew input:not([type=checkbox])").forEach((i) => (i.required = !a));
   $("#placesname").value = picking.name; $("#placespassword").value = picking.password;
   $("#placesnobody").textContent = fixed ? "" : nobody;
   $("#placesgo").hidden = fixed;
-  $("#placeslift").hidden = first || !!a?.damaged;
+  $("#placeslift").hidden = first || fixed;
   if (fixed) return;
   if (!cameras.length) $("#placeslist").textContent = "No zone or line is shown to viewers now, so none can be given. A camera must report it first; a new one can take a few hours.";
   cameras.forEach((c) => $("#placeslist").append(cameraPlaces(c, ticked, cameras.length <= 4)));
@@ -153,18 +164,19 @@ function cameraPlaces(camera, ticked, open) {
 }
 function placesPicked() {  // "Continue": what will change, and the question for the password
   const { account: a, had, cameras, ticked, first } = picking, change = placesChange(cameras, had, ticked);
+  const kept = cameras.flatMap((c) => c.places).filter((p) => !p.now && ticked.has(placeKey(p))).length, left = ticked.size - kept;
   const add = bySensor(change.add), remove = bySensor(change.remove), back = showPlaces;
   if (!a) {
     const name = picking.name = $("#placesname").value.trim(), password = picking.password = $("#placespassword").value;
-    askPerson({ title: `Make the account ${name}`, text: sayPlacesChange(name, true, change, ticked.size).replace(" It is signed out on all its devices.", ""), go: "Make it", back,
+    askPerson({ title: `Make the account ${name}`, text: sayPlacesChange(name, true, change, left).replace(" It is signed out on all its devices.", ""), go: "Make it", back,
       path: "/api/accounts/limited", body: { name, new_password: password, add },
-      then: () => accountsChanged(`The account ${name} is made. Tell this person the name and the password.`) });
+      said: `The account ${name} is made. Tell this person the name and the password.` });
     return;
   }
   if (!first && !change.add.length && !change.remove.length) { $("#stepmsg").textContent = "Nothing to change: no place was ticked or taken away."; return; }
-  askPerson({ title: `Places of ${a.name}`, text: sayPlacesChange(a.name, first, change, ticked.size), go: "Change it", back, method: "PUT",
+  askPerson({ title: `Places of ${a.name}`, text: sayPlacesChange(a.name, first, change, left, kept), go: "Change it", back, method: "PUT",
     path: "/api/accounts/places", body: { name: a.name, seen: a.seen, add, remove },
-    then: () => accountsChanged(`${a.name} now has ${counted(ticked.size)}, and is signed out.`) });
+    said: `${a.name} now has ${counted(ticked.size)}, and is signed out.` });
 }
 function setUpPlaces() {
   $("#accountnew").onclick = () => openPlaces(null).catch(placesFailed);
@@ -173,6 +185,6 @@ function setUpPlaces() {
   $("#placeslift").onclick = () => {
     const a = picking.account;
     askPerson({ title: `Let ${a.name} see everything`, text: sayLift(a), go: "Take the limit away", back: showPlaces, path: "/api/accounts/unlimited",
-      body: { name: a.name, seen: a.seen }, then: () => accountsChanged(`${a.name} sees all that every ${a.role} sees, and is signed out.`) });
+      body: { name: a.name, seen: a.seen }, said: `${a.name} sees all that every ${a.role} sees, and is signed out.` });
   };
 }

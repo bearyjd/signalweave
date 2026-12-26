@@ -199,7 +199,7 @@ function drawLine(s, names, top, line, i, W, H) {
   const move = (e, to) => {
     const before = sayLine(line, W, H);
     line.points = withEnd(line.points, e, to);
-    layMap(); listLines();
+    layMap(); listLines(); showSeen();
     if (sayLine(line, W, H) !== before) $("#linesaid").textContent = `${sayLine(line, W, H)}.`;
   };
   ends.forEach(({ h }, e) => {
@@ -315,20 +315,43 @@ function dropPreview() {  // no frame to show or to draw behind the editor
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = null;
   detBoxes = []; detGen++;
-  if (zoneDraft && had) showDraft();  // else nothing changes, and the map must not be drawn anew under somebody's hand
+  if (zoneDraft && had) refreshDraft();  // else nothing changes, and the map must not be drawn anew under somebody's hand
 }
 
-function showDraft() {
+const showSeen = () => {
+  const seen = zoneDraft ? sayRedrawn(zoneDraft) : "";
+  if ($("#zoneseen").textContent !== seen) $("#zoneseen").textContent = seen;  // it is read out when set
+};
+// What a refresh changes waits while a pointer is down in the editor: what it was put on would be gone when it is let go, and
+// the click with it. The map also waits while a zone is half drawn. A picture that is out of date goes at once either way.
+let draftDown = false, draftLate = false;
+const LET_GO_MS = 100;  // on a touch screen the click comes after the finger is up
+$("#zonecard").addEventListener("pointerdown", () => { draftDown = true; }, true);
+["pointerup", "pointercancel"].forEach((kind) => addEventListener(kind, () => {
+  if (!draftDown) return;
+  draftDown = false;
+  setTimeout(() => { if (draftLate && !draftDown && zoneDraft) refreshDraft(); }, LET_GO_MS);
+}, true));
+function newBackdrop() {
+  const image = $("#zones-map .backdrop");
+  if (image && previewUrl) image.setAttribute("href", previewUrl); else image?.remove();
+}
+function refreshDraft() {
+  draftLate = draftDown;
+  if (draftDown) newBackdrop(); else showDraft(!zoneDraft.points.length);
+}
+
+function showDraft(map = true) {
   $("#zonecam").disabled = !!zoneDraft;  // it names the camera that is being edited
   $("#zonedraft").hidden = !zoneDraft;
-  $("#zoneseen").textContent = zoneDraft ? sayRedrawn(zoneDraft) : "";
+  showSeen();
   if (!zoneDraft) return;
   // /api/preview is one frame from one camera, with no node or sensor: offer it only when there is one camera to edit
   $("#zoneoverlayrow").hidden = !previewUrl || $("#zonecam").options.length > 1;
   $("#zoneboxrow").hidden = $("#zoneoverlayrow").hidden || !$("#zoneoverlay").checked;
   $("#zonesuggestrow").hidden = $("#zoneoverlayrow").hidden;
   if ($("#zoneboxrow").hidden) $("#zoneboxes").checked = false;
-  drawZones();
+  if (map) drawZones(); else newBackdrop();
   drawSuggestions();
   const can = zoneDraft.can === "yes";
   $("#linetools").hidden = !can; $("#linecannot").hidden = can; $("#linecannot").textContent = can ? "" : LINE_CANNOT[zoneDraft.can];
@@ -343,7 +366,7 @@ function showDraft() {
 }
 
 // Latest detections over the preview (experimental). Fetched only while the box is ticked, through the guarded route.
-async function loadBoxes(mine = session, gen = previewGen) {
+async function loadBoxes(mine = session, gen = previewGen, show = refreshDraft) {
   if (!zoneDraft || !$("#zoneboxes").checked) return;
   const mineBoxes = ++detGen;
   let out = null;
@@ -351,9 +374,9 @@ async function loadBoxes(mine = session, gen = previewGen) {
   if (mine !== session || gen !== previewGen || mineBoxes !== detGen || !zoneDraft) return;  // a newer frame or request owns it
   detBoxes = out && Array.isArray(out.boxes) ? out.boxes : [];
   $("#zoneboxmsg").textContent = out ? `${out.note} ${detBoxes.length ? "" : "Nothing detected in the latest frame."}`.trim() : "No detections available now.";
-  showDraft();
+  show();
 }
-$("#zoneboxes").onchange = () => { detBoxes = []; detGen++; if ($("#zoneboxes").checked) loadBoxes().catch(unlessSignedOut); else showDraft(); };
+$("#zoneboxes").onchange = () => { detBoxes = []; detGen++; if ($("#zoneboxes").checked) loadBoxes(session, previewGen, showDraft).catch(unlessSignedOut); else showDraft(); };
 
 // Suggested zones (experimental): computed on the server from coarse counts; accepted into the editor or discarded.
 function drawSuggestions() {
@@ -512,16 +535,23 @@ $("#zoneundo").onclick = () => { zoneDraft?.points.pop(); showDraft(); };
 $("#zonecancel").onclick = () => { closeDraft(); $("#zonemsg").textContent = ""; load("Overview"); };
 $("#zonesend").onclick = async () => {
   if (zoneDraft.outdated) { $("#zonemsg").textContent = zoneDraft.outdated; return; }
-  const draft = zoneDraft, all = () => JSON.stringify([draft.zones, draft.lines]), settings = draftSettings(draft), before = all(), sent = draftWas(draft);
-  if (settings.zones ? !draft.zones.length : !settings.lines) {
-    $("#zonemsg").textContent = draft.can === "yes" && !settings.zones ? "Add a zone or a line." : "Add at least one zone."; return;
-  }
-  const body = JSON.stringify(draftToSend(draft));
+  const draft = zoneDraft, all = () => JSON.stringify([draft.zones, draft.lines]);
+  if (draft.sending) return;  // a second click
+  const nothing = (settings) => {
+    const none = settings.zones ? !draft.zones.length : !settings.lines;
+    if (none) $("#zonemsg").textContent = draft.can === "yes" && !settings.zones ? "Add a zone or a line." : "Add at least one zone.";
+    return none;
+  };
+  if (nothing(draftSettings(draft))) return;
+  draft.sending = true; $("#zonemsg").textContent = "Sending...";
   try {
     draft.seers = await seersOn(draft.node, draft.sensor);  // another admin may have given a place since
     if (zoneDraft !== draft) return;
+    // from here to the request nothing can change: the question is about what is sent
+    const settings = draftSettings(draft), before = all(), sent = draftWas(draft), body = JSON.stringify(draftToSend(draft));
+    if (nothing(settings)) return;
     const seen = sayRedrawn(draft);
-    $("#zoneseen").textContent = seen;
+    showSeen();
     if (seen && !confirm(`${seen} Send it?`)) { $("#zonemsg").textContent = "Not sent."; return; }
     const out = await api(`/api/nodes/${encodeURIComponent(draft.node)}/settings`, { method: "POST", body });
     const changed = all() !== before;  // while it was sent: the editor stays open with that
@@ -537,7 +567,7 @@ $("#zonesend").onclick = async () => {
     // the camera may have other zones than the editor was opened with: this draft is not sent later either
     if (e.status === 409) draft.outdated = `${e.message} What is drawn here cannot be sent: press Cancel first.`;
     $("#zonemsg").textContent = draft.outdated || e.message;
-  }
+  } finally { draft.sending = false; }
 };
 
 // "Needs attention": fixed wording from the server, written with textContent only. Redrawn only when it changed, so
@@ -775,10 +805,12 @@ async function refreshFirstRun() {
 
 // An account that sees only the places it was given (ADR-0041) has the views that are made for it, and above them a line
 // that says so. It never says whether there is more, or the names of what cannot be shown.
+const PLACES_NAMED = 8;  // the others are behind "All places"
+const placeNames = (shown) => shown.map((p) => (shown.filter((x) => x.place === p.place).length > 1 ? `${p.place} (${p.node_id}, ${p.sensor_id})` : p.place));
 function sayPlaces({ given, shown }) {
   if (!given) return "No place has been given to this account yet. Ask an admin.";
-  const twice = (p) => shown.filter((x) => x.place === p.place).length > 1;
-  const names = shown.map((p) => (twice(p) ? `${p.place} (${p.node_id}, ${p.sensor_id})` : p.place)).join(", ");
+  const all = placeNames(shown), more = all.length > PLACES_NAMED + 1 ? all.length - PLACES_NAMED : 0;
+  const names = more ? `${all.slice(0, PLACES_NAMED).join(", ")} and ${more} more` : all.join(", ");
   const places = (n) => `${n} place${n === 1 ? "" : "s"}`;
   return [shown.length ? `You see ${places(shown.length)}: ${names}. Other parts of this site are not shown.` : "",
     given > shown.length ? `You were given ${places(given)}; ${given - shown.length} cannot be shown now. Ask an admin.` : ""].filter(Boolean).join(" ");
@@ -787,6 +819,9 @@ function drawPlaces() {
   const says = me?.places ? sayPlaces(me.places) : "";
   $("#placesnote").hidden = !says;
   if ($("#placesnote").textContent !== says) $("#placesnote").textContent = says;  // it is read out when set
+  const all = me?.places?.shown.length > PLACES_NAMED + 1 ? placeNames(me.places.shown).join(", ") : "";
+  $("#placesall").hidden = !all;
+  if ($("#placeslisted").textContent !== all) $("#placeslisted").textContent = all;
 }
 async function refreshPlaces() {
   const mine = session, n = ++frGen;
@@ -1094,7 +1129,7 @@ async function overview() {
         if (img.naturalWidth > 0) previewAspect = img.naturalHeight / img.naturalWidth;
         if (previewUrl) URL.revokeObjectURL(previewUrl);
         previewUrl = url;
-        if (zoneDraft) { showDraft(); loadBoxes(mine, gen).catch(unlessSignedOut); }
+        if (zoneDraft) { refreshDraft(); loadBoxes(mine, gen).catch(unlessSignedOut); }
       };
       img.onerror = () => {  // a frame that cannot be drawn: the older one is out of date too
         URL.revokeObjectURL(url);
@@ -1940,8 +1975,8 @@ function forget(keepAddress) {
   resetTokens();
   resetSecondStep();
   $("#reportform").reset(); $("#reportform button").disabled = false; reportPicked = false; $("#reportmsg").textContent = "";
-  $("#placesnote").hidden = true;
-  ["#placesnote", "#whoname", "#stats", "#presence", "#zones-map", "#linesnoroom", "#zonecam", "#zonecamsaid", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
+  $("#placesnote").hidden = $("#placesall").hidden = true; $("#placesall").open = false;
+  ["#placesnote", "#placeslisted", "#zoneseen", "#whoname", "#stats", "#presence", "#zones-map", "#linesnoroom", "#zonecam", "#zonecamsaid", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#baseline", "#baselinenote", "#digest", "#digestunusual", "#digestrule", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#versions", "#versionsmsg", "#commands", "#pushresults", "#retention", "#retentionmsg", "#datamsg",
     "#watchday", "#watchgone", "#watchmsg", "#watchperiod", "#rfwatched", "#histwatched",

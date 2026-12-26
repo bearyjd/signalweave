@@ -4131,6 +4131,7 @@ def limited_account(page, tab) -> None:
     expect(theirs.locator("#whoname")).to_contain_text(VIEWER)
     check("places: and the viewer is an ordinary one again", theirs.request.get(URL + "/api/sensors").status == 200
           and theirs.locator("#placesnote").is_hidden() and not errors, errors)
+    no_answer(page, first, answer)
     if os.environ.get("SW_CORE_DB"):  # made for this run: nothing on the page deletes an account
         page.click("#accountnew")
         expect(form).to_be_visible()
@@ -4158,6 +4159,48 @@ def limited_account(page, tab) -> None:
     else:
         not_run("places: a new account is limited at its first sign-in", "SW_CORE_DB is not set")
     other.close()
+
+
+def no_answer(page, first, answer) -> None:
+    """The window is closed before the answer comes, and an answer is lost: the list must not go on saying what was."""
+    row, said, listed = page.locator("#accounts tr", has_text=VIEWER), page.locator("#accountsmsg"), "#accounts"
+    held: list = []
+    page.route("**/api/accounts/places", lambda r: (r.fetch(), r.abort()) if r.request.method == "PUT"
+               else r.continue_())
+    page.click(f"[aria-label='Places of {VIEWER}']")
+    first.check()
+    page.click("#placesgo")
+    answer()
+    expect(page.locator("#stepmsg")).to_contain_text("Not known whether")
+    expect(row).to_contain_text("viewer, 1 place")
+    page.click("#stepclose")
+    check("places: after a lost answer the list is loaded again, and says that it is not known",
+          "not known whether this was done" in said.inner_text(), said.inner_text())
+    page.unroute("**/api/accounts/places")
+    page.click(f"[aria-label='Places of {VIEWER}']")
+    page.click("#placeslift")
+    page.route("**/api/accounts/unlimited", lambda r: held.append((r, r.fetch())))
+    answer()
+    expect(page.locator(listed)).to_contain_text("Not known now")
+    page.keyboard.press("Escape")
+    expect(page.locator("#stepbox")).to_be_hidden()
+    while not held:
+        page.wait_for_timeout(50)
+    check("places: while a change is under way the list does not say what was", "1 place"
+          not in page.inner_text(listed))
+    held[0][0].fulfill(response=held[0][1])
+    expect(said).to_contain_text("sees all that every viewer sees")
+    expect(row).to_contain_text("Places...")
+    check("places: a window closed before the answer: the list and the outcome are told all the same",
+          "1 place" not in row.inner_text(), row.inner_text())
+    page.unroute("**/api/accounts/unlimited")
+    page.route("**/api/accounts", lambda r: r.abort())
+    page.evaluate("() => { accountsSent(); accountsAnswered('made up'); }")
+    expect(page.locator(listed)).to_contain_text("could not be loaded again")
+    check("places: a list that cannot be loaded says so", row.count() == 0 and said.inner_text() == "made up")
+    page.unroute("**/api/accounts")
+    page.evaluate("loadAccounts()")
+    expect(row).to_contain_text("viewer")
 
 
 def redrawn(page, tab, node: str, sensor: str, zone: str) -> None:
@@ -4199,6 +4242,108 @@ def redrawn(page, tab, node: str, sensor: str, zone: str) -> None:
     page.click("#zonesend")
     expect(page.locator("#zonemsg")).to_contain_text("(command 77)")
     check("places: and is sent when that is meant", len(sent) == 1 and page.locator("#zonedraft").is_hidden())
+
+    def edit() -> None:
+        page.click("#zoneedit")
+        expect(page.locator("#zonedraft")).to_be_visible()
+
+    def add(name: str) -> None:
+        page.select_option("#zonepreset", index=1)
+        page.click("#zonepresetplace")
+        page.fill("#zonename", name)
+        page.click("#zoneadd")
+    edit()
+    page.click("#zonelist button")
+    add(zone)
+    add("Another")
+    held: list = []
+    page.route("**/api/accounts/places", lambda r: held.append(r))
+    page.locator("#zonesend").dblclick()
+    while not held:
+        page.wait_for_timeout(50)
+    page.locator("#zonelist li", has_text=zone).locator("button").click()
+    page.wait_for_timeout(200)
+    asks = len(held)
+    page.unroute("**/api/accounts/places")
+    for r in held:
+        r.continue_()
+    expect(page.locator("#zonemsg")).to_contain_text("(command 77)")
+    page.wait_for_timeout(300)
+    names = [z["name"] for z in sent[-1]["zones"][sensor]]
+    check("places: what is taken away while it is checked is not sent", names == ["Another"], names)
+    check("places: a double click sends once", (asks, len(sent)) == (1, 2), (asks, len(sent)))
+
+    shape.update(lines=[{"name": zone, "points": [[0.2, 0.5], [0.8, 0.5]]}], zones=[], unknown={},
+                 stamps={"zones": "z", "lines": "l"})
+    edit()
+    page.locator('[data-end="0/0"]').focus()
+    page.keyboard.press("ArrowRight")
+    check("places: a line moved with the keyboard is warned of at once", VIEWER in (warning.text_content() or ""))
+    page.evaluate("forget()")
+    check("places: signing out takes a standing warning away", not page.evaluate(
+        "document.querySelector('#zoneseen').textContent"))
+    page.reload()
+    page.wait_for_selector(TABS["Overview"])
+    place = {"node_id": node, "sensor_id": sensor}
+    page.evaluate("(p) => { chooseOption(p.node_id, p.sensor_id, { option: 'other', adapter: 'camera' }, false); }",
+                  place)
+    expect(page.locator("#askbox")).to_be_visible()
+    check("places: another sensor in this place names the account", f"{zone} ({VIEWER})" in page.inner_text("#asktext"),
+          page.inner_text("#asktext"))
+    page.click("#askcancel")
+    back = page.evaluate("(p) => sayPutBack({ node_id: p.node_id, settings: { options: { [p.sensor_id]: 'other' } } })",
+                         place)
+    check("places: and so does putting back a choice", VIEWER in back and zone in back, back)
+
+    # a picture that is renewed while somebody draws
+    shape.update(lines=[])
+    page.route("**/api/preview", lambda r: r.fulfill(content_type="image/png", body=png(64, 36)))
+    page.route("**/api/preview/detections", lambda r: r.fulfill(content_type="application/json",
+                                                                body='{"boxes": [], "note": ""}'))
+    page.evaluate("load('Overview')")
+    expect(page.locator("#preview")).to_be_visible()
+    page.select_option("#zonecam", f"{node}/{sensor}")
+    edit()
+
+    def refresh() -> None:
+        page.evaluate("async () => { const old = previewUrl; await load('Overview'); "
+                      "while (previewUrl === old) await new Promise((r) => setTimeout(r, 20)); }")
+        page.wait_for_timeout(200)
+    page.evaluate("document.querySelector('#zones-map').scrollIntoView({block: 'center'})")
+    for n, (x, y) in enumerate(((0.3, 0.3), (0.6, 0.4))):
+        box = page.locator("#zones-map svg").bounding_box()
+        page.mouse.move(box["x"] + box["width"] * x, box["y"] + box["height"] * y)
+        page.mouse.down()
+        refresh()
+        page.mouse.up()
+        page.wait_for_timeout(200)
+        check(f"places: corner {n + 1}, held over a refresh, is placed",
+              page.evaluate("zoneDraft.points.length") == n + 1)
+    page.evaluate("() => { window.wasMap = document.querySelector('#zones-map svg'); }")
+    refresh()
+    check("places: a refresh leaves the map alone while a zone is half drawn",
+          page.evaluate("window.wasMap === document.querySelector('#zones-map svg')"))
+    page.click("#zonecancel")
+    page.unroute("**/api/preview")
+    page.unroute("**/api/preview/detections")
+
+    page.set_viewport_size({"width": 360, "height": 700})
+    page.evaluate("() => askPerson({ title: `Places of ${'W'.repeat(64)}`, text: 'W'.repeat(64), go: 'Go', "
+                  "path: '/' })")
+    over = page.locator("#stepbox").evaluate("(b) => [b, ...b.querySelectorAll('h2, p')].filter((n) => n.offsetParent "
+                                             "|| n === b).map((n) => n.scrollWidth - n.clientWidth)")
+    check("places: a long name without spaces fits 360 px", max(over) <= 0, over)
+    page.click("#stepclose")
+    page.evaluate("""() => { me.places = { given: 313, shown: Array.from({ length: 313 }, (_, n) =>
+        ({ node_id: "n", sensor_id: "s", place: `Place number ${n}` })) }; drawPlaces(); }""")
+    note = page.inner_text("#placesnote")
+    check("places: a long list is not all above the page", len(note) < 300 and "and 305 more" in note
+          and not page.locator("#placeslisted").is_visible(), len(note))
+    page.click("#placesall summary")
+    check("places: and can be opened", "Place number 312" in page.inner_text("#placeslisted"))
+    page.set_viewport_size({"width": 1100, "height": 900})
+    page.reload()
+    page.wait_for_selector(TABS["Overview"])
     page.unroute("**/api/zones/drawn*")
     page.unroute("**/api/nodes/*/settings")
 
