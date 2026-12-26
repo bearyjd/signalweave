@@ -535,7 +535,8 @@ look)` (the count on the dashboard's "Worth a look" list, as an operator sees it
 never says "all clear" while the dashboard shows an advisory; use the number sensors to tell them apart). Ignored items and what maintenance holds
 back are not counted. No text, node or sensor name reaches Home Assistant. Discovery is on the local broker only (MQTT
 discovery, retained), as before; nothing is sent to a cloud. Checked in `tests/test_ops_extras.py`, and in the trial above:
-a problem turned `Needs attention` on. It ends 10 minutes after its cause is gone, here as on the dashboard.
+a problem turned `Needs attention` on. A problem ends 10 minutes after its cause is gone, here as on the dashboard; `Needs attention` goes off when the last one has ended, and
+the numbers say how many stand.
 
 ## Metrics (Prometheus)
 `GET /metrics` (bearer token, `SW_METRICS_TOKEN_FILE`) now also has, with fixed names and labels from closed lists
@@ -684,6 +685,7 @@ rest:
         availability: "{{ value_json.coverage.some_s > 0 or value_json.arrivals_by_day.values() | sum > 0 }}"
 ```
 
+- With a token without single events the 24 hours begin on the hour, so it counts those of up to 25 hours.
 - It is *unavailable*, not 0, if nothing arrived and no camera was watching at any time (`some_s`: seconds in which at least one was). If only some of the time or some of the cameras were watched, the real
   number may be higher; `coverage.state` says so.
 - `verify_ssl: false` is there because this kind of sensor has no setting for a certificate authority of your own. **Home Assistant then does not check whom it gives the

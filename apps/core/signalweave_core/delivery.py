@@ -734,6 +734,8 @@ class Sender:
         if reason == "nothing":
             return None
         self._failures = 0 if reason is None else self._failures + 1
+        if reason is None:
+            self._rest = 0.0
         self._next = self._clock() + self._pause()
         if reason:
             log.warning("an alert was not delivered: %s", REASONS[reason])

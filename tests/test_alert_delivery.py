@@ -1221,6 +1221,17 @@ def test_a_test_whose_result_could_not_be_stored_is_sent_once_and_told_later(sit
     assert len(site.sent) == 1 and not report["testing"] and report["result"]["test"]
 
 
+def test_a_test_that_succeeds_ends_the_pause_that_a_restart_kept(site):
+    due(site)
+    site.answer = ("status", 503)
+    assert [len(site.after(minutes=m)) for m in (0, 1, 1, 2, 4)] == [1] * 5  # the next one in 8 minutes
+    site.answer = (None, 200)
+    restart(site)
+    site.settings.test(site.now, "root")
+    assert [m["test"] for m in site.after(seconds=1)] == [True]
+    assert site.after(seconds=115) == [] and [m["test"] for m in site.after(seconds=5)] == [False]
+
+
 def test_what_is_due_is_noted_in_the_look_that_reaches_the_receiver(site):
     """Core can be stopped before the next one."""
     due(site)
