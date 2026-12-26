@@ -2502,9 +2502,9 @@ the container that listens to the network must not have it.
    answer came to a request it says that this is not known, and looks. Every answer of the API carries a digest of the page's files, so an open page of the version before says so,
    for every role. It is not the version, because the page is handed out before the sign-in.
 
-**Measured** (2026-12-26, in that container, with one simulated edge, on a busy workstation; "the power goes" is SIGKILL to all of it). From the click to the audit record: a backup 66 s, the
-switch 78 s, the way back 73 to 75 s. After the power went the dashboard answered 3 s after the start, and after a cut-off upgrade 10 to 12 s if it went back. Every event that core had confirmed was there after
-each step. In 300 s the helper with the podman commands that it runs took 7.5 s of CPU; core's container took 25.3 s with it and 20.6 s without. What podman-compose does: it keeps a broker that did not change,
+**Measured** (2026-12-26, in that container, with one simulated edge, on a busy workstation; "the power goes" is SIGKILL to all of it). From the click to the audit record: a backup 66 to 69 s, the
+switch 78 to 82 s, the way back 72 to 75 s, a version whose dashboard does not start 263 s until the one before ran again. After the power went the dashboard answered 3 s after the start, and after a cut-off upgrade 8 to 12 s if it went back, also after 65 minutes without power. Every event that core had confirmed was there after
+each step. In 300 s the helper with the podman commands that it runs took 5.3 and 7.5 s of CPU (two runs); core's container took 0.5 and 4.7 s more with it than without. What podman-compose does: it keeps a broker that did not change,
 removes the edge, core and the dashboard and makes the edge first; `run` makes a container with the labels of the service, and only its name differs, so the helper goes by the name; it goes on if the helper that began it is killed.
 
 **Rejected.** podman's socket in a container: whoever takes the API then has the account. `podman-restart.service` with the policy `always`: it starts what somebody stopped, and a server halfway

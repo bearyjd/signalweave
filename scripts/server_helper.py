@@ -701,7 +701,7 @@ class Helper:
             work = self.upkeep("upgrade", kind=Onward, task=note.get("asked", ""), **about)
             if self.is_settled():
                 return self.mended("The new version runs, and its data was not touched.", stopped)
-            if self.stop:
+            if self.stop or work.finished:  # it works, and only that could not be written yet
                 return False
         self.say("An upgrade or a way back was cut off. Going back to the version before it.")
         work = self.upkeep("rollback", backup, kind=Mending, task=note.get("asked", ""),

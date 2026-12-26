@@ -47,6 +47,7 @@ def test_the_limits_are_those_that_the_documents_name():
     assert (sh.EVERY_S, sh.STOPPED_S, sh.OFTEN_S, sh.SELDOM_S, sh.GIVE_UP_S, sh.ADDRESS_S) == (15, 60, 600, 300, 3600,
                                                                                                1800)
     assert (sh.TRIES, sh.AGAIN_S, su.LOG_BYTES, sh.NO_INSTALL, sh.OPEN_S, sh.TELL_S) == (3, 60, 10**6, 78, 600, 60)
+    assert sh.SAY_AGAIN_S == 21600
     assert sh.APART_S == {"backup": 43200, "change": 3600}
     assert (sh.BACK_DAYS, sh.MAX_BACKUPS, sh.FLOOR, sh.REFUSALS) == (7, 8, 2147483648, 20)
 
@@ -534,3 +535,445 @@ def test_run_without_an_install_says_what_to_do_and_the_mask_is_put_back(server)
         assert os.umask(0o022) == 0o022
     finally:
         os.umask(before)
+
+
+# --------------------------------------------------------------------------------------- the four rules, once more
+
+def switching(h, **change):
+    """The journal of an upgrade that was cut off with all of the new version's containers there."""
+    halfway(h)
+    if change:
+        su.keep(notes(h) / su.JOURNAL, state(h, "upkeep.json") | change)
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_the_end_of_an_upgrade_that_was_in_use(server, whole):  # noqa: F811
+    """What is there is started; only what is missing needs compose."""
+    switching(server)
+    server.stored = 3
+    if not whole:
+        del server.services["edge"]
+    server.power()
+    made = server.made
+    one = helper(server)
+    assert one.settled() is True and server.made - made == (not whole)
+    assert "Upgrade complete. The server runs signalweave:new. To go back: python3 scripts/server_upkeep.py rollback" \
+        in log(server) and "after the new version had been in use" in log(server) and one.starting
+
+
+def test_an_upgrade_that_was_in_use_is_said_to_be_done_only_when_that_is_on_the_disk(server, monkeypatch):  # noqa: F811
+    switching(server)
+    server.stored = 3
+    server.power()
+    keep = su.keep
+
+    def full(path, what):
+        if path.name == su.JOURNAL and what.get("stage") == "ended":
+            raise OSError(28, "No space left on device")
+        keep(path, what)
+    monkeypatch.setattr(su, "keep", full)
+    sync = su.sync_dir
+    monkeypatch.setattr(su, "sync_dir", lambda d: full(Path(su.JOURNAL), {"stage": "ended"}) if sys._getframe(
+        1).f_code.co_name == "save" else sync(d))
+    one = helper(server)
+    assert one.settled() is False and one.settled() is False
+    assert "Upgrade complete" not in log(server) and "in order, but that could not be written" in log(server)
+    assert image_in_use(server) == NEW and "Going back" not in log(server)  # it works, so it is not undone
+    monkeypatch.undo()
+    turns(server, 3, one)
+    assert state(server, "upkeep.json")["stage"] == "ended" and image_in_use(server) == NEW and len(up(server)) == 4
+
+
+def test_a_new_version_that_is_not_in_order_any_more_is_told(server):  # noqa: F811
+    switching(server)
+    server.stored = 3
+    server.images[NEW] = (*server.images[NEW][:2], False, None)
+    server.power()
+    turns(server, 4)
+    assert "The new version is not in order: core or the dashboard did not get healthy" in log(server)
+    assert image_in_use(server) == OLD
+
+
+def careful(h, task, want=None):
+    work = sh.Careful(h, sh.Log(h.tmp / "careful.log", h.now), project="signalweave", env_file=h.tmp / LOCK,
+                      root=sh.ROOT)
+    work.task, work.action, work.want = task, task, want
+    return work
+
+
+@pytest.mark.parametrize("task, gone, refused", [
+    ("backup", {"edge"}, False), ("backup", {"core"}, True), ("upgrade", {"edge"}, True), ("back", {"edge"}, True)])
+def test_what_is_missing_when_the_dashboard_asked(server, task, gone, refused):  # noqa: F811
+    work = careful(server, task)
+    exc = su.Missing(gone, [{"service": "mqtt"}, {"service": None}])
+    if refused:
+        with pytest.raises(su.Stop, match="lists no container"):
+            work.missing(exc)
+        assert work.cause == "missing"
+    else:
+        work.missing(exc)
+        assert work.cause is None and work.known == {"mqtt"}
+
+
+@pytest.mark.parametrize("task, there, refused", [
+    ("backup", 7, False), ("backup", 8, True), ("upgrade", 7, False), ("upgrade", 8, True), ("back", 8, False)])
+def test_the_number_of_backups_is_looked_at_under_the_lock_too(server, monkeypatch, task, there, refused):  # noqa: F811
+    monkeypatch.setattr(sh, "backups_of", lambda *_: there)
+    env = su.si.pairs((server.tmp / LOCK).read_text())
+    work = careful(server, task, {"to": server.tmp, "along": su.along(su.ROOT, env), "from": server.images[OLD][0]})
+    if refused:
+        with pytest.raises(su.Stop, match="There are 8 backups"):
+            work.an_install()
+        assert work.cause == "full"
+    else:
+        work.an_install()
+
+
+@pytest.mark.parametrize("change, taken", [
+    ({}, True), ({"by": "person"}, False), ({"project": "other"}, False), ({"image_id": "x"}, False),
+    ({"created": "20260105T235959Z"}, False), ({"created": "20260106T000001Z"}, True)])
+def test_which_backup_an_upgrade_made(tmp_path, change, taken):
+    made = tmp_path / "signalweave-20260106T000000Z"
+    made.mkdir()
+    (made / su.MANIFEST).write_text(json.dumps({"by": "helper", "project": "signalweave", "image_id": "old",
+                                                "created": "20260106T000000Z"} | change))
+    got = sh.backup_of(tmp_path, "signalweave", {"from": "old", "began": "20260106T000000Z"})
+    assert got == (str(made) if taken else "")
+
+
+def test_no_container_at_all_counts_after_ten_minutes(server):  # noqa: F811
+    one = turns(server, 1)
+    server.services.clear()
+    server.clock = 5000
+    one.look()
+    for later, known in ((0, False), (599, False), (600, True)):
+        server.clock = 5000 + later
+        assert (one.look() == []) == known
+    assert log(server).count("no container at all") == 1
+    one.wanted, one.empty = set(), None
+    assert one.look() == []
+
+
+def test_a_loss_that_the_log_could_not_take_is_told_at_the_next_look(server):  # noqa: F811
+    aside = server.tmp / "backups" / "signalweave-20260106T000000Z" / "replaced-1"
+    aside.mkdir(parents=True)
+    one = turns(server, 1)
+    (aside / su.LOST).write_text("this was lost\n")
+    turns(server, 2, one)
+    assert "this was lost" not in log(server)  # it looks when it starts, and after a line that was not written
+    one.log.failures += 1
+    turns(server, 2, one)
+    assert log(server).count("this was lost") == 1 and (aside / su.LOST_TOLD).exists()
+
+
+def test_what_comes_late_is_started_too_but_not_at_each_look(server):  # noqa: F811
+    server.power()
+    late = server.services.pop("edge")
+    one = turns(server, 45)
+    assert not one.starting and "Without a container, so not started: edge" in log(server)
+    server.services["edge"] = late
+    server.fail["podman start"] = lambda h: (125, "")
+    server.argv.clear()
+    turns(server, 30, one)
+    assert not [a for a in server.argv if a[1] == "start"]  # ten minutes after the last one ended
+    server.fail.clear()
+    turns(server, 16, one)
+    assert len(up(server)) == 4 and one.wanted == {"mqtt", "core", "api", "edge"}
+
+
+def test_what_was_stopped_while_the_machine_was_on_is_not_late(server):  # noqa: F811
+    one = turns(server, 2)
+    server.services["edge"]["running"] = False
+    turns(server, 2, one)
+    assert not one.starting and "edge" not in up(server)
+
+
+@pytest.mark.parametrize("by, boot, person", [(None, "boot-1", True), ("start", "boot-1", False), (None, "x", False)])
+def test_whose_an_unfinished_command_is(server, by, boot, person):  # noqa: F811
+    note = {"stage": "switching", "by": by, "boot": boot}
+    one = helper(server)
+    assert one.left_to_a_person(note) == person and one.left_to_a_person(note | {"stage": "person"})
+
+
+def test_what_is_stopped_meanwhile_is_taken_out_of_the_journal_first(server, monkeypatch):  # noqa: F811
+    switching(server)
+    one = turns(server, 2)
+    server.services["edge"]["running"] = False
+    close = sh.Helper.close
+    monkeypatch.setattr(sh.Helper, "close", lambda *_: False)
+    turns(server, 8, one)
+    assert "edge" in one.wanted and "edge was stopped" not in log(server)
+    monkeypatch.setattr(sh.Helper, "close", close)
+    turns(server, 1, one)
+    assert "edge" not in one.wanted and "edge was stopped" in log(server)
+    assert state(server, "upkeep.json")["ran"] == ["api", "core", "mqtt"]
+
+
+def stopped(h, **change):
+    """A backup that was cut off while the server was stopped."""
+    su.keep(notes(h) / su.JOURNAL, {"stage": "stopped", "by": None, "boot": "before", "action": "backup", "sick": [],
+                                    "ran": ["api", "core", "edge", "mqtt"]} | change)
+    h.power()
+
+
+def test_a_server_that_does_not_get_healthy_after_a_backup_is_left_after_ten_minutes(server):  # noqa: F811
+    stopped(server)
+    server.images[OLD] = (*server.images[OLD][:2], False, None)
+    one = helper(server)
+    one.settled()
+    assert not one.starting or one.mending
+    began, seen = one.began, []
+    while state(server, "upkeep.json")["stage"] == "stopped":
+        seen.append(one.settled())
+        server.clock += 5
+        assert server.clock < began + 700
+    assert seen and all(s is False for s in seen) and server.clock - began == 605
+    assert "It was started, but api and core and edge is not healthy" in log(server)
+    note = state(server, "upkeep.json")
+    assert note["stage"] == "person" and note["serve"] is True and note["decided"] == server.boot()
+    assert "The server is started as it is" in log(server) and one.starting
+
+
+def test_a_server_that_was_not_well_before_a_backup_only_has_to_run(server):  # noqa: F811
+    stopped(server, sick=["api", "core", "edge", "mqtt"])
+    server.images[OLD] = (*server.images[OLD][:2], False, None)
+    turns(server, 4)
+    assert state(server, "upkeep.json")["stage"] == "ended"
+
+
+def test_the_end_of_what_a_backup_left_is_tried_until_it_is_written(server, monkeypatch):  # noqa: F811
+    stopped(server)
+    close, tries = sh.Helper.close, []
+    monkeypatch.setattr(sh.Helper, "close", lambda *_: tries.append(1) and False)
+    one = helper(server)
+    assert [one.settled() for _ in range(4)] == [False] * 4 and len(tries) > 1 and one.mending
+    monkeypatch.setattr(sh.Helper, "close", close)
+    assert one.settled() is True and not one.mending
+
+
+@pytest.mark.parametrize("breaks, serve", [
+    (lambda h: None, True), (lambda h: h.services.pop("edge"), False),
+    (lambda h: h.services["edge"].update(image=OLD), False), (lambda h: h.services.pop("api"), False)])
+def test_what_is_started_while_a_person_is_awaited(server, breaks, serve):  # noqa: F811
+    switching(server, along={}, ran=["api", "core", "edge", "mqtt"])
+    breaks(server)
+    server.power()
+    turns(server, 8)
+    note = state(server, "upkeep.json")
+    assert (note["stage"], note["serve"]) == ("person", serve) and (len(up(server)) == 4) == serve, log(server)
+    assert ("The server is started as it is" in log(server)) == serve
+    assert log(server).count("a person has to end it") == 1
+
+
+def test_it_is_decided_anew_at_each_start_of_the_machine(server):  # noqa: F811
+    switching(server, along={})
+    edge = server.services.pop("edge")
+    edge["running"] = False
+    server.power()
+    one = turns(server, 8)
+    assert not up(server)
+    server.services["edge"] = edge
+    turns(server, 8, one)
+    assert not up(server)  # once at each start
+    server.power()
+    turns(server, 8)
+    assert len(up(server)) == 4 and state(server, "upkeep.json")["stage"] == "person"
+
+
+@pytest.mark.parametrize("newer, whole", [(None, True), (3, True), ("n", False)])
+def test_what_an_older_journal_does_not_say_counts_as_in_use(server, newer, whole):  # noqa: F811
+    switching(server)
+    note = state(server, "upkeep.json") | {"newer": newer}
+    if not whole:
+        (Path(note["backup"]) / su.MANIFEST).unlink()
+    server.argv.clear()
+    assert helper(server).unused(note) is False and "stop" not in {a[1] for a in server.argv}
+
+
+def test_a_server_that_cannot_be_stopped_for_the_look_counts_as_in_use(server):  # noqa: F811
+    switching(server)
+    server.fail["podman stop"] = lambda h: (125, "Error: no")
+    one = helper(server)
+    assert one.unused(state(server, "upkeep.json")) is False and "podman stop" in log(server)
+
+
+@pytest.mark.parametrize("cause, says", [
+    ("data", "it would put the data of the backup in the place"), ("broker_gone", "The way back needs a person.")])
+def test_a_way_back_that_only_a_person_may_take(server, monkeypatch, cause, says):  # noqa: F811
+    switching(server, back=True)
+    server.power()
+
+    def refuse(self, source):
+        self.an_install()
+        self.refuse(cause, "no")
+    monkeypatch.setattr(sh.Mending, "rollback", refuse)
+    one = helper(server)
+    assert one.settled() is False
+    assert says in log(server) and state(server, "upkeep.json")["stage"] == "person"
+
+
+def test_a_way_back_that_had_ended_and_was_not_noted(server):  # noqa: F811
+    """Begun by hand and not after an upgrade, so nothing is stopped to look whether the newer version was in use."""
+    switching(server, action="rollback", newer=None)
+    aside = Path(state(server, "upkeep.json")["backup"]) / "replaced-1"
+    aside.mkdir()
+    (aside / su.LOST).write_text("this was lost\n")
+    server.begin(OLD, full=True)
+    from test_server_helper import named
+    named(server, OLD)
+    one = helper(server)
+    su.keep(notes(server) / su.JOURNAL, state(server, "upkeep.json") | {"boot": "before"})
+    assert one.settled() is True
+    note = state(server, "upkeep.json")
+    assert (note["stage"], note["status"], note["action"]) == ("ended", 0, "rollback")
+    assert "stop core" not in log(server)
+    assert "this was lost" in log(server) and (aside / su.LOST_TOLD).exists()
+
+
+def test_a_shutdown_in_a_way_back_is_none_of_its_tries(server, monkeypatch):  # noqa: F811
+    switching(server, back=True)
+    server.power()
+    one = helper(server)
+
+    def cut(*_, **__):
+        one.stop = True
+        return sh.Mending(server, one.log, project="signalweave", env_file=server.tmp / LOCK, root=sh.ROOT)
+    monkeypatch.setattr(one, "upkeep", cut)
+    monkeypatch.setattr(sh.Mending, "status", None, raising=False)
+    assert one.settled() is False and state(server, "upkeep.json")["tries"] == 0
+
+
+@pytest.mark.parametrize("action, shown", [("upgrade", "upgrade"), ("rm", None), (None, None)])
+def test_which_command_is_open(server, action, shown):  # noqa: F811
+    one = turns(server, 1)
+    one.open = {"action": action}
+    assert one.report(one.eyes.containers())["open"] == shown
+
+
+def test_the_way_back_is_offered_for_seven_days_and_no_second_more(server):  # noqa: F811
+    one = upgraded(server)
+    until = one.way_back(one.eyes.containers())["until"]
+    end = sh.datetime.strptime(until, sh.STAMP).replace(tzinfo=sh.timezone.utc)
+    server.clock += (end - server.now()).total_seconds() - 1
+    assert one.way_back(one.eyes.containers())
+    server.clock += 1
+    assert one.way_back(one.eyes.containers()) is None
+
+
+def test_the_status_of_each_state(server):  # noqa: F811
+    path = notes(server) / su.JOURNAL
+    for note, says, code in ((None, "none yet", 0), ({"stage": "ended", "action": "backup"}, "backup, ended", 0),
+                             ({"stage": "switching", "action": "upgrade", "backup": "/b"}, "NOT FINISHED, see", 1)):
+        if note:
+            su.keep(path, note)
+        got, text = cli(server, "status")
+        assert got == code and says in text and ("to go back" in text) == bool(code), text
+    with sh.si.alone(server.tmp / LOCK):
+        got, text = cli(server, "status")
+    assert got == 0 and "upgrade, runs now" in text and "to go back" not in text
+
+
+def test_what_ran_is_noted_although_podman_says_nothing(server):  # noqa: F811
+    stopped(server)
+    su.keep(notes(server) / su.RUNNING, state(server, "running.json") | {"wanted": ["core"]})
+    server.fail["podman ps"] = lambda h: (125, "Error: no")
+    turns(server, 1)
+    assert state(server, "running.json")["wanted"] == ["api", "core", "edge", "mqtt"]
+
+
+@pytest.mark.parametrize("starting", [False, True])
+def test_a_minute_that_a_command_or_a_start_interrupts_begins_anew(server, monkeypatch, starting):  # noqa: F811
+    one = turns(server, 1)
+    server.services["edge"]["running"] = False
+    turns(server, 3, one)
+    if starting:
+        one.starting = True
+        monkeypatch.setattr(one, "start", lambda found: None)
+    else:
+        monkeypatch.setattr(one, "is_settled", lambda: False)
+        monkeypatch.setattr(one, "settled", lambda: False)
+    turns(server, 8, one)
+    monkeypatch.undo()
+    one.starting = False
+    turns(server, 4, one)
+    assert "edge" in one.wanted
+    turns(server, 1, one)
+    assert "edge" not in one.wanted
+
+
+def test_the_moments_at_which_a_start_is_given_up_and_tried_again(server):  # noqa: F811
+    server.power()
+    edge = server.services.pop("edge")
+    edge["running"] = False
+    one = turns(server, 1)
+    began = one.began
+    turns(server, 39, one)
+    assert one.starting and server.clock == began + 600
+    turns(server, 1, one)
+    assert not one.starting and one.again == began + 1200
+    server.services["edge"] = edge
+    server.clock = one.again
+    turns(server, 1, one)
+    assert one.starting
+
+
+def test_a_circle_of_needs_ends_also_if_something_is_stopped(server):  # noqa: F811
+    server.needs = {"core": ("api",), "api": ("core",)}
+    one = turns(server, 1)
+    server.services["edge"]["running"] = False
+    turns(server, 6, one)
+    server.power()
+    one = turns(server, 3)
+    assert up(server) == {"mqtt", "core", "api"} and not one.starting
+
+
+def test_a_start_ends_although_something_needs_what_was_stopped(server):  # noqa: F811
+    one = turns(server, 1)
+    server.services["mqtt"]["running"] = False
+    turns(server, 6, one)
+    server.power()
+    one = turns(server, 3)
+    assert up(server) == {"edge"} and not one.starting
+
+
+def test_the_answer_is_on_the_disk_when_there_is_room_again(server, monkeypatch):  # noqa: F811
+    one, keep = turns(server, 1), su.keep
+    ask(server, "backup")
+
+    def full(path, what):
+        if path.name == sh.ASKED and "last" in what:
+            raise OSError(28, "No space left on device")
+        keep(path, what)
+    monkeypatch.setattr(su, "keep", full)
+    turns(server, 1, one)
+    assert last(server) == (None, None) and one.dirty
+    monkeypatch.setattr(su, "keep", keep)
+    server.small = lambda *_, **__: None  # and core does not answer
+    turns(server, 1, one)
+    assert last(server) == ("done", None)
+
+
+def test_what_is_in_the_audit_log_does_not_wait_any_more(server):  # noqa: F811
+    one = turns(server, 1)
+    ask(server, "backup")
+    turns(server, 3, one)
+    assert len(records(server)) == 1 and state(server, "requests.json")["to_record"] == []
+
+
+def test_a_loss_in_the_last_backup_is_shown_also_if_nothing_says_which_it_was(server):  # noqa: F811
+    note = prepare(server)
+    server.images[BUILT], server.refuses = (*server.images[BUILT][:2], False, None), True
+    ask(server, "upgrade", note["offer"])
+    one = turns(server, 1)
+    assert state(server, "requests.json")["last"]["lost"] is True
+    doing = {"id": ONE, "action": "upgrade", "from": server.images[OLD][0], "began": "20260106T000000Z"}
+    one.finish(doing, "went_back", "interrupted")
+    assert one.mem["last"]["lost"] is True
+    one.finish(doing | {"action": "back"}, "done", None)
+    assert one.mem["last"]["lost"] is False
+
+
+def test_notes_of_the_helper_that_cannot_be_read(server):  # noqa: F811
+    (notes(server) / su.HELPER).write_text("{")
+    code, text = cli(server, "run")
+    assert code == 1 and "helper.json cannot be read" in text

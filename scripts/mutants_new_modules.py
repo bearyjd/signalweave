@@ -280,10 +280,6 @@ EQUIVALENT: dict[str, str] = {
         "one byte more is read, and the answer is refused as before",
     "server_helper:Host.small:swap:late.cancel()#1":
         "two steps of the clean-up that do not touch each other",
-    "server_helper:Log.write:cmp:self.path.stat().st_size > LOG_BYTES#1":
-        "the size at which the log begins anew, to the last byte",
-    "server_helper:Log.write:swap:with contextlib.suppress(OSError, ValueError):     if self.out:       #1":
-        "the journal or the file first",
     "server_helper:Log.flush:early:def flush(self) -> None:     pass#1":
         "does nothing, only because a stream has it",
     "server_helper:Helper.watch:arith:now - since#1":
@@ -324,10 +320,6 @@ EQUIVALENT: dict[str, str] = {
         "None is as false for the caller",
     "server_helper:Helper.go_back:ret:return False#6":
         "None is as false for the caller",
-    "server_helper:Helper.runs:const:0#1":
-        "how long it waits for a server that runs already",
-    "server_helper:Helper.runs:ret:return False#1":
-        "None is as false for the caller",
     "server_helper:Helper.when_prepared:const:0#1":
         "only compared with the value before, and no file has one of these",
     "server_helper:Helper.when_prepared:ret:return 0#1":
@@ -338,14 +330,6 @@ EQUIVALENT: dict[str, str] = {
         "the end of a period, to the last second",
     "server_helper:Helper.free_from:cmp:free > now#1":
         "the end of a period, to the last second",
-    "server_helper:Helper.way_back:cmp:self.host.now() < until#1":
-        "the end of a period, to the last second",
-    "server_helper:Helper.answer:const:200#1":
-        "far more than can come in while a request is new enough",
-    'server_helper:Helper.answer:swap:self.say(f"Asked for in the dashboard: {action} ({asked[\'id\']}).")#1':
-        "the line in the log, or what is said, before or after the step",
-    "server_helper:Helper.finish:const:10#1":
-        "a day that is no day is replaced by the present one two lines below",
     "server_helper:systemctl:const:60#1":
         "how long a command may take, or how much it may say, where nobody says otherwise",
     "server_helper:install:const:448#1":
@@ -356,6 +340,35 @@ EQUIVALENT: dict[str, str] = {
         "the line in the log, or what is said, before or after the step",
     "server_helper:status:const:60#1":
         "how long a command may take, or how much it may say, where nobody says otherwise",
+    "server_helper:Log.__init__:const:0#1": "it is only compared with an earlier value of itself",
+    "server_helper:Log.write:const:1#1": "the number is only compared with an earlier one",
+    "server_helper:Helper.__init__:const:0#1":
+        "one more look for a list that was not told, which there is at the start anyway",
+    "server_helper:Onward.upgrade:const:300#1": "how long podman may take to start four containers",
+    "server_helper:Onward.upgrade:const:0#2": "`go_back` asks the journal how it ended, not this number",
+    "server_helper:Onward.upgrade:ret:return 0#1": "`go_back` asks the journal how it ended",
+    "server_helper:Helper.begin:swap:self.write()#1": "neither of the two reads what the other writes",
+    "server_helper:Helper.watch:bool:up.unfinished(note) and s in names(note.get('ran'))#1":
+        "without a service to take out, the journal is written as it was",
+    "server_helper:Helper.go_back:drop:work.lost_was_told()#1":
+        "`over` did that for a command that ends with 1 and noted nothing",
+    "server_helper:Helper.go_back:if:self.close(note | {'stage': 'ended', 'status': 0, 'action': 'rollback'#1":
+        "the same: `over` has marked the list as told",
+    "server_helper:Helper.go_back:const:0#4": "`begun` always writes the number of tries",
+    "server_helper:Helper.mended:const:240#1": "how long podman may take to stop them",
+    "server_helper:Helper.mended:swap:self.eyes.ask('stop', '-t', '60', *(c['id'] for c in again), timeout=2#1":
+        "whether the line comes before or after it",
+    "server_helper:Helper.mended:drop:self.start_again()#1":
+        "what ran before and does not run is late then, and `turn` starts what is late",
+    "server_helper:Helper.along_now:ret:return {}#1": "it is only compared, and neither is what was prepared",
+    "server_helper:Helper.do:cmp:backups_of(self.to, self.project) >= MAX_BACKUPS#1":
+        "`Careful` looks again under the same lock, before anything is stopped",
+    "server_helper:Helper.do:const:200#1": "how many answered requests are remembered: one is too old long before",
+    "server_helper:Helper.do:bool:work.made or ''#1": "`finish` finds the same directory by its notes",
+    'server_helper:Helper.do:swap:self.say(f"Asked for in the dashboard: {action} ({asked[\'id\']}).")#1':
+        "whether the log or the dashboard hears of it first",
+    "server_helper:install:swap:up.keep(notes / up.JOURNAL, note | {'stage': 'ended'})#1":
+        "the list was told some lines above, so it does not matter which of the two is noted first",
     "server_journal:Upkeep.make_ready:const:448#1":
         "the mode is also set by the next line, or by the mask of the program",
     "server_journal:Upkeep.rows:guard:if text is None:     return None#1":
