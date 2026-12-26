@@ -258,6 +258,22 @@ def test_who_is_no_admin_any_more_changes_nothing(boss, monkeypatch, what, meanw
 
 
 @pytest.mark.parametrize("what", ["change", "lift", "make"])
+def test_who_asks_is_looked_at_with_the_file_locked_and_before_anything_is_said(boss, what):
+    """Without the lock an admin could be demoted between the look and the change."""
+    limits, locked = Limits(boss.store), []
+    limits.change("viewer", [GATE], shown={GATE})
+
+    def guard(db):
+        locked.append(db.in_transaction)
+        raise PermissionError
+    with pytest.raises(PermissionError):  # and not Changed, or that there is one of this name
+        {"change": lambda: limits.change("viewer", [YARD], shown={YARD}, seen="old", guard=guard),
+         "lift": lambda: limits.lift("viewer", seen="old", guard=guard),
+         "make": lambda: limits.make("viewer", PW, [GATE], shown={GATE}, guard=guard)}[what]()
+    assert locked == [True]
+
+
+@pytest.mark.parametrize("what", ["change", "lift", "make"])
 def test_without_the_audit_record_there_is_no_change(boss, monkeypatch, what):
     Limits(boss.store).change("viewer", [GATE], shown={GATE})
     page, before, audit = boss.site.client("viewer"), boss.rows(), CoreService.audit

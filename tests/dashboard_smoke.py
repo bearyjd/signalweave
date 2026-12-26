@@ -3378,6 +3378,7 @@ def sensor_choices(page, tab, role: str, bad_responses: list[tuple[int, str]]) -
               "options": {"porch-cam": "front"}, "password": "right", "code": "123456"}
               and page.locator("#askform input").evaluate_all("(n) => n.every((i) => !i.value)"))
         buttons.first.click()
+        expect(box).to_be_visible()  # who sees this sensor is asked first
         check("admin choices: the next question asks for both at once", code.is_visible())
         page.click("#askcancel")
         page.locator("#options button", has_text="no sensor").click()
@@ -3421,6 +3422,7 @@ def sensor_choices(page, tab, role: str, bad_responses: list[tuple[int, str]]) -
         step.scroll_into_view_if_needed()
         snapshot(page, "phone-choices-checklist")
         step.locator("button").click()
+        expect(box).to_be_visible()
         check("admin choices: the checklist asks the same question", page.locator("#askpw").is_visible())
         page.click("#askcancel")
         expect(box).to_be_hidden()
