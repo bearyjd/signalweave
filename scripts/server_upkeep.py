@@ -2178,7 +2178,8 @@ class Upkeep:
                 self.from_bundle |= bool(self.bundled)
             else:
                 self.nothing_to_download(env, self.go_online())
-            if set(self.well) == set(USING) and not self.other_image(manifest["image_id"]) and self.image_id(
+            if set(self.well) == set(USING) and not self.absent(
+                    self.left_running()) and not self.other_image(manifest["image_id"]) and self.image_id(
                     si.image_of(env)) == manifest["image_id"] and (
                     not broker or all(env.get(k) == v for k, v in before.items()) and not self.other_broker(broker)):
                 # all of it, healthy, and the settings: a rollback that failed can leave less, and this one goes on

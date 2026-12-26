@@ -489,6 +489,24 @@ def test_the_edge_comes_back_after_a_cut_while_compose_makes_the_containers(serv
     assert up(server) == ALL
 
 
+@pytest.mark.parametrize("gone", [False, True])
+def test_the_edge_that_was_not_started_yet_is_not_forgotten(server, gone):  # noqa: F811
+    """Only the helper was killed, at the end of the way back: all but the edge ran the older version, so there was
+    nothing to go back to, three times, and then it was left to a person."""
+    ask(server, "upgrade", prepare(server)["offer"])
+    server.images[BUILT] = (*server.images[BUILT][:2], False, None)
+    cut(server, "logs", lambda h: turns(h, 1))
+    server.begin(OLD, full=True)
+    su.si.init_secrets.replace(server.tmp / "signalweave.env", (server.tmp / "signalweave.env").read_text().replace(
+        BUILT, OLD).encode(), 0o600)
+    server.services["edge"]["running"] = False
+    if gone:
+        del server.services["edge"]
+    turns(server, 4)
+    assert up(server) == ALL and state(server, "upkeep.json")["stage"] == "ended", log(server)
+    assert last(server) == ("went_back", "interrupted") and image_in_use(server) == OLD
+
+
 @pytest.mark.parametrize("asker", ["dashboard", "terminal"])
 @pytest.mark.parametrize("empty", [(1, 9), (2, 1)])
 def test_an_empty_list_in_a_backup_does_not_leave_the_server_stopped(server, monkeypatch, asker, empty):  # noqa: F811
