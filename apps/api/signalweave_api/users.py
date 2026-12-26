@@ -184,8 +184,10 @@ def run() -> None:
         store.delete_user(a.name)
         print(f"{a.name} is deleted.", recorded(a.core_db, ("account.deleted", {"user": a.name})))
         return
-    password = getpass.getpass() if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
     before = user_of(store, a.name) or {}
+    if not before and a.name.startswith("-"):  # one that is there still gets its password
+        sys.exit("a new name must not begin with -: this command would take it for an option")
+    password = getpass.getpass() if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
     was = before.get("role")
     role = a.role or was or "viewer"
     try:

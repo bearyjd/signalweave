@@ -39,14 +39,14 @@ function refusal(r, body) {
   const d = body.detail;
   return Array.isArray(d) ? d.map((x) => x.msg).join("; ") : d || r.statusText || `error ${r.status}`;
 }
-async function api(path, { as, ...options } = {}) {
+async function api(path, { as, limit, ...options } = {}) {  // `limit`: how long to wait at most, in ms
   if (leaving && !path.startsWith("/api/logout")) throw new SignedOut();
   const mine = session;
   await countOver(path);  // while a person taps for a count check, nothing else is asked for or handed out
   if (mine !== session) throw new SignedOut();  // it waited for that, and somebody signed out meanwhile
   const asked = performance.now();
   try {
-    const r = await fetch(path, { signal: options.method || as === "blob" ? undefined : AbortSignal.timeout(ANSWER_MS),
+    const r = await fetch(path, { signal: limit ? AbortSignal.timeout(limit) : options.method || as === "blob" ? undefined : AbortSignal.timeout(ANSWER_MS),
       ...options, headers: { "x-signalweave": "1", "content-type": "application/json" } });
     const at = Date.parse(r.headers.get("date"));  // to the second
     if (at && asked >= clockAsked) {  // an answer that a newer one overtook may be from before the server's clock was set
@@ -227,6 +227,24 @@ function drawLine(s, names, top, line, i, W, H) {
 
 const cameraOf = (x) => `${x.node_id}/${x.sensor_id}`;
 // The map is the picture of one camera: two have no place in common.
+// The picture and the boxes of what was detected on it, each in a group of its own that takes no clicks: they can change while
+// a pointer is down or a zone is half drawn, and always change together.
+const showsPicture = () => !!(zoneDraft && previewUrl && $("#zoneoverlay").checked && !$("#zoneoverlayrow").hidden);
+function fillBackdrop(s) {
+  const picture = s.querySelector(".picture"), boxes = s.querySelector(".detected"), [W, H] = s.getAttribute("viewBox").split(" ").slice(2).map(Number);
+  boxes.replaceChildren();
+  if (!showsPicture()) { picture.replaceChildren(); return; }
+  if (!picture.firstChild) picture.append(svg("image", { x: 0, y: 0, width: W, height: H, preserveAspectRatio: "none", class: "backdrop" }));
+  picture.firstChild.setAttribute("href", previewUrl);
+  if (!$("#zoneboxes").checked) return;
+  const unit = (v) => typeof v === "number" && v >= 0 && v <= 1;
+  detBoxes.filter((b) => KINDS.includes(b.kind) && b.box.length === 4 && b.box.every(unit)).forEach((b) => {  // a box and a class name, nothing else
+    const [x1, y1, x2, y2] = b.box;
+    boxes.append(svg("rect", { x: x1 * W, y: y1 * H, width: (x2 - x1) * W, height: (y2 - y1) * H, class: "detbox" }));
+    const t = svg("text", { x: x1 * W + 3, y: Math.max(12, y1 * H - 3), class: "detlabel" });
+    t.textContent = b.kind; boxes.append(t);
+  });
+}
 function drawZones() {
   if (lineHeld && zoneDraft) return;  // it is drawn anew when the end is let go
   const camera = zoneDraft ? cameraOf({ node_id: zoneDraft.node, sensor_id: zoneDraft.sensor }) : $("#zonecam").value;
@@ -235,13 +253,13 @@ function drawZones() {
   $("#zonecard").hidden = !camera;
   $("#zonesnone").hidden = zones.length > 0;
   $("#zonesnone").textContent = zoneDraft ? "No zones are drawn yet." : "No zones of this camera are known now.";
-  const backdrop = !!(zoneDraft && previewUrl && $("#zoneoverlay").checked && !$("#zoneoverlayrow").hidden);
+  const backdrop = showsPicture();
   const box = $("#zones-map"), W = 640, H = backdrop ? Math.round(W * previewAspect) : 360;
   const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: zoneDraft ? "group" : "img",
     "aria-label": [`Property zones and lines of ${camera}`, ...lines.map((l) => sayLine(l, W, H))].join(". "), class: "zonemap" });
   s.append(svg("rect", { x: 0, y: 0, width: W, height: H, class: "frame" }));
-  if (backdrop) s.append(svg("image", { href: previewUrl, x: 0, y: 0, width: W, height: H, preserveAspectRatio: "none", class: "backdrop" }));
-  const unit = (v) => typeof v === "number" && v >= 0 && v <= 1, labels = [];
+  s.append(svg("g", { class: "picture" }));
+  const labels = [];
   zones.filter((z) => z.polygon.length >= 3).forEach((z, i) => {
     s.append(svg("polygon", { points: z.polygon.map(([x, y]) => `${x * W},${y * H}`).join(" "), class: `zone z${i % 4}` }));
     const label = svg("text", { x: z.polygon[0][0] * W + 6, y: z.polygon[0][1] * H + 16 });
@@ -250,14 +268,8 @@ function drawZones() {
     const centre = [0, 1].map((k) => places.reduce((sum, p) => sum + p[k], 0) / places.length);
     labels.push({ node: label, places: [...places, centre, ...places.map(([x, y]) => [x, y - 26])] });
   });
-  if (zoneDraft && backdrop && $("#zoneboxes").checked) {  // latest detections: a box and a class name, nothing else
-    detBoxes.filter((b) => KINDS.includes(b.kind) && b.box.length === 4 && b.box.every(unit)).forEach((b) => {
-      const [x1, y1, x2, y2] = b.box;
-      s.append(svg("rect", { x: x1 * W, y: y1 * H, width: (x2 - x1) * W, height: (y2 - y1) * H, class: "detbox" }));
-      const t = svg("text", { x: x1 * W + 3, y: Math.max(12, y1 * H - 3), class: "detlabel" });
-      t.textContent = b.kind; s.append(t);
-    });
-  }
+  s.append(svg("g", { class: "detected" }));
+  fillBackdrop(s);
   if (zoneDraft) {  // dashed outlines of suggested zones, to accept or discard
     suggestions.forEach((g, i) => {
       s.append(svg("polygon", { points: g.polygon.map(([x, y]) => `${x * W},${y * H}`).join(" "), class: "suggestion" }));
@@ -333,8 +345,8 @@ $("#zonecard").addEventListener("pointerdown", () => { draftDown = true; }, true
   setTimeout(() => { if (draftLate && !draftDown && zoneDraft) refreshDraft(); }, LET_GO_MS);
 }, true));
 function newBackdrop() {
-  const image = $("#zones-map .backdrop");
-  if (image && previewUrl) image.setAttribute("href", previewUrl); else image?.remove();
+  const s = $("#zones-map svg");
+  if (s) fillBackdrop(s);
 }
 function refreshDraft() {
   draftLate = draftDown;

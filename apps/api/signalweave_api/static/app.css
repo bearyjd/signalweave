@@ -78,6 +78,7 @@ section.unloaded > :not(.ownstate) { display:none; }
 #histform label, #histform select, #histform input { max-width:100%; } #histrows th.late { padding-top:1rem; color:var(--muted); font-weight:400; }
 #delivery input { max-width:100%; } #deliveryrules { margin-bottom:.8rem; }
 :focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+.zonemap .picture, .zonemap .detected { pointer-events: none; }
 .zonemap .detbox { fill: none; stroke: #d1242f; stroke-width: 2; }
 .zonemap .detlabel { font-size: 12px; fill: #d1242f; paint-order: stroke; stroke: #fff; stroke-width: 3px; }
 .zonemap .suggestion { fill: #bf8700; fill-opacity: 0.12; stroke: #bf8700; stroke-width: 2; stroke-dasharray: 8 5; }
@@ -135,7 +136,7 @@ section.unloaded > :not(.ownstate) { display:none; }
   background:var(--card); color:var(--fg); } #stepbox::backdrop { background:#0009; } #stepbox p { margin:.6rem 0; } #stepbox label:not(:has([type=checkbox])) { display:block; margin:.6rem 0; }
 #stepbox input:not([type=checkbox]) { display:block; width:100%; max-width:20rem; } #stepbox .stepbuttons { display:flex; flex-wrap:wrap; gap:.6rem; } #stepbox ol { padding-left:1.4rem; } #stepbox li { margin:.5rem 0; }
 #stepkeytext, #stepcodelist { font:600 1.1rem/1.6 ui-monospace, monospace; } #stepkeytext { margin:.3rem 0; white-space:pre-wrap; } #stepbox #stepcodelist { padding-left:2.4rem; } #stepbox #stepcodelist li { margin:.1rem 0; }
-#stepbox #steptitle, #stepbox #stepasktext { overflow-wrap:anywhere; } #stepbox #steptitle:focus { outline:none; } #stepbox #stepwhy:empty { display:none; } #stepbox [hidden], #ruleform [hidden], #tokenform [hidden] { display:none !important; }
+#stepbox h2, #stepbox p, #askbox h2, #askbox p, #accountsmsg, #zoneseen, #zonemsg, #whoname, #signinnote { overflow-wrap:anywhere; } #accountsmsg span { display:block; } #stepbox #steptitle:focus { outline:none; } #stepbox #stepwhy:empty { display:none; } #stepbox [hidden], #ruleform [hidden], #tokenform [hidden] { display:none !important; }
 #placeslist details { border:1px solid var(--line); border-radius:6px; padding:.4rem .6rem; margin:.4rem 0; } #stepbox summary { cursor:pointer; overflow-wrap:anywhere; }
 #stepbox #stepplaces ul { list-style:none; margin:.3rem 0; padding:0; overflow-wrap:anywhere; } #stepbox #stepplaces li { margin:.35rem 0; }
 #placeslist { max-height:max(12rem, 45dvh); overflow:auto; } #placestrouble:empty, #placessaid:empty, #placesnobody:empty, #zoneseen:empty { display:none; }

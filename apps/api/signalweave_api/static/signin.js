@@ -143,11 +143,11 @@ function closeStep() {  // also for who signs out, or leaves the page
 }
 function resetSecondStep() {
   askedFrom = null;
-  closeStep(); accountsGen++; accountsSending = 0; accountsNow = null;
+  closeStep(); accountsGen++; accountsSending = accountsAgain = 0; accountsNow = null;
   codeFields(false); askLoginCode(false);
   $("#login").reset();
   $("#signinnote").hidden = true; $("#signinnote").replaceChildren();
-  $("#accounts").replaceChildren(); $("#accountsmsg").textContent = ""; $("#ruleform").reset();
+  $("#accounts").replaceChildren(); accountsSay(); $("#ruleform").reset();
 }
 
 // Runs what a form of the window asks for, one at a time. What it threw is told in the window, unless that is another by now.
@@ -175,18 +175,19 @@ function askPerson({ title, text, go, method = "POST", path, body = {}, then, ba
   showStep("ask", title);
   $("#stepasktext").textContent = text; $("#stepgo").textContent = go;
   $("#stepback").hidden = !back; $("#stepback").onclick = back ?? null;
+  const question = {};
   step = { ask: async (form, current) => {
     const given = { password: form.password.value, code: form.code.value };
     if (said) accountsSent();
     let got;
-    try { got = await api(path, { method, body: JSON.stringify({ ...body, ...given }) }); } catch (e) {
-      if (said && !(e instanceof SignedOut)) accountsAnswered(e.status < 500 ? `${title}: nothing was changed. ${e.message}`
-        : `${title}: it is not known whether this was done (${e.message}). The list is as of now, and is loaded once more soon.`, !(e.status < 500));
+    try { got = await api(path, { method, body: JSON.stringify({ ...body, ...given }), limit: said ? CHANGE_MS : undefined }); } catch (e) {
+      if (said && !(e instanceof SignedOut)) accountsAnswered(question, e.status < 500 ? `${title}: nothing was changed. ${e.message}`
+        : `${title}: it is not known whether this was done (${e.message}).`, e.status < 500 ? "refused" : "unknown");
       throw e;
     }
     if (said) {
       if (current()) closeStep();
-      await accountsAnswered(said);
+      await accountsAnswered(question, said);
     } else if (current()) await then(got);
   } };
   $("#stepask").elements.password.focus();
@@ -311,8 +312,24 @@ function noteSignIn(got, code) {  // what a person should know right after signi
 const RULE_WORDS = { nobody: "nobody", admins: "every admin", everyone: "everyone" };
 const LOOK_AGAIN_MS = 15000;  // a request whose answer was lost may still be at work for this long
 let accountsNow = null, accountsSending = 0;  // changes that were sent and have no answer yet
+const CHANGE_MS = 30000;  // without an answer by then it is not known whether a change was done; the password check and the locks take less
+let accountsTold = [], accountsAgain = 0;  // what came of each change since a window was opened: { question, text, how }; loads still to come
+function accountsShow() {
+  const lines = accountsTold.map((t) => t.text), msg = $("#accountsmsg");
+  if (accountsNow && !accountsSending && accountsTold.some((t) => t.how === "unknown"))
+    lines.push(accountsAgain ? "The list is as of now, and is loaded once more soon." : "The list was loaded once more after that.");
+  if ([...msg.children].map((n) => n.textContent).join("\n") !== lines.join("\n")) msg.replaceChildren(...lines.map((l) => el("span", l)));  // it is read out when set
+}
+// Two changes can be under way, so one outcome does not take another away. Of one question asked again only the last counts,
+// but a refusal does not settle what came of a try before it that had no answer.
+function accountsTell(text, question = null, how = "done") {
+  accountsTold = accountsTold.filter((t) => !question || t.question !== question || (t.how === "unknown" && how === "refused"));
+  accountsTold.push({ question, text, how });
+  accountsShow();
+}
+function accountsSay(text = "") { accountsTold = []; if (text) accountsTell(text); else accountsShow(); }  // and nothing else
 const ACCOUNT_HEAD = ["Name", "Role", "Second step", ""];
-const accountsUnknown = (why) => { accountsNow = null; table($("#accounts"), ACCOUNT_HEAD, [], why); };
+const accountsUnknown = (why) => { accountsNow = null; table($("#accounts"), ACCOUNT_HEAD, [], why); accountsShow(); };
 function accountsSent() {  // what the list said is not known to be true any more
   accountsGen++; accountsSending++;
   accountsUnknown("Not known now: a change is being saved. Then the list is loaded again.");
@@ -337,17 +354,29 @@ async function loadAccounts() {
   }), "There is no account.");
   if (held) focusOn(held);
   $("#ruleform").rule.value = got.rule;
+  accountsShow();
 }
-async function accountsAnswered(said, again = false) {
+async function accountsReload() {
   const mine = session;
-  accountsSending--;
-  $("#accountsmsg").textContent = said;
   try { await loadAccounts(); } catch (e) {
     if (e instanceof SignedOut || mine !== session) return;
-    accountsUnknown(`The list could not be loaded again: ${e.message}. Reload the page to see it.`);
+    if (!accountsSending) accountsUnknown(`The list could not be loaded again: ${e.message}. ${accountsAgain ? "It is tried once more soon." : "Reload the page to see it."}`);
   }
-  focusBack();
-  if (again) setTimeout(() => { if (mine === session && me?.role === "admin" && tab === "Admin") loadAccounts().catch(() => {}); }, LOOK_AGAIN_MS);
+}
+async function accountsAnswered(question, said, how) {
+  const mine = session, again = how === "unknown";
+  accountsSending--;
+  if (again) {
+    accountsAgain++;
+    setTimeout(() => {
+      if (mine !== session) return;
+      accountsAgain--;
+      if (me?.role === "admin" && tab === "Admin") accountsReload();
+    }, LOOK_AGAIN_MS);
+  }
+  accountsTell(said, question, how);
+  await accountsReload();
+  if (mine === session) focusBack();
 }
 function ruleText(rule, accounts) {
   if (rule === "nobody") return "Nobody has to have a second step any more. Whoever has one keeps it.";
@@ -373,6 +402,7 @@ function setUpSecondStep() {
   setUpPlaces();
   $("#stepbox").oncancel = (ev) => { if (!$("#stepcodes").hidden && !$("#stepkept").checked) ev.preventDefault(); };
   $("#stepbox").onclose = () => {  // also with the Escape key, which a browser does not let a page refuse twice
+    if ($("#stepbox").open) return;  // it was opened again since, and that is not to be closed
     const after = step?.after;
     if (step) closeStep();
     if (after) Promise.resolve(after()).catch(ownFailed);
@@ -381,11 +411,11 @@ function setUpSecondStep() {
   $("#ruleform").onsubmit = (ev) => {
     ev.preventDefault();
     const rule = ev.target.rule.value;
-    $("#accountsmsg").textContent = "";
-    if (!accountsNow) { $("#accountsmsg").textContent = "The list of accounts is not loaded. Wait for it, or reload the page."; return; }
-    if (rule === accountsNow.rule) { $("#accountsmsg").textContent = "Nothing to change: that is the rule now."; return; }
+    accountsSay();
+    if (!accountsNow) { accountsSay("The list of accounts is not loaded. Wait for it, or reload the page."); return; }
+    if (rule === accountsNow.rule) { accountsSay("Nothing to change: that is the rule now."); return; }
     const order = Object.keys(RULE_WORDS), asksMore = order.includes(accountsNow.rule) && order.indexOf(rule) > order.indexOf(accountsNow.rule);
-    if (asksMore && !me?.second_step) { $("#accountsmsg").textContent = "Turn on your own second step first, with Your sign-in at the top. That shows that codes fit this server's clock."; return; }
+    if (asksMore && !me?.second_step) { accountsSay("Turn on your own second step first, with Your sign-in at the top. That shows that codes fit this server's clock."); return; }
     askPerson({ title: "Who must have a second step", text: `${ruleText(rule, accountsNow.accounts)}${asksMore ? " Use a code from the app here, not a recovery code." : ""}`, go: "Change it",
       method: "PUT", path: "/api/accounts/second-step-rule", body: { rule }, said: `Changed. A second step is asked of ${RULE_WORDS[rule]}.` });
   };

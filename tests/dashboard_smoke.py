@@ -4197,11 +4197,71 @@ def no_answer(page, first, answer) -> None:
           "1 place" not in row.inner_text(), row.inner_text())
     page.unroute("**/api/accounts/unlimited")
     page.route("**/api/accounts", lambda r: r.abort())
-    page.evaluate("() => { accountsSent(); accountsAnswered('made up'); }")
+    page.evaluate("() => { accountsSay(); accountsSent(); accountsAnswered({}, 'made up', 'unknown'); }")
     expect(page.locator(listed)).to_contain_text("could not be loaded again")
-    check("places: a list that cannot be loaded says so", row.count() == 0 and said.inner_text() == "made up")
+    check("places: a list that cannot be loaded says so, and nothing else says that it is as of now",
+          row.count() == 0 and said.inner_text() == "made up", said.inner_text())
     page.unroute("**/api/accounts")
     page.evaluate("loadAccounts()")
+    expect(row).to_contain_text("viewer")
+    check("places: what is said of the list comes with the list", "The list is as of now" in said.inner_text(),
+          said.inner_text())
+
+    # two changes under way: neither outcome takes the other away
+    waiting: list = []
+    page.route("**/api/accounts/unlimited", lambda r: waiting.append(r))
+    ask = ("(n) => askPerson({ title: `Let ${n} see everything`, text: '', go: 'Go', path: '/api/accounts/unlimited', "
+           "said: `${n} sees all.` })")
+    page.evaluate("accountsSay()")
+    for n, name in enumerate(("ann", "ben", "cat"), 1):
+        page.evaluate(ask, name)
+        answer()
+        while len(waiting) < n:
+            page.wait_for_timeout(50)
+        page.keyboard.press("Escape")
+        expect(page.locator("#stepbox")).to_be_hidden()
+    waiting[0].fulfill(status=409, content_type="application/json", body='{"detail": "It was changed."}')
+    expect(said).to_contain_text("ann")
+    waiting[1].abort()
+    expect(said).to_contain_text("ben")
+    waiting[2].fulfill(content_type="application/json", body="{}")
+    expect(said).to_contain_text("cat sees all.")
+    expect(row).to_contain_text("viewer")
+    lines = said.locator("span").all_inner_texts()
+    check("places: of changes under way at once each outcome stays", len(lines) == 4
+          and "ann see everything: nothing was changed" in lines[0]
+          and "ben see everything: it is not known" in lines[1] and "as of now" in lines[3], lines)
+
+    # no answer at all: the time limit, made short here
+    page.evaluate("""() => { const real = AbortSignal.timeout.bind(AbortSignal); window.limits = [];
+        AbortSignal.timeout = (ms) => { window.limits.push(ms); return real(ms === 30000 ? 300 : ms); }; }""")
+    page.evaluate("accountsSay()")
+    page.evaluate(ask, "dan")
+    answer()
+    expect(page.locator("#stepmsg")).to_contain_text("did not answer in time")
+    page.click("#stepclose")
+    check("places: a change that hangs is given up after 30 s, and told as not known",
+          page.evaluate("window.limits.includes(30000)") and "dan see everything: it is not known" in said.inner_text(),
+          said.inner_text())
+    page.unroute("**/api/accounts/unlimited")
+
+    # a name of 64 letters on a small phone
+    name, size = "W" * 64, page.viewport_size
+    page.set_viewport_size({"width": 360, "height": 700})
+    page.evaluate("""(name) => { picking = { account: { name, role: "viewer", places: [], trouble: name }, had: [],
+        first: false, cameras: [], ticked: new Set(), nobody: name, name: "", password: "" }; showPlaces(); }""", name)
+    over = page.locator("#stepbox").evaluate("(b) => [b, ...b.querySelectorAll('h2, p')].filter((n) => n.offsetParent "
+                                             "|| n === b).map((n) => n.scrollWidth - n.clientWidth)")
+    check("places: the window for a long name fits 360 px", max(over) <= 0, over)
+    page.click("#stepclose")
+    page.evaluate("""(name) => { accountsSay(`${name} now has 1 place`); $("#zoneseen").textContent = name;
+        $("#whoname").textContent = name; }""", name)
+    wide = page.evaluate("document.documentElement.scrollWidth")
+    check("places: a long name does not make the page wider than 360 px", wide <= 360, wide)
+    page.set_viewport_size(size)
+    page.reload()
+    page.wait_for_selector("#tabs button")
+    page.click("#tabs button:text-is('Admin')")
     expect(row).to_contain_text("viewer")
 
 
@@ -4325,6 +4385,52 @@ def redrawn(page, tab, node: str, sensor: str, zone: str) -> None:
     refresh()
     check("places: a refresh leaves the map alone while a zone is half drawn",
           page.evaluate("window.wasMap === document.querySelector('#zones-map svg')"))
+
+    # with the picture and the boxes on it
+    seen = {"x": 0.1, "frame": True}
+
+    def boxes(r) -> None:
+        there = [] if seen["x"] is None else [{"kind": "person", "box": [seen["x"], 0.2, seen["x"] + 0.1, 0.6]}]
+        r.fulfill(content_type="application/json", body=json.dumps({"boxes": there, "note": ""}))
+    page.unroute("**/api/preview")
+    page.unroute("**/api/preview/detections")
+    page.route("**/api/preview", lambda r: r.fulfill(content_type="image/png", body=png(64, 36)) if seen["frame"]
+               else r.fulfill(status=404, body=""))
+    page.route("**/api/preview/detections", boxes)
+    page.check("#zoneoverlay")
+    page.check("#zoneboxes")
+    box, picture = page.locator("#zones-map .detbox"), page.locator("#zones-map image.backdrop")
+    expect(box).to_have_count(1)
+    page.evaluate("() => { window.wasMap = document.querySelector('#zones-map svg'); }")
+    seen["x"] = 0.6
+    refresh()
+    check("places: with a zone half drawn the box moves with the picture", box.get_attribute("x") == "384",
+          box.get_attribute("x"))
+    page.evaluate("document.querySelector('#zones-map').scrollIntoView({block: 'center'})")
+    at = page.locator("#zones-map svg").bounding_box()  # the pointer goes down on its edge, and it goes meanwhile
+    page.mouse.move(at["x"] + at["width"] * 0.6, at["y"] + at["height"] * 0.4)
+    page.mouse.down()
+    seen["x"] = None
+    refresh()
+    check("places: and goes when nobody is there", box.count() == 0 and picture.count() == 1)
+    page.mouse.up()
+    page.wait_for_timeout(200)
+    check("places: the click held meanwhile is a corner", page.evaluate("zoneDraft.points.length") == 3)
+    seen["frame"] = False
+    page.evaluate("load('Overview')")
+    expect(picture).to_have_count(0)
+    seen.update(frame=True, x=0.3)
+    refresh()
+    page.wait_for_timeout(200)
+    check("places: a picture that comes back is drawn before the next corner", picture.count() == 1)
+    page.check("#zoneboxes")
+    expect(box).to_have_count(1)
+    page.evaluate("() => { window.wasMap = document.querySelector('#zones-map svg'); }")
+    seen["frame"] = False
+    page.evaluate("load('Overview')")
+    expect(picture).to_have_count(0)
+    check("places: a picture that goes takes its boxes along", box.count() == 0 and page.evaluate(
+        "window.wasMap === document.querySelector('#zones-map svg') && zoneDraft.points.length === 3"))
     page.click("#zonecancel")
     page.unroute("**/api/preview")
     page.unroute("**/api/preview/detections")
@@ -4689,6 +4795,7 @@ def main() -> None:
                     (403, "/api/account/second-step"), (403, "/api/account/second-step/confirm"),  # by second_step
                     (409, "/api/accounts/second-step-rule"), (500, "/api/account"),
                     (403, "/api/accounts/places"), (409, "/api/accounts/places"),  # by limited_account
+                    (409, "/api/accounts/unlimited"),
                     (500, "/api/alerts"),  # made up by saved_alerts
                     *(b for b in bad_responses if b[0] == 409 and b[1].endswith("/settings")),  # made up by line_editor
                     (422, "/api/alerts/delivery"),  # the address that delivery_settings sees refused

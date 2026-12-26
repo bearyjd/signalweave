@@ -1,9 +1,11 @@
 """The routes with which an admin says what a limited account sees (ADR-0041), and the words of their window."""
+import io
 import json
 import shlex
 import shutil
 import sqlite3
 import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -11,6 +13,7 @@ import pytest
 
 pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient
+from signalweave_api import users
 from signalweave_api.auth import AuthStore
 from signalweave_api.places import Changed, Limits, NotShown
 from signalweave_core import CoreService
@@ -456,3 +459,16 @@ assert.ok(sayRedrawn(draft).startsWith("Pool is among the places of ann. This ac
 draft.zones = [{zone: "Gate", polygon: square}]; draft.lines = [{line: "Gate", points: [[0, 0], [1, 1]]}];
 assert.ok(sayRedrawn(draft).includes("Gate is among"), "a zone that became a line");
 """)
+
+
+def test_the_command_makes_no_name_that_it_would_take_for_an_option(boss, monkeypatch):
+    def add(name):
+        monkeypatch.setattr(sys, "argv", ["users", "add", "--db", boss.site.auth, "--core-db", "none", "--", name])
+        monkeypatch.setattr(sys, "stdin", io.StringIO(PW + "3\n"))
+        users.main()
+    with pytest.raises(SystemExit, match="must not begin with -"):
+        add("-x")
+    assert boss.store.password_of("-x") is None
+    boss.store.set_user("-old", PW, "viewer")  # made before
+    add("-old")
+    assert boss.store.confirm("-old", PW + "3", "testclient")

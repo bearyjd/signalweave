@@ -110,15 +110,15 @@ function placesButton(a) {
   b.onclick = () => openPlaces(a.name).catch(placesFailed);
   return b;
 }
-function placesFailed(e) { if (!(e instanceof SignedOut)) $("#accountsmsg").textContent = `The places could not be loaded: ${e.message}.`; }
+function placesFailed(e) { if (!(e instanceof SignedOut)) accountsTell(`The places could not be loaded: ${e.message}.`); }
 async function openPlaces(name) {  // null: a new account
   const n = stepGen;
   askedFrom = name === null ? $("#accountnew").textContent : `Places of ${name}`;
-  $("#accountsmsg").textContent = "";
+  accountsSay();
   const { places, accounts } = await api("/api/accounts/places");
   if (n !== stepGen || tab !== "Admin") return;  // something else was opened meanwhile
   const account = accounts.find((a) => a.name === name) ?? null;
-  if (name !== null && !account) { $("#accountsmsg").textContent = `${name} is not a viewer any more. Reload the page.`; return; }
+  if (name !== null && !account) { accountsTell(`${name} is not a viewer any more. Reload the page.`); return; }
   const had = account?.places ?? [];
   picking = { account, had, first: !account?.places, cameras: placeCameras(places, had), ticked: new Set(had.map(placeKey)), nobody: givenToNobody(places, accounts), name: "", password: "" };
   showPlaces();
