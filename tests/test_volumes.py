@@ -57,6 +57,39 @@ def test_every_volume_of_an_image_has_a_mount_in_the_compose_files():
     assert len(seen) == 9  # none was overlooked
 
 
+def forced_without_volumes(code):
+    """Whether a line forces a container away and leaves its volumes, wherever among the options `-f` stands."""
+    for call in re.findall(r"""(?:podman|ENGINE\}?|\beng)["', ]+rm\b([^;|&>)\]]*)""", code):
+        options = re.findall(r"""(?<![\w-])--?[a-z]+""", call)
+        short = "".join(o[1:] for o in options if not o.startswith("--"))
+        if ("f" in short or "--force" in options) and "v" not in short and "--volumes" not in options:
+            return True
+    return False
+
+
+def test_the_search_for_forced_removals_sees_other_orders():
+    for bad in ("podman rm -f x", 'podman rm -t 0 -f "$c"', '["podman", "rm", "-t", "0", "-f", name]',
+                '[eng, "rm", "-f", "--ignore", name]', "$ENGINE rm --force x", "${ENGINE} rm -ft 0 x",
+                "podman rm -f -v a; podman rm -t 3 -f b"):
+        assert forced_without_volumes(bad), bad
+    for good in ("podman rm -f -v x", "podman rm -t 0 -v -f x", '["podman", "rm", "-f", "-v", name]',
+                 "podman rm x", "$ENGINE rm -fv x", "podman volume rm -f x", "$ENGINE network rm -f x"):
+        assert not forced_without_volumes(good), good
+
+
+def test_a_failed_start_of_the_test_database_leaves_other_containers_alone(tmp_path):
+    fake = tmp_path / "podman"
+    fake.write_text(f'#!/bin/bash\necho "$*" >> {tmp_path}/calls\n[ "$1" != "$FAILS" ] || exit 125\necho made-here\n')
+    fake.chmod(0o755)
+    env = os.environ | {"PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    for fails, removed in (("create", []), ("start", ["rm -f -v made-here"])):
+        (tmp_path / "calls").unlink(missing_ok=True)
+        run = subprocess.run(["bash", str(ROOT / "tests/postgres_run.sh")], env=env | {"FAILS": fails},
+                             capture_output=True, timeout=30)
+        assert run.returncode == 125
+        assert [c for c in (tmp_path / "calls").read_text().splitlines() if c.startswith("rm")] == removed
+
+
 def test_containers_are_removed_with_their_anonymous_volumes():
     """`podman rm -f` leaves them behind, also of a container that was started with `--rm`."""
     folders = [ROOT / f for f in ("scripts", "apps", "packages", "adapters", "tests")]
@@ -65,8 +98,7 @@ def test_containers_are_removed_with_their_anonymous_volumes():
     for path in (p for f in folders for p in f.rglob("*") if p.suffix in (".py", ".sh") and p.name != me):
         for number, line in enumerate(path.read_text().splitlines(), 1):
             code = line.split(" # ")[0]
-            if re.search(r"""(?:podman|\$ENGINE|\$\{?ENGINE\}?|ENGINE|eng)["', ]+rm["', ]+-f(?!["', ]+-v)""", code) \
-                    and not line.lstrip().startswith("#"):
+            if forced_without_volumes(code) and not line.lstrip().startswith("#"):
                 found.append(f"{path.relative_to(ROOT)}:{number}: {code.strip()}")
     # its count would show nothing if it removed them itself; and what a test looks for in a text
     allowed = ("podman rm -f -a", 'in caplog.text')
@@ -85,8 +117,8 @@ def test_the_command_of_the_guide_removes_only_empty_anonymous_unused_volumes(tm
     fake.write_text(f"""#!/bin/bash
 echo "$*" >> {tmp_path}/calls
 case "$1 $2" in
-  "volume ls") [[ "$*" == *"--filter dangling=true"* && "$*" == *"{wanted}"* && -z "$DOWN" ]] || exit 125
-    printf '%s\\n' empty1 '' full newline late locked busy empty2 ;;
+  "volume ls") [[ "$*" == *"--filter dangling=true"* && "$*" == *"{wanted}"* ]] || exit 125
+    printf '%s\\n' empty1 '' full newline late locked busy empty2; [ -z "$DOWN" ] || exit 125 ;;
   "volume inspect") [[ "$*" != *late* ]] || echo x > "{volumes}/late/_data/file"; echo "{volumes}/${{@: -1}}/_data" ;;
   "unshare rmdir") [ $# = 3 ] && [[ "$3" != *locked* ]] || exit 2; rmdir "$3" ;;
   "volume rm") [ $# = 3 ] && [ "$3" != busy ] || exit 2; rm -r "{volumes}/$3" ;;

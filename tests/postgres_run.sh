@@ -10,9 +10,11 @@ PORT=${PORT:-28501}
 PY=${PY:-.venv/bin/python}
 NAME=sw-pgtest-$$
 PW=$(head -c 12 /dev/urandom | base64 | tr -dc A-Za-z0-9)
-cleanup() { podman rm -f -v "$NAME" >/dev/null 2>&1 || true; }
+ID=""  # only what this run made: a container that already had the name keeps its data
+cleanup() { [ -z "$ID" ] || podman rm -f -v "$ID" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
-podman run -d --pull=never --name "$NAME" -e POSTGRES_PASSWORD="$PW" -p "127.0.0.1:$PORT:5432" "$IMAGE" >/dev/null
+ID=$(podman create --pull=never --name "$NAME" -e POSTGRES_PASSWORD="$PW" -p "127.0.0.1:$PORT:5432" "$IMAGE")
+podman start "$ID" >/dev/null
 for _ in $(seq 60); do podman exec "$NAME" pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1 && break; sleep 1; done
 sleep 2  # the image restarts the server once after initialising
 podman exec "$NAME" pg_isready -U postgres -h 127.0.0.1 >/dev/null
