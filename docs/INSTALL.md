@@ -405,8 +405,10 @@ the switch, the way back and a backup are then buttons.
 3. In the dashboard, Admin, **Server**, press **Switch to**. It asks for your password, and for a code if you have a second step.
 
 A backup is made first. The dashboard is away for some minutes, the page waits for it, and the nodes keep their events. If the new version is not healthy, the
-server goes back by itself and the card says so. **Go back to** is offered for 7 days. After `prepare`, do not change the folder or `signalweave.env`
-before the switch: the helper then refuses, and `prepare` has to run again.
+server goes back by itself and the card says so. **Go back to** is offered for 7 days, as long as the folder and `signalweave.env` stay as they were at
+the switch. After the next `git pull` that changes the compose file, the broker settings or these scripts, or a change of `signalweave.env`, the card says so, and
+the way back is a command at the server: `server_upkeep.py rollback` with the directory of the backup from just before the switch, as in
+[Upgrade and roll back](DEPLOYMENT.md#upgrade-and-roll-back). In the same way, do not change the folder or `signalweave.env` between `prepare` and the switch: the helper then refuses, and `prepare` has to run again.
 
 The backups are in `backups/`, or where `install --updates --to DIR` says. They hold personal data and all keys. The helper makes at most 8 and deletes
 none; when 8 are there, move or delete some. To end all this but the start after a reboot: `install --no-updates`.

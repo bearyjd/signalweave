@@ -69,7 +69,8 @@ def _report(raw: Any) -> dict[str, Any]:
             "id": _is(o["id"], IDENT), "version": _is(o["version"], VERSION),
             "why": _or_none(o["why"], lambda w: _is(w, REASONS))}),
         "back": _or_none(got["back"], lambda b: {
-            "id": _is(b["id"], IDENT), "version": _is(b["version"], VERSION), "until": _stamp(b["until"])}),
+            "id": _is(b["id"], IDENT), "version": _is(b["version"], VERSION), "until": _stamp(b["until"]),
+            "why": _or_none(b["why"], lambda w: _is(w, REASONS))}),
         "free_from": {k: _or_none(got["free_from"][k], _stamp) for k in ("backup", "change")},
         "backups": _count(got["backups"]), "most": _count(got["most"]),
         "last": _or_none(got["last"], lambda r: {
@@ -81,9 +82,13 @@ class ServerHelper:
     def __init__(self, core):
         self.core = core
 
+        self.possible = core.storage.name == "sqlite"  # scripts/server_upkeep.py knows no other
+
     def _raw(self, key: str) -> Any:
-        row = self.core.db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
-        return row[0] if row else None
+        """As bytes from SQLite, which would fail as a whole on text that is not UTF-8."""
+        column = "CAST(value AS BLOB)" if self.possible else "value"
+        row = self.core.db.execute(f"SELECT {column} FROM settings WHERE key=?", (key,)).fetchone()
+        return row[0].decode(errors="replace") if row and isinstance(row[0], bytes) else row[0] if row else None
 
     def helper(self) -> dict[str, Any] | None:
         try:
@@ -99,8 +104,8 @@ class ServerHelper:
             return None
 
     def view(self, now: datetime) -> dict[str, Any]:
-        """`runs`: whether the helper was heard of lately. `request`: the last one, `waiting` until the helper takes it
-        up, says how it ended, or it is too old."""
+        """`possible`: whether there can be a helper with this database. `runs`: whether it was heard of lately.
+        `request`: the last one, `waiting` until the helper takes it up, says how it ended, or it is too old."""
         helper, request = self.helper(), self.request()
         runs = bool(helper) and abs(now - _time(helper["at"])) < FRESH
         if request:
@@ -109,7 +114,7 @@ class ServerHelper:
             old = not timedelta(minutes=-1) <= now - _time(request["asked"]) < OPEN
             request = request | {"state": "answered" if answered else "taken" if taken else "expired" if old
                                  else "waiting"}
-        return {"runs": runs, "helper": helper, "request": request}
+        return {"possible": self.possible, "runs": runs, "helper": helper, "request": request}
 
     def refuse(self, action: Any, target: Any, now: datetime) -> None:
         """What can be known here speaks against it. The helper looks at all of it again, and at more."""
@@ -126,6 +131,8 @@ class ServerHelper:
         free = helper["free_from"]["backup" if action == "backup" else "change"]
         if free and now < _time(free):
             raise NotNow("That was done a short time ago. It is possible again later.")
+        if action == "backup" and helper["backups"] >= helper["most"]:
+            raise NotNow("There are too many backups that the helper made. Move or delete some on the server.")
         there = {"backup": {"id": "", "why": None}, "upgrade": helper["offer"], "back": helper["back"]}[action]
         if not there or there["id"] != target or there.get("why"):
             raise NotNow("The server has other versions now. Look again.")

@@ -87,7 +87,7 @@ def test_the_log_goes_to_the_journal_too(server):  # noqa: F811
     assert out.flushed.endswith("Z hello\n") and out.flushed == (server.tmp / "x.log").read_text()
 
 
-@pytest.mark.parametrize("age, fine", [(-61, False), (-60, True), (600, True), (601, False)])
+@pytest.mark.parametrize("age, fine", [(-61, False), (-60, True), (599, True), (600, False), (601, False)])
 def test_how_old_a_request_may_be(server, age, fine):  # noqa: F811
     asked = sh.datetime.strptime(GOOD["asked"], sh.STAMP).replace(tzinfo=sh.timezone.utc)
     assert bool(sh.request_in(json.dumps(GOOD), asked + timedelta(seconds=age))) == fine

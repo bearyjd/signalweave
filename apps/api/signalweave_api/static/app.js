@@ -48,6 +48,7 @@ async function api(path, { as, limit, ...options } = {}) {  // `limit`: how long
   try {
     const r = await fetch(path, { signal: limit ? AbortSignal.timeout(limit) : options.method || as === "blob" ? undefined : AbortSignal.timeout(ANSWER_MS),
       ...options, headers: { "x-signalweave": "1", "content-type": "application/json" } });
+    checkPage(r.headers.get("x-signalweave-page"));
     const at = Date.parse(r.headers.get("date"));  // to the second
     if (at && asked >= clockAsked) {  // an answer that a newer one overtook may be from before the server's clock was set
       clockAsked = asked;

@@ -2,7 +2,12 @@
 what could not be written down (ADR-0043). Most of these did harm in a review. With the faked machine
 of test_server_helper.py."""
 import json
+import os
+import signal
+import sqlite3
 import sys
+from contextlib import closing
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -19,6 +24,7 @@ from test_server_requests import (  # noqa: E402, F401 - some are fixtures
     data,
     last,
     prepare,
+    records,
     said,
     server,
     upgraded,
@@ -205,7 +211,7 @@ def test_an_upgrade_of_the_dashboard_that_cannot_be_noted(server, monkeypatch): 
 def test_the_way_back_after_an_upgrade_whose_note_was_lost_has_the_right_backup(server, monkeypatch):  # noqa: F811
     room = disk_full(monkeypatch, ended)
     ask(server, "upgrade", prepare(server)["offer"])
-    monkeypatch.setattr(sh.Helper, "finish", lambda *a: (_ for _ in ()).throw(Killed()))
+    monkeypatch.setattr(sh.Helper, "finish", lambda *a, **k: (_ for _ in ()).throw(Killed()))
     with pytest.raises(Killed):
         turns(server, 1)
     monkeypatch.undo()
@@ -237,6 +243,163 @@ def test_a_journal_that_was_written_although_the_disk_said_no_is_ended_too(serve
     monkeypatch.setattr(su, "sync_dir", refused)
     assert do(server, "backup", "--to", server.tmp / "backups")[0] == 1 and up(server) == ALL
     assert state(server, "upkeep.json")["stage"] == "ended"
+
+
+# ------------------------------------------------------------- limits, and what the dashboard hears
+
+def test_the_way_back_says_why_it_is_not_open_any_more(server):  # noqa: F811
+    one = upgraded(server)
+    turns(server, 1, one)
+    assert said(server)["helper"]["back"]["why"] is None
+    with open(server.tmp / "signalweave.env", "a") as f:
+        f.write("SW_TIMEZONE=UTC\n")
+    server.clock += 60
+    turns(server, 1, one)
+    assert said(server)["helper"]["back"]["why"] == "changed"
+    ask(server, "back", ONE, TWO)
+    turns(server, 1, one)
+    assert last(server) == ("refused", "changed") and image_in_use(server) == BUILT
+
+
+def test_the_way_back_to_a_version_that_is_gone_is_not_open(server):  # noqa: F811
+    one = upgraded(server)
+    del server.images[OLD]
+    server.clock += 60
+    turns(server, 1, one)
+    assert said(server)["helper"]["back"]["why"] == "image_gone"
+
+
+def test_what_is_stopped_or_full_is_said_before_somebody_asks(server):  # noqa: F811
+    one = upgraded(server)
+    server.services["edge"]["running"] = False
+    server.clock += 60
+    turns(server, 1, one)
+    assert said(server)["helper"]["back"]["why"] == "stopped"
+
+
+@pytest.mark.parametrize("why", ["stopped", "full"])
+def test_a_prepared_version_says_so_too(server, monkeypatch, why):  # noqa: F811
+    prepare(server)
+    if why == "stopped":
+        server.services["edge"]["running"] = False
+    else:
+        monkeypatch.setattr(sh, "MAX_BACKUPS", 0)
+    turns(server, 1)
+    assert said(server)["helper"]["offer"]["why"] == why
+
+
+def test_a_helper_that_was_stopped_does_not_blame_the_new_version(server):  # noqa: F811
+    offer = prepare(server)["offer"]
+    one = helper(server)
+
+    def told_to_stop(h):
+        server.fail.clear()
+        os.kill(os.getpid(), signal.SIGTERM)
+    server.fail["podman-compose"] = told_to_stop
+    ask(server, "upgrade", offer)
+    one.turn()
+    assert image_in_use(server) == OLD and last(server) == ("went_back", "interrupted"), log(server)
+    server.fail.clear()
+    turns(server, 2)
+    assert records(server)[-1]["reason"] == "interrupted"
+
+
+def flood(h, one, action, target, n):
+    """So many requests, one at each look."""
+    h.argv.clear()
+    before = log(h).count("Asked for in the dashboard")
+    for i in range(n):
+        ask(h, action, target, f"{i + 100:032x}")
+        turns(h, 1, one)
+    return log(h).count("Asked for in the dashboard") - before
+
+
+@pytest.mark.parametrize("why", ["full", "stopped", "space", "gone"])
+def test_the_limits_hold_for_requests_that_are_refused_late_too(server, monkeypatch, why):  # noqa: F811
+    """Whoever controls core's database could push all else out of the log, and keep podman busy."""
+    action, target = "backup", ""
+    if why == "full":
+        monkeypatch.setattr(sh, "MAX_BACKUPS", 0)
+    elif why == "space":
+        server.room = 1
+    else:
+        action, target = "upgrade", prepare(server)["offer"]
+        if why == "stopped":
+            server.services["edge"]["running"] = False
+        else:
+            server.fail["image inspect"] = lambda h: (125, "no such image")
+    one = helper(server)
+    begun = flood(server, one, action, target, 60)
+    assert begun <= sh.REFUSALS + 1
+    assert log(server).count("refused") <= sh.REFUSALS
+    assert last(server) == ("refused", "limit") and one.free_from("backup" if action == "backup" else "change")
+    size = len(log(server))
+    flood(server, one, action, target, 20)
+    assert len(log(server)) == size
+    server.clock += 86400
+    monkeypatch.undo()
+    server.fail.clear()
+    server.room = 1 << 40
+    server.services["edge"]["running"] = True
+    ask(server, action, target, TWO)
+    turns(server, 1, one)
+    assert last(server) == ("done", None)  # nobody is locked out for good
+
+
+def test_what_stopped_the_server_is_recorded_however_much_was_refused_before(server):  # noqa: F811
+    one = upgraded(server)
+    one.mem["refusals"] = [f"{server.now():%Y-%m-%d}", sh.REFUSALS]
+    server.refuses = True
+    ask(server, "back", ONE, TWO)
+    turns(server, 2, one)
+    assert last(server) == ("refused", "data") and records(server)[-1]["request"] == TWO
+    assert f"back ({TWO}): refused, data" in log(server)
+
+
+def test_a_result_is_in_the_audit_log_once(server):  # noqa: F811
+    small, lost = type(server).small, []
+
+    def answer_lost(cmd, said, *a, **k):
+        got = small(server, cmd, said, *a, **k)
+        if "server.result" in cmd[6] and len(lost) < 3:
+            lost.append(1)
+            return None
+        return got
+    server.small = answer_lost
+    ask(server, "backup")
+    turns(server, 8)
+    assert len(lost) == 3 and [r["request"] for r in records(server)] == [ONE]
+
+
+@pytest.mark.parametrize("key", ["server_request", "server_helper"])
+def test_a_row_that_is_not_text_is_no_report_and_no_request(server, key):  # noqa: F811
+    with closing(sqlite3.connect(server.volume / "core.db")) as db, db:
+        db.execute("INSERT OR REPLACE INTO settings VALUES (?, CAST(x'ff41' AS TEXT))", (key,))
+    got = said(server)
+    assert got["helper"] is None and got["request"] is None
+    one = helper(server)
+    one.turn()
+    assert one.told and said(server)["runs"]
+
+
+def test_a_request_is_too_old_for_the_helper_when_the_page_says_so(server):  # noqa: F811
+    ask(server, "backup", asked=server.now() - timedelta(seconds=sh.OPEN_S))
+    turns(server, 1)
+    assert not last(server)[0] and said(server)["request"]["state"] == "expired"
+
+
+def test_a_version_in_another_form_does_not_hide_the_helper(server):  # noqa: F811
+    prepare(server)
+    path = notes(server) / su.PREPARED
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"version": "1.0 <b>"}))
+    turns(server, 1)
+    assert said(server)["helper"]["offer"]["version"] == "unknown"
+
+
+def test_a_container_that_answers_without_end_is_cut_off():
+    host = sh.Host()
+    assert host.small([sys.executable, "-c", "print('x' * 19_999)"], "") == "x" * 19_999 + "\n"
+    assert host.small([sys.executable, "-c", "print('x' * 20_000)"], "") is None
 
 
 # ------------------------------------------------------------- what podman does not say

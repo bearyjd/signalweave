@@ -67,7 +67,7 @@ BACK_DAYS = 7            # so long the way back is offered. After that it is a d
 MAX_BACKUPS = 8          # of the helper, that are still there. It deletes none, so somebody has to
 FLOOR = 2 * 1024 ** 3    # what has to stay free on the disk beside a backup
 TELL_S = 60              # the dashboard hears from the helper at least this often
-REFUSALS = 20            # a day are logged: a request costs its sender nothing
+REFUSALS = 20            # a day are logged and cost nothing else; each one after that begins the pause of its kind
 VERSION = re.compile(r"[0-9A-Za-z._-]{1,64}")
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -77,6 +77,7 @@ TALK = """import json, signal, sqlite3, sys
 signal.alarm(20)
 said = sys.stdin.read()
 db = sqlite3.connect("file:/data/core.db?mode=rw", uri=True, timeout=5)
+db.text_factory = lambda raw: raw.decode(errors="replace")
 if said:
     with db:
         db.execute("DELETE FROM settings WHERE key='server_helper'")
@@ -88,8 +89,10 @@ RECORD = """import json, signal, sys
 from datetime import datetime, timezone
 from signalweave_core.service import CoreService
 signal.alarm(60)
-core = CoreService("/data/core.db", backfill=False)
-core.audit(datetime.now(timezone.utc), "server.result", json.loads(sys.stdin.read()))
+core, said = CoreService("/data/core.db", backfill=False), json.loads(sys.stdin.read())
+if not core.db.execute("SELECT 1 FROM audit WHERE kind='server.result' AND instr(detail, ?) > 0",
+                       (said["request"],)).fetchone():
+    core.audit(datetime.now(timezone.utc), "server.result", said)
 core.close()
 print("written")"""
 
@@ -164,7 +167,7 @@ def request_in(raw, now: datetime) -> dict | None:
         age = now - datetime.strptime(asked, STAMP).replace(tzinfo=timezone.utc)
     except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
         return None
-    if not fine or not timedelta(minutes=-1) <= age <= timedelta(seconds=OPEN_S):
+    if not fine or not timedelta(minutes=-1) <= age < timedelta(seconds=OPEN_S):
         return None
     return {"id": ident, "action": action, "target": target}
 
@@ -273,6 +276,11 @@ def code_here() -> dict[str, str]:
 
 
 LOADED = code_here()  # of those that this program runs
+
+
+def shown(version) -> str:
+    """In the only form that the API passes on: it drops a report with another one as a whole."""
+    return version if isinstance(version, str) and VERSION.fullmatch(version) else "unknown"
 
 
 def names(got) -> set[str]:
@@ -659,23 +667,38 @@ class Helper:
         runs = {c["image_id"] for c in found if c["service"] in up.USING}
         if ready.get("root") != str(ROOT) or runs == {ready.get("image_id")}:
             return None
-        try:
-            env = si.pairs(self.env_file.read_text())
-        except (OSError, ValueError):
-            env = {}
-        why = "changed" if up.along(ROOT, env) != ready.get("along") else \
+        why = "changed" if self.along_now() != ready.get("along") else \
             "other_version" if runs != {ready.get("from")} else \
-            "image_gone" if self.eyes.image_id(str(ready.get("image"))) != ready.get("image_id") else None
-        return ready | {"why": why}
+            "image_gone" if self.eyes.image_id(str(ready.get("image"))) != ready.get("image_id") else \
+            "stopped" if self.idle(found) else \
+            "full" if backups_of(self.to, self.project) >= MAX_BACKUPS else None
+        return ready | {"version": shown(ready.get("version")), "why": why}
+
+    def along_now(self) -> dict[str, str]:
+        try:
+            return up.along(ROOT, si.pairs(self.env_file.read_text()))
+        except (OSError, ValueError):
+            return {}
+
+    @staticmethod
+    def idle(found: list[dict]) -> bool:
+        """Whether something was stopped, which an upgrade and the way back would start."""
+        return any(c["service"] and not c["running"] for c in found)
 
     def way_back(self, found: list[dict]) -> dict | None:
-        """The last upgrade made through the dashboard, while its version runs and it can be undone there."""
+        """The last upgrade made through the dashboard, while its version runs and not too much time has passed, with
+        what speaks against undoing it there, if anything."""
         last = self.mem.get("upgrade")
         if not isinstance(last, dict) or {c["image_id"] for c in found if c["service"] in up.USING} != {
                 last["image_id"]} or not (Path(last["backup"]) / up.MANIFEST).is_file():
             return None
         until = datetime.strptime(last["at"], STAMP).replace(tzinfo=timezone.utc) + timedelta(days=BACK_DAYS)
-        return last | {"until": until.strftime(STAMP)} if self.host.now() < until else None
+        if self.host.now() >= until:
+            return None
+        why = "changed" if self.along_now() != last["along"] else \
+            "image_gone" if self.eyes.image_id(last["from"]) != last["from"] else \
+            "stopped" if self.idle(found) else None
+        return last | {"until": until.strftime(STAMP), "why": why}
 
     def report(self, found: list[dict]) -> dict:
         """What the dashboard shows. No path, no name of a file, and nothing that was read from the database."""
@@ -685,26 +708,41 @@ class Helper:
                 "person": bool(self.unsaved) or up.journal(self.dir).get("stage") == "person",
                 "doing": {k: doing[k] for k in ("id", "action")} if doing else None,
                 "offer": {"id": ready["offer"], "version": ready["version"], "why": ready["why"]} if ready else None,
-                "back": {"id": back["id"], "version": back["version"], "until": back["until"]} if back else None,
+                "back": {k: back[k] for k in ("id", "version", "until", "why")} if back else None,
                 "free_from": {k: v.strftime(STAMP) if v else None for k, v in free.items()},
                 "backups": backups_of(self.to, self.project), "most": MAX_BACKUPS, "last": self.mem.get("last")}
 
     def answer(self, asked: dict, core: str) -> None:
         if asked["id"] not in self.mem.get("handled", []):
             with self.alone() as free:  # if somebody works at the terminal it waits, until it is too old
-                if free and (found := self.look()) is not None:
-                    self.do(asked, found, core)
+                if free:
+                    self.do(asked, core)
 
-    def do(self, asked: dict, found: list[dict], core: str) -> None:
-        """Decide and carry out, under the lock."""
-        done = self.mem.get("handled", [])
-        action, ready, back = asked["action"], self.offered(found), self.way_back(found)
-        kind = "backup" if action == "backup" else "change"
-        why = "unfinished" if not self.is_settled() else "limit" if self.free_from(kind) else None
-        if not why and action == "upgrade":
-            why = "target" if not ready or asked["target"] != ready["offer"] else ready["why"]
-        elif not why and action == "back":
-            why = "target" if not back or asked["target"] != back["id"] else None
+    def refused_today(self) -> list:
+        today, said = f"{self.host.now():%Y-%m-%d}", self.mem.get("refusals")
+        return said if said and said[0] == today else [today, 0]
+
+    def do(self, asked: dict, core: str) -> None:
+        """Decide and carry out, under the lock. What a look at the own notes refuses comes first: podman is not asked
+        for that."""
+        done, action = self.mem.get("handled", []), asked["action"]
+        kind, spent = "backup" if action == "backup" else "change", self.refused_today()[1] >= REFUSALS
+        there = up.kept(self.dir / up.PREPARED).get("offer") if action == "upgrade" else (
+            self.mem.get("upgrade") or {}).get("id")
+        why = "unfinished" if not self.is_settled() else "limit" if self.free_from(kind) else \
+            "target" if action != "backup" and asked["target"] != there else None
+        before = dict(self.mem.get("began", {}))
+        if not why:
+            if (found := self.look()) is None:
+                return
+            ready, back = self.offered(found), self.way_back(found)
+            if action == "backup":
+                why = "full" if backups_of(self.to, self.project) >= MAX_BACKUPS else None
+            else:
+                chosen = ready if action == "upgrade" else back
+                why = chosen["why"] if chosen else "target"
+            if why and spent:
+                self.mem["began"] = before | {kind: self.host.now().strftime(STAMP)}
         doing = {"id": asked["id"], "action": action, "target": asked["target"],
                  "began": f"{self.host.now():%Y%m%dT%H%M%SZ}"}
         self.mem["handled"] = [*done, asked["id"]][-200:]  # a request is too old long before it falls out of this
@@ -716,7 +754,6 @@ class Helper:
         elif action == "back":
             doing |= {"backup": back["backup"], "from": back["image_id"], "image_id": back["from"],
                       "along": back["along"]}
-        before = dict(self.mem.get("began", {}))
         self.mem["began"] = before | {kind: self.host.now().strftime(STAMP)}
         self.mem["doing"] = doing
         if not self.save():  # or it could be done again and again
@@ -728,9 +765,9 @@ class Helper:
         work = self.carry_out(doing)
         if up.unfinished(up.journal(self.dir)) and work.signals.came:
             return  # a shutdown: `resumed` tells how it ended
-        if work.cause and not work.touched:
+        if work.cause and not work.touched and not spent:
             self.mem["began"] = before  # nothing was stopped, so it need not wait
-        self.finish(doing, *self.outcome(work), str(work.made or ""))
+        self.finish(doing, *self.outcome(work), str(work.made or ""), touched=work.touched)
 
     @staticmethod
     def outcome(work: Careful) -> tuple[str, str | None]:
@@ -743,7 +780,7 @@ class Helper:
         if work.cause:
             return "refused", work.cause
         if work.went_back and work.task == "upgrade":
-            return "went_back", "unhealthy"
+            return "went_back", "interrupted" if work.signals.came else "unhealthy"
         return "not_done", "interrupted" if work.signals.came else "failed"
 
     def carry_out(self, doing: dict) -> Careful:
@@ -754,7 +791,8 @@ class Helper:
                 "back": ("rollback", doing.get("backup"))}[action]
         return self.upkeep(*args, by=doing["id"], kind=Careful, task=action, want=doing | {"to": self.to})
 
-    def finish(self, doing: dict, result: str, reason: str | None, backup: str = "") -> None:
+    def finish(self, doing: dict, result: str, reason: str | None, backup: str = "",
+               touched: bool = False) -> None:
         action, now = doing["action"], self.host.now().strftime(STAMP)
         self.mem.pop("doing", None)
         self.mem["last"] = {"id": doing["id"], "action": action, "result": result, "reason": reason, "at": now}
@@ -762,16 +800,13 @@ class Helper:
             if not (Path(backup) / up.MANIFEST).is_file():
                 backup = backup_of(self.to, self.project, doing)
             self.mem["upgrade"] = {"id": doing["id"], "at": now, "backup": backup, "along": doing["along"],
-                                   "version": self.eyes.image_version(doing["from"]) or "unknown",
+                                   "version": shown(self.eyes.image_version(doing["from"])),
                                    "from": doing["from"], "image_id": doing["image_id"]}
         elif result == "done" and action == "back":
             self.mem["upgrade"] = None
-        said = self.mem.get("refusals") or [now[:10], 0]
-        if said[0] != now[:10]:
-            said = [now[:10], 0]
+        said = self.mem["refusals"] = self.refused_today()
         said[1] += result == "refused"
-        self.mem["refusals"] = said
-        if result != "refused" or said[1] <= REFUSALS:
+        if result != "refused" or touched or said[1] <= REFUSALS:
             self.say(f"{action} ({doing['id']}): {result}" + f", {reason}" * bool(reason) + ".")
             self.mem["to_record"] = [*self.mem.get("to_record", []), {
                 "request": doing["id"], "action": action, "result": result, "reason": reason}][-REFUSALS:]

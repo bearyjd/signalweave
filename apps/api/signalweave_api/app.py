@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from signalweave_analytics import (
     LEFT_OUT_RULE,
@@ -117,12 +117,16 @@ OVERLAY_NOTE = "Experimental. Boxes of the latest detections on the preview fram
 RF_POINTS = 720
 RADIO = ("rf.band_power", "rf.spectrum")
 STATIC = Path(__file__).parent / "static"
+# which page this server hands out: an open one that came with another says so. Not the version, which nobody needs who
+# is not signed in, but a digest of files that anybody can fetch
+PAGE = hashlib.sha256(b"\0".join(f.read_bytes() for f in sorted(STATIC.iterdir()) if f.is_file())).hexdigest()[:16]
 HEADERS = {
     "Content-Security-Policy": "default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'; "
                                "base-uri 'none'; form-action 'self'",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",
+    "X-SignalWeave-Page": PAGE,
 }
 
 
@@ -2222,7 +2226,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     # -- dashboard ---------------------------------------------------------
     @app.get("/")
     def index():
-        return FileResponse(STATIC / "index.html")
+        return HTMLResponse((STATIC / "index.html").read_text(encoding="utf-8").replace('content="PAGE"',
+                                                                                        f'content="{PAGE}"', 1))
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     return app

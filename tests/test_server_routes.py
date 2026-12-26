@@ -23,8 +23,16 @@ ONE, TWO = "1" * 32, "2" * 32
 NOW = datetime(2026, 1, 6, 12, tzinfo=timezone.utc)
 REPORT = {"v": 1, "at": "2026-01-06T12:00:00Z", "project": "signalweave", "person": False, "doing": None,
           "offer": {"id": ONE, "version": "1.2-ab", "why": None},
-          "back": {"id": TWO, "version": "1.1", "until": "2026-01-10T00:00:00Z"},
+          "back": {"id": TWO, "version": "1.1", "until": "2026-01-10T00:00:00Z", "why": None},
           "free_from": {"backup": None, "change": None}, "backups": 1, "most": 8, "last": None}
+
+
+def helper_possible(core):
+    return core.storage.name == "sqlite"
+
+
+def nothing(core):
+    return {"possible": helper_possible(core), "runs": False, "helper": None, "request": None}
 
 
 def tell(core, now=None, **change):
@@ -66,6 +74,7 @@ def test_a_request_is_written_with_its_record(core):
     ({"free_from": {"change": "2026-01-06T12:00:01Z", "backup": None}}, "upgrade", ONE),
     ({"free_from": {"change": "2026-01-06T12:00:01Z", "backup": None}}, "back", TWO), ({"offer": None}, "upgrade", ONE),
     ({"offer": REPORT["offer"] | {"why": "changed"}}, "upgrade", ONE), ({"back": None}, "back", TWO),
+    ({"back": REPORT["back"] | {"why": "changed"}}, "back", TWO), ({"backups": 8}, "backup", ""),
     ({}, "upgrade", TWO), ({}, "back", ONE), ({}, "backup", ONE)])
 def test_what_is_known_to_be_refused_is_not_written(core, change, action, target):
     tell(core, **change)
@@ -97,12 +106,12 @@ def test_a_request_that_nobody_took_up_ends(core):
 @pytest.mark.parametrize("change", [
     {"v": 2}, {"at": "x"}, {"at": None}, {"project": "<b>"}, {"offer": {"id": "x", "version": "1", "why": None}},
     {"offer": {"id": ONE, "version": "<img>", "why": None}}, {"offer": {"id": ONE, "version": "1", "why": "because"}},
-    {"offer": []}, {"doing": {"id": ONE, "action": "rm"}}, {"back": {"id": ONE, "version": "1", "until": "never"}},
+    {"offer": []}, {"doing": {"id": ONE, "action": "rm"}}, {"back": REPORT["back"] | {"until": "never"}},
     {"backups": -1}, {"backups": True}, {"most": "8"}, {"last": {"id": ONE}}, {"free_from": {}}, {"free_from": None},
     {"last": {"id": ONE, "action": "backup", "result": "x", "reason": None, "at": REPORT["at"]}}])
 def test_a_report_in_another_form_is_none(core, change):
     tell(core, **change)
-    assert ServerHelper(core).view(NOW) == {"runs": False, "helper": None, "request": None}
+    assert ServerHelper(core).view(NOW) == nothing(core)
     with pytest.raises(NotNow):
         ServerHelper(core).ask("backup", "", NOW, "ann")
 
@@ -136,7 +145,12 @@ def test_only_what_is_known_is_passed_on(core):
         with core.db:
             core.db.execute(core.storage.upsert_setting_sql, ("server_helper", raw))
             core.db.execute(core.storage.upsert_setting_sql, ("server_request", raw))
-        assert ServerHelper(core).view(NOW) == {"runs": False, "helper": None, "request": None}
+        assert ServerHelper(core).view(NOW) == nothing(core)
+
+
+def test_with_postgresql_there_can_be_no_helper(core):
+    """The page told to install one, which its script refuses there."""
+    assert ServerHelper(core).view(NOW)["possible"] == helper_possible(core)
 
 
 @pytest.fixture
@@ -195,3 +209,12 @@ def test_an_account_with_a_second_step_has_to_give_a_code(app, tmp_path, monkeyp
         monkeypatch.setattr(SecondStep, "state", lambda self, name: "on")
         got = c.post("/api/server/requests", json={"action": "backup", "target": "", "password": PW}, headers=HEADER)
         assert got.status_code == 403 and got.json()["need"] == "code" and ServerHelper(core).request() is None
+
+
+def test_every_answer_names_the_page_that_is_handed_out_now(app):
+    """An open page of the version before has to say so, for every role and also after signing in again."""
+    c = TestClient(app, base_url="http://localhost")
+    page = c.get("/")
+    mark = page.headers["x-signalweave-page"]
+    assert f'<meta name="signalweave-page" content="{mark}">' in page.text and len(mark) == 16
+    assert c.get("/api/events").headers["x-signalweave-page"] == mark

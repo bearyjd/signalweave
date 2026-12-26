@@ -1295,7 +1295,8 @@ owns the containers, with `--project` and `--env-file` if the install has others
 With `install --updates` an admin can also ask for a backup, for the version that `server_upkeep.py prepare` made ready, and for the way back, in the dashboard
 ([how](INSTALL.md#update-the-server-from-the-dashboard)). One backup in 12 hours, one upgrade or way back in an hour, and 2 GiB have to stay free. A request that the helper
 does not take up within ten minutes lapses. The card on Admin says why something was refused; the log on the server has the output of the command.
-The API behind it, for admins and not for tokens: `GET /api/server` and `POST /api/server/requests` with `action`, `target` and `password`.
+The API behind it, for admins and not for tokens: `GET /api/server` and `POST /api/server/requests` with `action`, `target` and `password`, and `code` for an
+account with a second step.
 
 ## Ubuntu hosts: AppArmor confines the containerised broker
 Ubuntu ships a profile attached to `/usr/sbin/mosquitto`, and it also applies inside rootless
