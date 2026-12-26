@@ -376,3 +376,24 @@ def test_digest_does_not_claim_camera_data_it_never_saw():
     d = build_digest([], UTC, now=now, **seen(hb, hb_from, now), first_day=None)
     assert d["camera_report_hours"] == 12 and d["counts"]["incomplete"] == 13
     assert d["lines"][0].startswith("Arrivals: 0 in") and d["gaps"][0]["minutes"] == 12 * 60 + 5
+
+
+@pytest.mark.parametrize("arrivals", [0, 1])
+def test_a_place_that_cannot_be_shown_leaves_nothing_complete(arrivals):
+    """For an account limited to places (ADR-0041): whatever the cameras that it is shown did."""
+    now = datetime(2026, 6, 15, 12, 20, tzinfo=UTC)
+    since = now - timedelta(days=60)
+    missing = ((None, "unknown", "place_not_shown"), (("n1", "cam"), "not_watched", "failed"))
+    asked = {"now": now, "sensors": {}, "first_day": None, "limited": True}
+    cars = [ev("vision.vehicle.entered", now - 3 * H, track="t1")][:arrivals]
+    d = build_digest(cars, UTC, site=[SiteStretch(since, now, "unknown", False, missing)], unseen=True, **asked)
+    period = "the 24 hours from 2026-06-14T12:00:00Z to 2026-06-15T12:00:00Z"
+    assert d["lines"][:4] == [
+        f"Arrivals: 1 in {period}." if arrivals else f"Arrivals: not known for {period}: a place cannot be shown.",
+        "A place that this account was given cannot be shown now, so nothing here is complete.",
+        "Typical stay: no completed visit to time.", "Unusual hours: not known."]
+    other = [SiteStretch(since, now, "unknown", False, missing[1:])]
+    d = build_digest(cars, UTC, site=other, **asked)
+    assert "Unusual hours: not known." in d["lines"] and "place" not in str(d["lines"])
+    d = build_digest(cars, UTC, site=other, **{**asked, "limited": False})
+    assert "Unusual hours: none." in d["lines"]

@@ -391,13 +391,13 @@ def test_no_other_connection_can_write_while_the_trigger_is_gone(tmp_path):
 
 
 WRITE = """
-import json, sys
+import json, os, sys, time
 from datetime import datetime, timedelta, timezone
 from signalweave_core import CoreService
 from signalweave_events import make_event
 core, start, n = CoreService(sys.argv[1], backfill=False), datetime(2026, 1, 5, tzinfo=timezone.utc), 0
 print("ready", flush=True)
-while n < 600:
+while n < 600 or n < 12000 and not os.path.exists(sys.argv[1] + ".enough"):  # 12000: the times stay within the two days
     when = start + timedelta(days=n % 2, seconds=7 * n)  # every second event lies in the range being deleted
     event = make_event(sensor_id="w", node_id="writer", event_type="weather.observation", when=when, adapter="a",
                        synthetic=True, event_id=f"{n:032x}", metadata={"temp_c": 1.0, "raining": n % 3 == 0})
@@ -406,7 +406,9 @@ while n < 600:
         n += 1
     except core.storage.transient_errors:  # not acknowledged: the edge offers it again
         core.db.rollback()
-print("done", flush=True)
+    if n > 600:
+        time.sleep(0.01)  # so that two minutes fit into the two days
+print("done", n, flush=True)
 """
 
 
@@ -425,14 +427,18 @@ def test_a_competing_writer_loses_nothing_and_leaves_the_rollup_right(tmp_path):
             gone = remove(core, T0, T0 + 24 * HOUR)
             removed += gone
             during += gone > 0
-        assert writer.stdout.read() == "done\n" and writer.returncode == 0
+            if during > 2:  # on a slow computer 600 events were written before the third delete
+                (tmp_path / "core.db.enough").touch()
+        done, written = writer.stdout.read().split()
+        assert done == "done" and writer.returncode == 0
     finally:
         writer.kill()
         writer.wait()
     assert during > 2, "the deletes did not overlap with the writer"
     left, outside = core.db.execute("SELECT COUNT(*), COUNT(CASE WHEN ts>=? THEN 1 END) FROM events",
                                     ("2026-01-06",)).fetchone()
-    assert outside == 300 and removed + left == mine + 600
+    written = int(written)
+    assert outside == written // 2 and removed + left == mine + written
     assert core.verify_rollups() and core.verify_audit()
     assert sum(d["removed"] for _, kind, d in core.audit_log() if kind == "data.deleted") == removed
     core.close()

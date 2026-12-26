@@ -97,6 +97,21 @@ assert.ok(!nobody(undefined));
 """)
 
 
+def test_an_account_with_some_places_is_told_of_those():
+    """ADR-0041. Whatever the cameras that are shown did."""
+    node("""
+const gone = {from: T("00:00"), to: "2026-12-24T00:00:00Z", state: "unknown", reason: "place_not_shown", sensors: []};
+const c = day(0, 86400, 0, [gone]);
+assert.equal(whyNothing(c), "Not known: a place that you were given cannot be shown now.");
+assert.deepEqual(sayWatched(c, at, true), ["Not known: a place that you were given cannot be shown now.",
+  "A place that you were given cannot be shown now, so nothing here is complete."]);
+assert.ok(PLACES_READ.endsWith("Changes to zones are shown to operators only."));
+const none = {...c, gaps: [{...gone, reason: "no_camera"}]};
+assert.equal(reasonsOf(none, {...at, mine: true})[0], "No camera was known for a zone of yours in all this time.");
+assert.equal(reasonsOf(none, at)[0], "No camera was set up in all this time.");
+""")
+
+
 def test_each_reason_has_its_words_and_a_new_one_reads_as_not_certain():
     node("""
 const say = (reason, ...sensors) => reasonsOf(day(0, 7200, 79200, [gap(T("10:00"), T("12:00"), "unknown", reason,

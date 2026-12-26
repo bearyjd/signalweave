@@ -724,18 +724,26 @@ function markHeadings(root, on) {  // a badge in every card title under root whi
   if (on) root.querySelectorAll("h2").forEach((h) => { if (!h.closest(".ownstate")) h.append(simBadge()); });
 }
 
+// The same for an account that sees only the places it was given: nothing about the site, and no step.
+const BANNER_PLACES = {
+  simulated: "Showing simulated data.", mixed: "Showing simulated and real data together.",
+  empty: "Nothing was heard from your places in the last 15 minutes.",
+  silent: "Nothing was heard from your places in the last 15 minutes.",
+};
+
 function drawFirstRun(fr) {
   const banner = $("#simbanner"), line = $("#overview-source");
   const steps = me.role === "admin" ? NEXT_STEP_TEXT : NEXT_STEP_OTHERS;
-  let text = Object.hasOwn(BANNER_TEXT, fr.state) ? BANNER_TEXT[fr.state] : "";
-  if (me.role !== "admin") text = text.split(": ")[0].replace(/\.?$/, ".");  // what is shown, without what to do about it
+  const texts = !me.places ? BANNER_TEXT : me.places.shown.length ? BANNER_PLACES : {};
+  let text = Object.hasOwn(texts, fr.state) ? texts[fr.state] : "";
+  if (text && me.role !== "admin") text = text.split(": ")[0].replace(/\.?$/, ".");  // what is shown, without what to do about it
   const next = Object.hasOwn(steps, fr.next_step) ? steps[fr.next_step] : "";
   banner.hidden = !text || fr.state === "real";
   banner.className = fr.state === "empty" || fr.state === "silent" ? "simbanner info" : "simbanner";
   banner.replaceChildren(...(banner.hidden ? [] : [el("span", text), el("span", ` ${next}`, "next")]));
   const sim = fr.sensors.simulated, real = fr.sensors.real;
   line.hidden = !sim;
-  line.replaceChildren(...(sim ? [simBadge(), el("span", `${sim} simulated and ${real} real sensor(s) reporting now.`)] : []));
+  line.replaceChildren(...(sim ? [simBadge(), el("span", `${sim} simulated${real === null ? "" : ` and ${real} real`} sensor(s) reporting now.`)] : []));
 }
 
 // The banner changes only when a sensor goes silent (15 min) or the kind of data changes, and every tab click
@@ -782,6 +790,9 @@ async function refreshPlaces() {
     if (now.name !== me.name || !now.places) return location.reload();  // somebody signed in in another tab
     me.places = now.places;
     drawPlaces();
+    const fr = await api("/api/first-run");
+    if (mine !== session || n !== frGen) return;
+    drawFirstRun(fr);
     answering(null);
   } catch (e) { if (!(e instanceof SignedOut) && n === frGen) answering(e.message); }
   if (mine === session && n === frGen) frTimer = setTimeout(() => refreshFirstRun().catch(unlessSignedOut), FIRST_RUN_MS);
@@ -875,7 +886,7 @@ function drawProgress(p) {
   $("#progresscard").hidden = false;
   $("#progress").replaceChildren(...p.features.filter((f) => Object.hasOwn(measure, f.id)).map((f) => {
     const [value, max] = measure[f.id](f), bar = el("progress");
-    bar.max = max; bar.value = f.status === "needs_detector" ? 0 : value; bar.setAttribute("aria-label", f.text);
+    bar.max = max; bar.value = ["needs_detector", "not_shown", "no_zone"].includes(f.status) ? 0 : value; bar.setAttribute("aria-label", f.text);
     const li = el("li"); li.append(el("span", f.text), bar); return li;
   }));
 }
@@ -915,7 +926,7 @@ function drawTimeline(t) {
 // ---- was it watching? ---------------------------------------------------------------------------------------------
 // The words are in coverage.js. Everything here is drawn again only when it changed, so that a refresh takes neither the
 // focus nor a selection away.
-const atNow = () => ({ zone: shownZone(), now: serverNow() });
+const atNow = () => ({ zone: shownZone(), now: serverNow(), mine: !!me?.places });
 function drawLines(id, lines) {
   const box = $(id), shows = [...box.children].map((n) => n.textContent);
   if (shows.length !== lines.length || shows.some((t, i) => t !== lines[i])) box.replaceChildren(...lines.map((t) => el("li", t)));
@@ -975,7 +986,37 @@ function newest(part, n) {
   overviewDrawn[part] = n;
   return true;
 }
+// The Overview of an account that sees only the places it was given: the same figures of those, and what was seen there.
+async function overviewOfPlaces() {
+  const n = ++overviewGen;
+  const [feed, first] = await Promise.all([api("/api/events?limit=50"), api(`/api/summary?days=1${zoneArg()}`)]);
+  const summary = first.provenance.mixed ? await api(`/api/summary?days=1&source=real${zoneArg()}`) : first;
+  if (!newest("figures", n)) throw new Superseded();
+  drawToday(summary, first.provenance.mixed ? " (real only)" : "", []);
+  drawFeed(feed.reverse(), summary.coverage?.state === "watched" ? "Nothing was seen in your places."
+    : "Nothing is stored for your places, but not all of them are known to have been watched.");
+}
+// `more`: figures of the site that stand before them; `only`: beside each of them
+function drawToday(summary, only, more) {
+  const cover = summary.coverage, present = summary.vehicles_present;
+  const arrived = Object.values(summary.arrivals_by_day).reduce((a, b) => a + b, 0);
+  const none = nobody(cover);  // then a 0 is no count
+  const cards = [...more,
+    none && !arrived ? stat(`Arrivals, last 24 h${only}`, "–", whyNothing(cover)) : stat(`Arrivals, last 24 h${only}`, arrived),
+    none && !present ? stat(`Vehicles present${only}`, "–", whyNothing(cover))
+      : present === null ? stat(`Vehicles present${only}`, "–", "Not known: no camera is known to be watching now.") : stat(`Vehicles present${only}`, present, sayPresent(cover)),
+    stat(`Typical visit${only}`, summary.dwell_median_s === null ? "–" : `${Math.round(summary.dwell_median_s / 60)} min`)];
+  if (summary.provenance.simulated > 0 && summary.source !== "real") cards.forEach((c) => c.append(simBadge()));
+  $("#stats").replaceChildren(...cards);
+  drawWatched("#watchday", cover);
+  drawLineTable("#linestoday", summary, null);
+  $("#linesonly").replaceChildren(...(only ? [only] : []), ...(passagesOf(summary).simulated && summary.source !== "real" ? [" ", simBadge()] : []));
+}
+const drawFeed = (events, nothing) => table($("#feed"), ["Time", "Event", "Zone", "Detail", "Data"],
+  events.map((e) => [when(e.timestamp), kindCell(e), e.zone || "", sayEvent(e), dataCell(e.provenance.synthetic)]), nothing);
+
 async function overview() {
+  if (me.places) return overviewOfPlaces();
   const n = ++overviewGen;
   const main = Promise.all([
     api("/api/sensors"), api("/api/events?prefix=vision.&limit=40"), api("/api/events?type=sensor.health&limit=300&skip_states=ok,disabled&keep=50"),
@@ -1002,30 +1043,17 @@ async function overview() {
   if (me.role === "admin") drawMaintenanceTools(sensors);
   const list = Object.entries(sensors);
   const only = firstSummary.provenance.mixed ? " (real only)" : "";
-  const cover = summary.coverage, present = summary.vehicles_present;
-  const arrived = Object.values(summary.arrivals_by_day).reduce((a, b) => a + b, 0);
-  const none = nobody(cover);  // then a 0 is no count
-  const cards = [
-    stat("Sensors reporting", `${list.filter(([, s]) => !s.stale).length} of ${list.length}`),
-    none && !arrived ? stat(`Arrivals, last 24 h${only}`, "–", whyNothing(cover)) : stat(`Arrivals, last 24 h${only}`, arrived),
-    none && !present ? stat(`Vehicles present${only}`, "–", whyNothing(cover)) : stat(`Vehicles present${only}`, present, sayPresent(cover)),
-    stat(`Typical visit${only}`, summary.dwell_median_s === null ? "–" : `${Math.round(summary.dwell_median_s / 60)} min`)];
-  if (summary.provenance.simulated > 0 && summary.source !== "real") cards.forEach((c) => c.append(simBadge()));
-  $("#stats").replaceChildren(...cards);
-  drawWatched("#watchday", cover);
-  drawLineTable("#linestoday", summary, null);
-  $("#linesonly").replaceChildren(...(only ? [only] : []), ...(passagesOf(summary).simulated && summary.source !== "real" ? [" ", simBadge()] : []));
+  const cover = summary.coverage;
+  drawToday(summary, only, [stat("Sensors reporting", `${list.filter(([, s]) => !s.stale).length} of ${list.length}`)]);
   if (me.role === "admin") drawGone(longSilent(cover, sensors, serverNow()));
   table($("#sensors"), ["Sensor", "State", "Last heard", "Reading takes", "Data"], list.map(([id, s]) => {
     return [id, stateCell(s.stale ? "silent" : s.reported_state), when(s.last_seen),
       s.poll_ms == null ? "" : `${s.poll_ms} ms`, dataCell(s.synthetic)];
   }), "No sensor has reported yet.");
   const feed = [...vision, ...health, ...audits].sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 50);
-  table($("#feed"), ["Time", "Event", "Zone", "Detail", "Data"],
-    feed.map((e) => [when(e.timestamp), kindCell(e), e.zone || "", sayEvent(e), dataCell(e.provenance.synthetic)]),
-    !list.length ? "Nothing is stored yet: no sensor has reported."
-      : cover?.state === "watched" ? "Nothing has been seen, and no sensor has reported a problem."
-        : "Nothing is stored, but not every camera is known to have been watching.");
+  drawFeed(feed, !list.length ? "Nothing is stored yet: no sensor has reported."
+    : cover?.state === "watched" ? "Nothing has been seen, and no sensor has reported a problem."
+      : "Nothing is stored, but not every camera is known to have been watching.");
   loadState("Overview").part = true;
   if (me.role !== "viewer") {
     const [zones, lines, able] = await Promise.all([api("/api/zones"), api("/api/lines"), api("/api/lines/cameras")]);
@@ -1079,7 +1107,7 @@ function framed(drawing, above, below) {
 // `open(day)`: what a click on a day does. One day is in the tab order; arrow keys move, Enter opens. `cover`: what was
 // watched, by day; a day that was not watched throughout is striped, one of which nothing is known has a "?" and no bar.
 function bars(node, entries, open, cover) {
-  if (!entries.length) { node.replaceChildren(el("p", "No arrivals are stored for the last 90 days.", "muted")); return; }
+  if (!entries.length) { node.replaceChildren(el("p", noneStored("arrivals", cover), "muted")); return; }
   const unknown = ([k, v]) => cover && dayMark(cover.days?.[k], v) === "unknown";
   const W = 1000, H = 180, most = Math.max(...entries.filter((e) => !unknown(e)).map(([, v]) => v)), max = Math.max(1, most), w = W / Math.max(1, entries.length);
   const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "group", "aria-label": "Arrivals per day" });
@@ -1136,6 +1164,19 @@ function drawLineTable(id, summary, at) {
   $(`${id}card`).hidden = !rows.length;
 }
 
+function drawWeather(wx) {
+  table($("#weather"), ["Days", "Count", "Median arrivals"], [["Wet", wx.wet.days, wx.wet.median ?? "–"], ["Dry", wx.dry.days, wx.dry.median ?? "–"]], "");
+  $("#weathernote").textContent = wx.enough_data
+    ? "An association only: weekdays and season are not accounted for."
+    : "Not enough wet and dry days yet to compare (needs 3 of each).";
+  if (wx.days_compared !== undefined) {
+    const days = (n) => `${n} day${n === 1 ? " was" : "s were"}`;
+    $("#weathernote").textContent += ` ${days(wx.days_compared)} compared, ${days(wx.days_left_out)} left out: not watched throughout, or without a rain reading. Today is not counted here.`;
+  }
+}
+// An account with only some places is not told that nothing is stored when that is not known.
+const noneStored = (what, cover) => (me.places && nobody(cover) ? whyNothing(cover) : `No ${what} are stored for the last 90 days.`);
+
 async function activity() {
   reportDates();
   const n = ++activityGen, s = await activityData(), query = `source=${s.source}${zoneArg()}`;
@@ -1150,20 +1191,12 @@ async function activity() {
   const count = (n, t) => (nobody(t) && !n ? "–" : n);
   table($("#weeks"), ["Week", "Arrivals", "Departures", "Watched"], Object.entries(s.arrivals_by_week).reverse().slice(0, 8)
     .map(([w, n]) => { const t = cover?.weeks?.[w]; return [w, count(n, t), count(s.departures_by_week[w] ?? 0, t), sayShare(t) + (t?.over === false ? ", so far" : "")]; }),
-  "No arrivals are stored for the last 90 days.");
-  const wx = s.weather;
-  table($("#weather"), ["Days", "Count", "Median arrivals"], [["Wet", wx.wet.days, wx.wet.median ?? "–"], ["Dry", wx.dry.days, wx.dry.median ?? "–"]], "");
-  $("#weathernote").textContent = wx.enough_data
-    ? "An association only: weekdays and season are not accounted for."
-    : "Not enough wet and dry days yet to compare (needs 3 of each).";
-  if (wx.days_compared !== undefined) {
-    const days = (n) => `${n} day${n === 1 ? " was" : "s were"}`;
-    $("#weathernote").textContent += ` ${days(wx.days_compared)} compared, ${days(wx.days_left_out)} left out: not watched throughout, or without a rain reading. Today is not counted here.`;
-  }
+  noneStored("arrivals", cover));
+  if (s.weather) drawWeather(s.weather);
   // a zone in which nothing was counted is listed too: who knows of it is told whether it was watched
   const zones = cover?.zones, names = [...new Set([...Object.keys(s.zones), ...Object.keys(zones ?? {})])];
   table($("#zones"), zones ? ["Zone", "Visits", "Watched", "Changes"] : ["Zone", "Visits"], names.map((z) => (zones
-    ? [z, count(s.zones[z] ?? 0, zones[z]), sayShare(zones[z]), sayZone(cover, z, atNow()) || "none known"] : [z, s.zones[z]])), "No visits are stored for the last 90 days.");
+    ? [z, count(s.zones[z] ?? 0, zones[z]), sayShare(zones[z]), sayZone(cover, z, atNow()) || "none known"] : [z, s.zones[z]])), noneStored("visits", cover));
   drawLineTable("#lines", s, atNow());
   const heat = $("#heatmap"), max = Math.max(1, ...s.heatmap.flat());
   heat.replaceChildren();
@@ -1173,7 +1206,7 @@ async function activity() {
   ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].forEach((day, i) => {
     const tr = el("tr"); tr.append(el("th", day));
     s.heatmap[i].forEach((v, h) => {
-      const t = cover?.hour_of_week?.[i]?.[h], part = !!t && t.watched_s < t.length_s, ask = part && !t.watched_s && !v;
+      const t = cover?.hour_of_week?.[i]?.[h], part = !!t && t.watched_s < t.length_s, ask = v === null || (part && !t.watched_s && !v);
       const td = el("td", ask ? "?" : v || "", part ? "part" : "");
       td.title = `${day} ${h}:00, ${ask ? "not known: no time is known in which every camera was watching" : v}${part && !ask ? `, watched for ${duration(t.watched_s)} of ${duration(t.length_s)}` : ""}`;
       td.setAttribute("aria-label", td.title);
@@ -1188,7 +1221,7 @@ async function activity() {
   const judged = odd.length + s.anomalies.filter((a) => a.status === "normal").length;
   table($("#anomalies"), ["Day", "Arrivals", "Usual", "Verdict"], odd.map((a) => [a.day, a.value, a.baseline, plainName("verdict", a.status)]),
     s.needs_detector ? "Not measured: the camera reports motion only, so no arrivals are counted."
-      : !s.anomalies.length ? "No arrivals are stored for the last 90 days."
+      : !s.anomalies.length ? noneStored("arrivals", cover)
         : !judged ? "Not ready yet: no day can be judged so far. Learning progress above says what is missing."
           : `Nothing unusual in the ${judged} day${judged === 1 ? "" : "s"} judged so far.`);
   const waiting = s.anomalies.filter((a) => a.status === "insufficient_data").length;
@@ -1662,7 +1695,7 @@ const TABS = { Overview: overview, Activity: activity, History: eventHistory, Ra
 const REFRESH_MS = { Overview: 10000, Activity: 60000, Radio: 60000 };
 
 // Admin holds nothing a viewer may see or do, so a viewer has no such view.
-const views = () => Object.keys(TABS).filter((v) => (me.places ? v === "History" : v !== "Admin" || me.role !== "viewer"));
+const views = () => Object.keys(TABS).filter((v) => (me.places ? ["Overview", "Activity", "History"].includes(v) : v !== "Admin" || me.role !== "viewer"));
 
 // ---- how current a view is ---------------------------------------------------------------------------------------
 // Each view keeps the time of its last good load. A failed one says so, with that time and a retry, and what the view
@@ -1813,7 +1846,7 @@ async function eventHistory() {
   const hours = (Date.parse(page.until) - Date.parse(page.since)) / 3600000;
   $("#histnote").textContent = [hours === 24 ? "" : `The clocks changed: this day has ${hours} hours.`,
     me.role === "viewer" && !me.places ? "Some kinds of events are listed for operators only, and nothing is shown of a zone that a camera may be masking." : "",
-    me.role === "viewer" ? VIEWERS_READ : ""].filter(Boolean).join(" ");
+    me.places ? PLACES_READ : me.role === "viewer" ? VIEWERS_READ : ""].filter(Boolean).join(" ");
   addPage(page);
   // on the first page only; the list is of all kinds of sensors, unless it is filtered to what cameras see
   const cover = page.coverage, seen = /^vision\./.test(kept.type || "");
@@ -1948,7 +1981,9 @@ function signedIn(user) {
   $("#whoname").textContent = `${user.name} (${user.role})`;
   drawPlaces();
   document.querySelectorAll("#tabs button").forEach((b) => { b.hidden = !views().includes(b.textContent); });
-  document.querySelectorAll(".viewersread").forEach((n) => { n.hidden = user.role !== "viewer"; n.textContent = VIEWERS_READ; });
+  document.querySelectorAll(".viewersread").forEach((n) => { n.hidden = user.role !== "viewer"; n.textContent = user.places ? PLACES_READ : VIEWERS_READ; });
+  document.querySelectorAll(".wholesite").forEach((n) => { n.hidden = !!user.places; });
+  $("#reportof").textContent = user.places ? "all your places together" : "the whole site";
   startSignIn(user);
   codeFields(user.second_step);
   arrive();

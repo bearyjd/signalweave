@@ -35,7 +35,7 @@
 
   <section data-tab="Overview" hidden>
     <p id="overview-source" class="sourceline" hidden></p>
-    <div class="card ownstate" id="attentioncard"><h2 id="attentiontitle">Needs attention</h2>
+    <div class="card ownstate wholesite" id="attentioncard"><h2 id="attentiontitle">Needs attention</h2>
       <p id="attentionstatus" class="muted" aria-live="polite"></p>
       <div id="attention" role="region" aria-labelledby="attentiontitle" aria-live="polite"></div>
       <details id="alertbox"><summary>Saved alerts <span id="alertsummary" class="muted"></span></summary>
@@ -113,9 +113,9 @@
     <div class="card"><h2>Recent events</h2><div class="scroll tall"><table id="feed" class="stack"></table></div></div>
     <div class="card" id="presencecard" hidden><h2>Household presence</h2><table id="presence"></table></div>
     <div class="card" id="previewcard" hidden><h2>Camera preview (privacy-masked)</h2><img id="preview" alt="Masked camera preview"></div>
-    <div class="card"><h2>Sensors, last 24 hours</h2><div id="timeline"></div>
+    <div class="card wholesite"><h2>Sensors, last 24 hours</h2><div id="timeline"></div>
       <p class="muted">15-minute cells, by when this server received. Green working, amber failing some readings, red failed, grey switched off or unknown, striped: nothing heard.</p></div>
-    <div class="card"><h2>Sensors</h2><div class="scroll"><table id="sensors" class="stack"></table></div></div>
+    <div class="card wholesite"><h2>Sensors</h2><div class="scroll"><table id="sensors" class="stack"></table></div></div>
     <div class="card" id="setupcard" hidden><h2 id="setuptitle">Finish setting up</h2>
       <p id="setupcount" class="muted"></p>
       <ol id="setupsteps" aria-labelledby="setuptitle"></ol>
@@ -199,7 +199,7 @@
     <div class="card"><h2>Vehicle arrivals per day</h2><div id="arrivals" class="chart"></div>
       <p class="muted">Click a day to see its arrivals in History.</p></div>
     <div class="card"><h2>Per week</h2><table id="weeks" class="stack"></table></div>
-    <div class="card"><h2>Rain and arrivals</h2><table id="weather"></table><p id="weathernote" class="muted"></p></div>
+    <div class="card wholesite"><h2>Rain and arrivals</h2><table id="weather"></table><p id="weathernote" class="muted"></p></div>
     <div class="card"><h2>Visits by zone</h2><table id="zones" class="stack"></table><p class="viewersread muted" hidden></p></div>
     <div class="card" id="linescard" hidden><h2>Lines, last 90 days</h2><table id="lines" class="stack"></table>
       <p class="muted">Passages over a line, not visits: they are in no other figure here. –: not known, which is not 0. In minus out is not the number inside: every passage that was missed stays in that sum. SignalWeave does not show it. Experimental.</p></div>
@@ -222,7 +222,7 @@
       </form>
       <p id="reportmsg" role="status"></p>
       <p class="viewersread muted" hidden></p>
-      <p class="muted">Visits for the whole site and for each zone. Each line has its own rows, with its passages in the last six columns. An empty number means not known, not 0. Weeks run from Monday to Sunday and are always whole. Experimental.</p></div>
+      <p class="muted">Visits for <span id="reportof">the whole site</span> and for each zone. Each line has its own rows, with its passages in the last six columns. An empty number means not known, not 0. Weeks run from Monday to Sunday and are always whole. Experimental.</p></div>
   </section>
 
   <section data-tab="History" hidden>

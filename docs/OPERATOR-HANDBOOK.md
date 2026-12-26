@@ -86,7 +86,7 @@ Anyone who can sign in can make one, and each download is in the audit log.
 - **A later file can differ.** If `may_change` is `yes`, the period is not over or a node may still hold something back. A deletion changes it too.
   `made_utc` says when the file was made.
 - **Download in time.** Events are kept for 90 days unless that was changed. Days from before that stay in the file, with empty numbers and the reason `expired`.
-- `figures` is `limited` in every viewer's file: it covers what that account may see. Changes to zones are in `setup_changes` for operators only.
+- `figures` is `limited` in every viewer's file: it covers what that account may see. It is `places` for an account that sees only some places; the row `site` is then the total of those. Changes to zones are in `setup_changes` for operators only.
 - Real and simulated events are never in one file. `packages` are bags and suitcases that the camera's detector knows, not parcels.
 
 A script can ask for `GET /api/report?by=day&since=2026-12-14&until=2026-12-21&source=real` (`until` is not in the file, at most 400 days).

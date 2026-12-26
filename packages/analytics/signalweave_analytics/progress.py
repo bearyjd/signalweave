@@ -43,6 +43,8 @@ DETECTOR_COMMAND = ("Switch it with: python3 scripts/pi_deploy.py sensor use <ca
 DETECTOR_ASK = "An admin can set up a vehicle detector."
 NEEDS_DETECTOR = ("{name}: needs a vehicle detector; the camera reports motion only, so no arrivals are counted. "
                   + DETECTOR_COMMAND)
+NOT_SHOWN = "{name}: not possible while a place that this account was given cannot be shown."
+NO_ZONE = "{name}: not possible, because this account was given no zone, and only there visits are counted."
 NAMES = {"anomaly_baseline": "Anomaly baseline", "hour_of_week": "Hour-of-week baseline",
          "rain_comparison": "Rain comparison"}
 
@@ -76,16 +78,20 @@ def _hour_of_week_complete_on(daily: dict[str, int], skip: set[str], today: date
 
 
 def learning_progress(*, daily: dict[str, int], skip: set[str], baseline: dict[str, Any],
-                      weather: dict[str, Any], today: date, min_history: int = 3,
+                      weather: dict[str, Any] | None, today: date, min_history: int = 3,
                       min_days: int | None = None, tz: tzinfo = timezone.utc,
-                      needs_detector: bool = False, real_only: bool = False) -> dict[str, Any]:
+                      needs_detector: bool = False, real_only: bool = False, not_shown: bool = False,
+                      no_zone: bool = False) -> dict[str, Any]:
     """`daily`: arrivals by local day (`arrivals_by_day`); `skip`: days that do not count (`incomplete_days`,
     which includes today); `baseline`: `hour_of_week_baseline` output; `weather`: `weather_effect_by_day` output;
+    None for who is told nothing of the weather, and then there is no rain comparison;
     `today`: the viewer's local date; `tz`: the viewer's zone (a clock change moves the hour-of-week date).
     `min_history`/`min_days` are the detectors' settings. `needs_detector`: the cameras that feed the counts cannot
     emit vehicle events (motion detector); every feature then says so, with no date, because days with no arrivals
     from such a camera are not data. `real_only`: the view shows real data only; with no real weather
-    observation the rain comparison then says there is no real weather source (no real adapter exists)."""
+    observation the rain comparison then says there is no real weather source (no real adapter exists).
+    `not_shown`: a place that the account was given cannot be shown, so that no day of it is ever complete.
+    `no_zone`: it was given none, only lines or doors, or nothing."""
     min_days = min_history if min_days is None else min_days
     min_history = max(1, min_history)
     have = [0] * 7  # complete days collected per weekday
@@ -135,16 +141,19 @@ def learning_progress(*, daily: dict[str, int], skip: set[str], baseline: dict[s
             "complete_on": done.isoformat() if done and h_status in ("no_data", "collecting") else None,
             "text": _text("hour_of_week", h_status, ready=7 - len(short), needed=min_days, cells=cells, date=done)}
 
-    wet, dry = weather["wet"]["days"], weather["dry"]["days"]
-    r_status = "ready" if weather["enough_data"] else ("no_data" if not (wet or dry) else "collecting")
-    if r_status == "no_data" and real_only:
-        r_status = "no_source"
-    rain = {"id": "rain_comparison", "status": r_status, "wet_days": wet, "dry_days": dry, "needed": 3,
-            "text": _text("rain_comparison", r_status, wet=wet, dry=dry, needed=3)}
-    features = [anomaly, hour, rain]
-    if needs_detector:
+    features = [anomaly, hour]
+    if weather is not None:
+        wet, dry = weather["wet"]["days"], weather["dry"]["days"]
+        r_status = "ready" if weather["enough_data"] else ("no_data" if not (wet or dry) else "collecting")
+        if r_status == "no_data" and real_only:
+            r_status = "no_source"
+        features.append({"id": "rain_comparison", "status": r_status, "wet_days": wet, "dry_days": dry, "needed": 3,
+                         "text": _text("rain_comparison", r_status, wet=wet, dry=dry, needed=3)})
+    if needs_detector or not_shown or no_zone:
+        status, text = (("no_zone", NO_ZONE) if no_zone else ("needs_detector", NEEDS_DETECTOR) if needs_detector
+                        else ("not_shown", NOT_SHOWN))
         for f in features:
-            f.update(status="needs_detector", text=NEEDS_DETECTOR.format(name=NAMES[f["id"]]))
+            f.update(status=status, text=text.format(name=NAMES[f["id"]]))
             for k in ("first_result", "complete_on"):
                 if k in f:
                     f[k] = None

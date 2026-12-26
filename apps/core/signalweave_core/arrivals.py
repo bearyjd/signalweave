@@ -15,7 +15,7 @@ from signalweave_analytics.spans import GAP, Spans, Times, day_periods, hours_of
 from signalweave_events import format_ts, parse_ts
 
 from .coverage import COUNTED, Coverage, Scope, coverage
-from .service import CoreService
+from .service import CoreService, Places
 
 
 @dataclass
@@ -119,6 +119,32 @@ def coverage_json(a: Arrivals, tz: tzinfo) -> dict[str, Any]:
                          for row in hours_of_week(cov.site, tz)]}
 
 
+def known_only(seen: Arrivals, tz: tzinfo, figures: dict[str, Any], coverage: dict[str, Any]) -> dict[str, Any]:
+    """The same figures of a summary, with None for each 0 of which it is not known that it is one: nobody is known to
+    have been watching then, or something that belongs to it cannot be shown. `coverage`: `coverage_json` of it."""
+    def told(count: Any, some: Any) -> Any:
+        return count if count or some else None
+
+    def by(counts: dict[str, int], times: dict[str, Any]) -> dict[str, int | None]:
+        return {key: told(n, times.get(key, {}).get("some_s")) for key, n in counts.items()}
+    days, weeks, some = coverage["days"], coverage["weeks"], coverage["some_s"]
+    site = seen.coverage.site
+    return {
+        **figures,
+        **{name: by(figures[name], times) for name, times in (
+            ("arrivals_by_day", days), ("departures_by_day", days),
+            ("arrivals_by_week", weeks), ("departures_by_week", weeks))},
+        "heatmap": [[told(n, times.some) for n, times in zip(*rows, strict=True)]
+                    for rows in zip(figures["heatmap"], hours_of_week(seen.coverage.site, tz), strict=True)],
+        "occupancy": {hour: told(n, some) for hour, n in figures["occupancy"].items()},
+        "busiest_hours": [(hour, told(n, some)) for hour, n in figures["busiest_hours"]],
+        "anomalies": [{**a, "value": told(a["value"], days.get(a["day"], {}).get("some_s"))}
+                      for a in figures["anomalies"]],
+        "visits": told(figures["visits"], some),
+        # who is there is about now, whatever was watched before
+        "vehicles_present": told(figures["vehicles_present"], bool(site) and site[-1].some)}
+
+
 def _week(monday: date, tz: tzinfo) -> tuple[datetime, datetime]:
     first, last = day_periods([monday.isoformat(), (monday + timedelta(days=6)).isoformat()], tz)
     return first[1], last[2]
@@ -171,7 +197,8 @@ def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, sy
     """The visits in each period, one row for the site and one for each zone, with what was watched of it. A count that
     is not known is None: nothing was counted, and nobody is known to have been watching. Any other is what was counted,
     so in a period that was only partly watched the real number may be higher. After them a row for each line (`area`
-    "line", ADR-0038), with the passages under `WAYS` and no visits: only these rows have those keys."""
+    "line", ADR-0038), with the passages under `WAYS` and no visits: only these rows have those keys. For an account
+    that is limited to `Places` the row "site" is the total of those."""
     if not asked:
         return []
     with core.snapshot():
@@ -211,7 +238,7 @@ def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, sy
             # what a node saw in the last minutes, or while it was not heard, may still come
             # (`pending`: also where another reason stands before "not_heard", such as a fault or a deletion)
             "may_change": now - p.end < GAP or "not_heard" in why or pending.hits(p.start, p.end),
-            "figures": "all" if viewer_zones is None else "limited",
+            "figures": "all" if viewer_zones is None else "places" if isinstance(viewer_zones, Places) else "limited",
             "view_notes": sorted({n.what for n in notes if n.start < p.end and n.end > p.start})}
 
     for p in asked:
