@@ -727,11 +727,9 @@ EQUIVALENT: dict[str, str] = {
     "coverage:_Reader._vehicle_days:cmp:s.history.began <= max(self.since, s.expected.spans[0][0])#1":
         "it only saves the query: the days would be of time before the period, or none are found",
     **{f"coverage:_Reader.{name}:const:64#1": "no name of a zone or a line is longer than 32"
-       for name in ("_some_not_shown", "_lined.find", "_had")},
+       for name in ("_not_shown", "_turns.find", "_of")},
     "coverage:_Reader._vehicles:cmp:first < end#1":
         "it adds a moment, and a moment has no length",
-    "coverage:_Reader._site:cmp:self.since < self.until#1":
-        "`lay_over` gives nothing for a period of no length",
     "coverage:_Reader._changes:cmp:end < LAST#1":
         "the year 9999 is after every period, so `add` leaves it out",
     "cameras:_vehicle_days:const:10#1":

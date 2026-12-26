@@ -588,7 +588,7 @@ podman exec signalweave_api_1 python -m signalweave_api.users places guest --unl
 - Only what viewers are shown at that moment can be given: a new camera has to report first, and a masked zone cannot be.
 - **A new or renamed zone is not shown until you give it.** A place that is masked or gone is not shown, and is again when it comes back under the same name on the same camera. So **do not use the name again
   for another place**: the account would see that one.
-- Every total is one of its places together. A camera counts as missing only if one of them is a zone of it (for a line: a line of it).
+- Every total is one of its places together. A camera counts as missing only for the time in which one of them is, or was, a zone of it (for a line: a line of it).
 - **While a zone that you gave is not shown** (masked, renamed, or its camera silent for a week), no total says 0 or "complete": a count of 0 reads "–", "?" or an empty number, no day is called unusual, and the learning
   progress stands still. If the place is gone for good, take it away with `--remove`. A line or a door that is not shown does not do that to the visits, if it was no zone in that time.
 - What it does not hide: places next to each other tell of each other, a zone over the whole picture is the whole camera, and files and pictures of the screen stay where they are. Whoever has an operator's or

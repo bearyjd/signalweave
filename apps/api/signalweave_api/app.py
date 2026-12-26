@@ -47,6 +47,7 @@ from signalweave_analytics import (
     wet_days,
     zone_counts,
 )
+from signalweave_analytics.digest import hour_floor
 from signalweave_analytics.progress import DETECTOR_ASK, DETECTOR_COMMAND
 from signalweave_core import (
     CoreService,
@@ -69,12 +70,12 @@ from signalweave_core.attention import (
     without_node_times,
 )
 from signalweave_core.attention import reference as attention_reference
-from signalweave_core.cameras import OPERATOR_TYPES
+from signalweave_core.cameras import OPERATOR_TYPES, line_names
 from signalweave_core.checklist import checklist
 from signalweave_core.countcheck import KINDS as COUNT_KINDS
 from signalweave_core.countcheck import NOTE as COUNT_NOTE
 from signalweave_core.countcheck import Busy, CountChecks, NotYours
-from signalweave_core.coverage import CROSSED, Scope, coverage
+from signalweave_core.coverage import CROSSED, Coverage, Scope, coverage
 from signalweave_core.service import Places, StillWaiting, TooLarge, TooManyCommands, Unrevertable
 from signalweave_core.storage import sqlite_fault_kind, sqlite_is_fault
 from signalweave_core.suggest import HOURS as SUGGEST_HOURS
@@ -820,15 +821,18 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return hour_of_week_baseline(seen.events, z, skip={seen.today}, strata=a["strata"], outages=seen.spans,
                                      span=(min(seen.daily), max(seen.daily)) if seen.daily else None)
 
-    def needs_detector(c: CoreService, synthetic: bool | None, zones: tuple | Places | None = None) -> bool:
+    def needs_detector(c: CoreService, synthetic: bool | None, zones: tuple | Places | None = None,
+                       seen: Coverage | None = None) -> bool:
         """True when every camera of the chosen source is known (by its own description) to emit no vehicle events,
         as with the motion detector: its quiet days are then not data. A node that does not say is not judged. For a
-        limited account only the cameras of its places are asked, and with one that is not shown it is not known."""
+        limited account only the cameras of its zones are asked, and with one that is not shown it is not known.
+        `seen`: the coverage of its visits up to now."""
         forgotten, own = c.forgotten_nodes(), None
         if isinstance(zones, Places):
-            if zones.missing:
+            if seen is None or seen.unseen(now=True):
                 return False
-            own = {place[:2] for place in zones}
+            lines = line_names(c)
+            own = {place[:2] for place in zones if place not in lines}
         cams = [e["metadata"] for key, e in c.latest_sensor_adapters(synthetic).items()
                 if key[0] not in forgotten and (own is None or key in own)
                 and e["metadata"].get("vision_events") is True]
@@ -852,7 +856,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             departures = arrivals_by_day(evs, z, "vision.vehicle.exited", first, last)
             dwell = dwell_durations(evs)
             occupancy = occupancy_series(evs, tz=z)
-            nd = needs_detector(c, syn, zones)
+            nd = needs_detector(c, syn, zones, seen.coverage)
             base = baseline(a, z)
             if nd:  # no vehicle events can exist: a typical 0 would be a claim, so no cell has a value
                 base = {**base, "all": [[None] * 24 for _ in range(7)]}
@@ -913,16 +917,16 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             zones = allowed(c, who)["zones"]
             a = analysis(c, window_for(who, c, DIGEST_HISTORY_DAYS), z, syn, zones, by_hour(who))
             seen = a["seen"]
-            nd = needs_detector(c, syn, zones)
+            nd = needs_detector(c, syn, zones, seen.coverage)
+            end = hour_floor(a["now"], z)
+            watched = coverage(c, end - timedelta(hours=hours), end, a["now"], seen.scope)
             out = (not_measured_digest(z, now=a["now"], hours=hours) if nd else
                    build_digest(seen.events, z, now=a["now"], site=seen.coverage.site, sensors=seen.coverage.sensors,
                                 losses=seen.coverage.losses, hours=hours, limited=isinstance(zones, Places),
-                                unseen=seen.coverage.unseen, no_zone=seen.coverage.no_zone,
+                                unseen=watched.unseen(), no_zone=watched.no_zone(),
                                 first_day=date.fromisoformat(min(seen.daily)) if seen.daily else None))
             out["lines"] = [said_to(who["role"], line) for line in out["lines"]]
-            period = [parse_ts(out["window"][edge]) for edge in ("start", "end")]
             counts = c.synthetic_counts(a["since"], exclude=CROSSED, zones=zones)
-            watched = coverage(c, *period, a["now"], seen.scope)
             out["lines"] += view_lines(watched.notes, z, by_hour=watched.by_hour)
             if isinstance(zones, Places):  # as in the summary: a 0 only where it is known to be one
                 starts = [parse_ts(h["start"]) for h in out["hours"]]
@@ -937,10 +941,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     def progress_of(c: CoreService, a: dict, z: ZoneInfo, syn: bool | None,
                     zones: tuple | Places | None = None) -> dict:
+        seen = a["seen"].coverage
         return learning_progress(daily=a["seen"].daily, skip=a["seen"].skip, baseline=baseline(a, z),
                                  weather=a["weather"], today=a["now"].astimezone(z).date(), tz=z,
-                                 needs_detector=needs_detector(c, syn, zones), real_only=syn is False,
-                                 not_shown=a["seen"].coverage.unseen, no_zone=a["seen"].coverage.no_zone)
+                                 needs_detector=needs_detector(c, syn, zones, seen), real_only=syn is False,
+                                 not_shown=seen.unseen(now=True), no_zone=seen.no_zone(now=True))
 
     def progress_for(c: CoreService) -> dict:
         """What the metrics read: real data only, the card's default window."""

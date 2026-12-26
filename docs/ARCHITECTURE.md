@@ -2281,7 +2281,7 @@ what was not given, 16 of 18 viewer requests gave different answers with only th
    For an ordinary viewer too, its kind no longer goes by events in zones that viewers are not shown: a list that was complete can then be "not certain". Operators see no difference. A cache cannot take it for a viewer's answer with the same zones.
 5. *What cannot be shown is said.* If a place that was given is not shown now, the list is "not certain", not complete. The page says how many were given and how many cannot be shown.
    A count over it has the reason `place_not_shown` for all of the period, and nobody counts as watching (`some_s` is 0), whatever the other cameras did. A count of 0 is then `null`, or an empty cell in the report. No day or hour is judged or learned from, and the progress card gives no date.
-   Visits are at zones only, so a line or a door that cannot be shown leaves the count of them alone, and only the list and its own figure are not certain. That needs a record that it was a line in all of the period, or a sensor that is certainly no camera; else it counts as a zone.
+   Visits are at zones only, so a line or a door that cannot be shown leaves the count of them alone, and only the list and its own figure are not certain. That needs a record that it was a line at that time, or a sensor that is certainly no camera; else it counts as a zone.
    For these accounts a 0 is `null` too for a time in which nobody is known to have watched; others get the 0 and the coverage beside it, as before. For *vehicles present* that time is now. `provenance` says what the answer is made of, so it keeps its 0.
 6. *An older version must not let the account in.* It would ignore the new tables and show everything. So the stored password hash is inverted, byte for byte, and the session is stored under another key: the
    older version answers 401 and leaves everything as it is. **The seal is against an older program's ignorance, and not against a person who has the file**, who can invert it back. It is
@@ -2296,11 +2296,13 @@ what was not given, 16 of 18 viewer requests gave different answers with only th
    `/api/first-run`, `/api/report`, `/api/me`, `/api/range` and the account's own sign-in. Everything else is refused: sensors and their timeline, the list of problems, alerts, radio, `/api/privacy`, tokens, and all that operators and admins have.
    - Totals are of the places. In the report the row `site` is that total, and `figures` says `places`. The page calls it "all your places".
    - Visits are missed only by a camera of which the account has a zone. One of which it has only a line counts for that line alone.
-     If the name was a zone at any time in the period, the camera counts for all of it, by the record of its descriptions or by a visit that was seen there. The figures of the zone and of the line of that name are each "not certain" while it was the other, and from an hour before the first description that says so.
+     This goes by time: while all that was given of a camera were lines, it can miss no visit and is not in the total, and while nothing given was a zone, the total is not known and never 0. So the total says at any time what follows from the zones alone, whatever period is asked for.
+     What a name was is told by the descriptions of its camera, and by a visit that was seen there. The figures of the zone and of the line of that name are each "not certain" while it was the other. Between two descriptions that differ, both are: for the hour before the second, or for as long as the camera was not heard before that. Then the total is not certain either.
      While its camera did not name it, it counts as what it was before, so that the account does not learn when it was masked. A change is therefore told as of the next description that names it.
-   - An account without any zone is told that no visits are counted for it, in the digest and the progress card, and not since when or until when to wait.
+     If it was masked for all of the time in which it was a line (or a zone), no description says that it ever was one, and the answers are as if it had not been. They then differ from those without the mask, but do not say why.
+   - An account of whose places none is a zone now is told that no visits are counted for it, in the digest and the progress card, and not since when or until when to wait.
    - *Vehicles present* and *sensors reporting* go by the health reports of the cameras and contacts of the places as well: a camera that failed or started anew says nothing of who is still there. No other health report is read, and none is shown.
-   - Whether a vehicle detector is missing goes by the cameras of the places. If one of the places is not shown, it is not known.
+   - Whether a vehicle detector is missing goes by the cameras of the zones among the places. If one that may be a zone is not shown now, it is not known.
    - Nothing of the weather: no wet or dry days, no comparison, and a simulated weather station does not make the data "mixed".
    - `first-run` names no next step. Its state is `unknown` if a place is not shown and nothing simulated is known.
 
