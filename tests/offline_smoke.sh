@@ -45,7 +45,7 @@ OLD_BROKER_ID=ceaa1d541610ed761c1399787c4108d4cfa6eec6a28bdefe4d169c9d675d18ee
 SYS=(PATH="$PATH" USER="${USER:-user}" LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 DISABLE_HC_SYSTEMD=true)
 
 die() { echo "FAIL: $1"; trap - ERR; exit 1; }
-trap 'echo "FAIL: unexpected error (exit $?) at line $LINENO"' ERR
+trap 'echo "FAIL: unexpected error (exit $?) at line $LINENO" >&2' ERR  # the output of a command that fails may go elsewhere
 begun=$SECONDS
 step() { echo; echo "== $1 ($((SECONDS - begun)) s)"; }
 
@@ -396,7 +396,7 @@ stop_nodes() {
   local n
   for n in "${nodes[@]}"; do
     node "$n" stop
-    [ "$(on nodes podman inspect -f '{{.State.Running}}' "$(cid nodes "$P-$n" edge)")" = false ] || die "the node $n does not stop"
+    [ "$(on nodes podman inspect -f '{{.State.Running}} {{.RestartCount}}' "$(cid nodes "$P-$n" edge)")" = "false 0" ] || die "the node $n does not stop, or had ended before"
   done
 }
 nodes_run() {  # <when>
@@ -466,14 +466,17 @@ off() {  # <computer>: everything of it ends. A mere `podman ps` afterwards woul
   # podman 5.7 removes them side by side, and with containers that need each other it can leave one running and still end
   # with 0 (10 of 45 tries with three plain containers; in a run of this script it was the broker). So look, and repeat.
   local rest; for _ in {1..5}; do
-    on "$1" podman rm -f -a -t 5 > /dev/null; rest=$(on "$1" podman ps -a -q)   # without -v, which would hide them
+    # It can also stop at a mount that is still in use ("directory not empty", seen on GitHub). What counts is what is left.
+    on "$1" podman rm -f -a -t 5 > /dev/null || echo "  podman rm -f -a on $1 ended with an error"   # without -v, which would hide volumes
+    rest=$(on "$1" podman ps -a -q) || die "podman does not say what is left on $1"
     [ -n "$rest" ] || { no_volumes "without its containers" "$1"; return 0; }
+    sleep 1
     echo "  podman rm -f -a left on $1: $rest"
   done
   die "podman does not remove $rest"
 }
 away() {  # the server: core first, so that it does not look for a broker that is going
-  on $now podman stop -t 10 "$(cid $now $P core)" > /dev/null; off $now
+  on $now podman stop -t 10 "$(cid $now $P core)" > /dev/null || echo "  podman stop ended with an error"; off $now
   broker_events; date +%s.%N > "$W/log/gone-$now"; ended "$W/$now"
 }
 
@@ -561,7 +564,7 @@ stop_nodes; confirmed   # what is confirmed after a backup is not in it
 run 0 python3 scripts/server_upkeep.py backup --project $P --to "$W/backups"
 backup=$(sed -n 's/^Backup complete: //p' "$log"); [ -f "$backup/backup.json" ] || die "no backup"
 up_is "$vb" "$bb"; away
-grep -o "$W/server/[^ ]*" /proc/mounts | sort -r | xargs -r umount -l
+{ grep -o "$W/server/[^ ]*" /proc/mounts || true; } | sort -r | xargs -r umount -l
 rm -rf "$W/server"; [ ! -e "$W/server" ] || die "the first server is still there"
 now=second where=$W/second
 nothing_in second images "ps -a" "volume ls"
