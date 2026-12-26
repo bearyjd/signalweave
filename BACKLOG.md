@@ -787,6 +787,8 @@
   reach the events database. A restored accounts file is still compared by hand (docs/PI-OPERATIONS.md): an older version records none.
 - [x] Accounts, roles and passwords in the dashboard, and one's own password (ADR-0042, experimental): `accounts.py`, `names.py`, `static/people.js`, `tests/test_accounts.py`; the browser part is `manage_accounts` in `tests/dashboard_smoke.py`.
 - [ ] The same with a real phone and a screen reader (the window has `aria-describedby` for what a change means; none was tried), and in Firefox.
+- [ ] After a stolen admin password (docs/DEPLOYMENT.md): one command on the server for steps 1 to 3, for example `users only-admin NAME`. In one transaction NAME becomes an admin with the password that is typed and without a limit, every other admin becomes a viewer that nobody can sign in to, no other
+  password fits any more, and all sessions, begun second steps and API tokens end; places and second steps stay. Small, because each part exists; not built, because it locks everybody out at once and wants its own review.
 - [ ] The same with real password managers: **none was tried**. The fields say what they are (one's own name, new and present password; "off" for a password that is for somebody else). A manager that ignores "off" could offer to save somebody else's new password as the admin's own.
 - [ ] Turning a second step off, new recovery codes and the rule for a second step look at the session before the transaction that writes, not in it. A session that ends in that moment can still do it.
 - [ ] An account that was given a password and never used can wait for ever. Decide whether a given password ends after some days.

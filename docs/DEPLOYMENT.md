@@ -630,17 +630,31 @@ podman exec signalweave_api_1 python -m signalweave_api.users delete NAME
 Without `--given` the password you type counts as the person's own. An older version does not know given passwords: while one runs after a rollback, such a password signs in as any other. After the next upgrade the page asks for another one again.
 
 ### After an admin's password was stolen
-Whoever has it (and a code, if that admin has a second step) can make other admins, and that outlives a new password. So, in this order:
+You do not have to find out first what the thief did. Do these steps in this order and without a pause; it takes a few minutes. Reading comes last.
 
-1. Give that admin a new password: another admin in the dashboard, or you yourself under **Your sign-in**, if you still can, or `users add NAME` on the server. That ends the sessions and the tokens of the account. If the account has a second step that you did not turn on, or the phone is gone too, reset it. If not, turn one on now.
-2. Look through **Admin, Sign-in and accounts** for names that nobody knows, admins and operators who should not be, and viewers that lost their limit. In **Admin, Audit log** choose *accounts and sign-ins* and tick *Show the records as they are stored*: that has the names (`by`, `user`) and addresses. Press **Older records** until you are
-   back at the day on which it may have begun. Write down every name in `account.added`, `account.role`, `account.password`, `account.unlimited`, `account.places` and `auth.second_step_reset` that is **by that admin, or by any account that you find false or taken over**. An account that was
-   made, or got a new password, in this way is one of those: look for what was done by it too, until no new name turns up. The list of accounts does not show who took one over.
-3. Only now, with the names on paper: delete the accounts that nobody knows, put roles and places right, and give a new password to everybody whose password was changed by one of those names: whoever chose one there may not be that person. Then load the page again and look once more: what was done meanwhile stands at the top.
-4. Revoke API tokens that nobody knows, and look at the rule for the second step, at where alerts are sent, and at the settings sent to nodes.
-5. Ask every other admin to change their own password if the thief may have seen more than one. Nobody needs to tell it to you.
+1. **Make yourself an admin with a password that only you know.** On the server, with your own user name (the container's name may differ: `podman ps`):
 
-A thief who also has the server, or a backup, has more than that: then see "After a stolen backup" above.
+   ```sh
+   podman exec -it signalweave_api_1 python -m signalweave_api.users add NAME --role admin
+   ```
+
+   It has to print **role admin**. If it says that only a viewer can be limited to places, do `... users places NAME --unlimited` first and then the same again. Sign in. If you are asked for a code and have none that fits, do `... users second-step-off NAME`.
+2. **Be the only admin.** In the dashboard, **Admin, Sign-in and accounts**: delete **every other admin, also those that you know**. You make them again in step 4. A new password for them is not enough: a thief who still holds one of these accounts takes back the one that you did before.
+   Load the page again and look, until you are the only admin in the list. From then on nobody else can change an account.
+   **If you are thrown out, or told that an account was changed since, the thief is at it too.** Then begin again with step 1 and delete on the server, where a thief in the dashboard cannot stop you:
+
+   ```sh
+   podman exec signalweave_api_1 python -m signalweave_api.users second-steps    # all accounts with their roles
+   podman exec signalweave_api_1 python -m signalweave_api.users delete 'NAME'
+   ```
+3. **Every other account in the list:** delete it if you do not know it, and give it a new password if you do, whether you suspect something or not. That signs it out. Press **Reset** if it has a second step that this person did not turn on. Tell each person the password face to face or by a call to a number that you know.
+4. **Compare the role and the places of each account** with what they should be: the thief may have changed them. Make the other admins again with **New account...**.
+5. Now, in peace: turn on your second step and ask it of the admins ([how](#a-second-step-at-sign-in-experimental)). In **Admin, Audit log** read what else was changed: *changes of accounts* first, then *all records*, with **Older records** back to the day on which it may have begun. Look at where alerts are sent, at the settings
+   and versions sent to nodes, at what may be collected and how long it is kept, and at what was deleted or exported.
+
+After step 3 no session, password or API token from before works any more, also yours: make new tokens for the tools that you use.
+
+**This does not undo** what the thief saw or exported, data that was deleted, or settings that were sent to nodes: put those back by hand. Deleted admins lose their second step and set up a new one. If the thief may also have the server, a backup or the accounts file, this is not enough: see "After a stolen backup" above.
 
 ## Accounts that see only some places (experimental)
 A viewer can be limited to the zones and lines that you give it (ADR-0041). It then has Overview, Activity with the report, and History, all made only of what was seen in these places, and its own sign-in. It has
@@ -1052,7 +1066,7 @@ else now, if it is not known what it has, or if somebody else's change of it has
 `GET /api/lines` (operators) shows what each camera reports, and `GET /api/lines/cameras` which cameras can have a line. Upgrade the server before
 the nodes. A camera that can count at lines says so every hour, also with none (`sensor.lines` with the count 0). A server from before lines refuses that one event an hour for
 each camera and writes it to its audit log; its counts and the watched time stay the same. That is why the server goes first: with 8 cameras these are 192 records a day, and the audit
-log on the page shows 100 at a time, so other records are soon further back: **Older records**, or *accounts and sign-ins* for those alone.
+log on the page shows 100 at a time, so other records are soon further back: **Older records**, or *changes of accounts* or *accounts and sign-ins* for those alone.
 - **In** is towards your right hand if you go from the first point to the second in the picture. The line above, from left to right, counts "in" for
   who comes down the picture. Swap the points to swap in and out.
 - 0 to 4 lines a camera, each at least 0.05 long, named like a zone and not like a zone of that camera. The feet have to go over the line itself, not past its ends.

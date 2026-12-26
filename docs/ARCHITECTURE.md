@@ -2478,7 +2478,10 @@ It takes the place of the sentences in ADR-0041 (8) that a route makes only limi
    the password counts as the person's own, because whoever types it on the server is often that person, and the first admin is made that way.
 10. *One new table only*, as in ADR-0033. An older version does not know it and takes a given password as any other. After the next upgrade the person is asked then. Copies have the table.
 
-11. *The log can be read back.* `GET /api/audit` takes `before` for older records and `about=accounts` for those of accounts and sign-ins alone, filtered in the database: other records, which somebody may make on purpose, do not push them out of sight.
+11. *The log can be read back.* `GET /api/audit` takes `before` for older records and `about=changes` for changes of accounts alone, or `about=accounts` for those and the sign-ins, filtered in the database. Nothing is pushed out, but a list can be made long on purpose:
+    right sign-ins have no limit, so *accounts* can be filled by anybody with an account, and slowly by anybody. *changes* takes an account and a password for each record.
+12. *What to do after a stolen admin password does not depend on the log* (DEPLOYMENT.md). The server's shell makes one admin sure; every other admin is deleted, so that nobody else can change accounts; then every other password is replaced. A thief who acts meanwhile can only make it begin again. The test follows the guide against one.
+13. *No account is called like the command in the log* (`a command on the server`), or like something that could be taken for it.
 
 **Rejected.** *A link or a code to set a password:* the server cannot send anything, so the admin would pass it on by hand like a password. *A password made up by the server:* it would have to be shown and passed on all the same. *Only advising the person to change it:* the log could not say
 whether the admin still knows it. *Counting admins alone, without the rule on the own account:* it takes a mistake in the count to lock everybody out. *Unicode's table of look-alikes:* a file to keep up to date, for names on one site.

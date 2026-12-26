@@ -169,7 +169,7 @@ For an admin, under **Admin, Sign-in and accounts**. Each step asks for your own
 - **Change...** beside a name: a new password, another role, *Sign out everywhere* for a lost device, *Delete the account*. Be sure who asks for a new password.
 - "Has not chosen a password yet" in the list: the person has not signed in since. If that takes long, ask, or delete the account.
 - Your own account is changed by another admin, except for the password. Have two admins.
-- Who did what: **Admin, Audit log**, *accounts and sign-ins*. **Older records** goes further back.
+- Who did what: **Admin, Audit log**, *changes of accounts*, or *accounts and sign-ins* to see those too. **Older records** goes further back.
 - "This account was changed since you opened this": another admin was faster. Close, and look at the list again.
 - An admin's password was stolen: [what to do](DEPLOYMENT.md#after-an-admins-password-was-stolen).
 

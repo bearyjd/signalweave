@@ -39,6 +39,16 @@ function refusal(r, body) {
   const d = body.detail;
   return Array.isArray(d) ? d.map((x) => x.msg).join("; ") : d || r.statusText || `error ${r.status}`;
 }
+// The own password may just have been changed in another tab: the old cookie ends a moment before the new one is here.
+let secondLook = null;
+function stillSignedIn() {
+  secondLook ??= (async () => {
+    await new Promise((done) => setTimeout(done, 1000));
+    try { const r = await fetch("/api/me", { signal: AbortSignal.timeout(10000) }); return r.ok ? await r.json() : null; } catch { return null; }
+  })().finally(() => { secondLook = null; });
+  return secondLook;
+}
+const samePerson = (a, b) => !!a && !!b && a.name === b.name && a.role === b.role && JSON.stringify(a.places) === JSON.stringify(b.places);
 let renewing = null, renewed = -1;  // while one's own password is changed: a promise that never fails; and when the last one ended
 async function api(path, { as, limit, again, ...options } = {}) {  // `limit`: how long to wait at most, in ms
   if (leaving && !path.startsWith("/api/logout")) throw new SignedOut();
@@ -60,6 +70,10 @@ async function api(path, { as, limit, again, ...options } = {}) {  // `limit`: h
       if (renewing && path !== OWN_PASSWORD) await renewing;
       // it had the cookie from before the own new password, and was refused, so it did nothing: once more with the new one
       if (!again && mine === session && renewed >= asked && path !== OWN_PASSWORD) return await api(path, { as, limit, again: true, ...options });
+      if (!again && me && mine === session && path !== OWN_PASSWORD) {
+        const now = await stillSignedIn();
+        if (mine === session && samePerson(now, me)) return await api(path, { as, limit, again: true, ...options });
+      }
       if (mine === session) showLogin();
       throw new SignedOut();
     }

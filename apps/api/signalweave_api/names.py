@@ -11,6 +11,7 @@ LETTERS = frozenset(c for c in map(chr, (*range(128), *range(0xC0, 0x17F))) if c
 SIGNS = frozenset(" ._@'+-")
 RULE = (f"name: up to {LONGEST} Latin letters, digits, spaces and . _ @ ' + -, beginning with a letter or a digit, and "
         "with no space at its end")
+THE_COMMAND = "a command on the server"  # who did it, in the audit log: no account may pass for it
 # after case and accents are gone: what still looks like something else
 ALIKE = str.maketrans({"0": "o", "1": "l", "i": "l", "ı": "l", "ł": "l", "ø": "o", "đ": "d", "ð": "d", "ħ": "h",
                        "ŧ": "t", "þ": "p", "ĸ": "k", "ŋ": "n", "æ": "ae", "œ": "oe"})

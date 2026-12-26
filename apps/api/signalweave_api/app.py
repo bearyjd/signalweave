@@ -2064,14 +2064,17 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return {"note": SUGGEST_NOTE, "window_hours": SUGGEST_HOURS, "suggestions": suggest(data, existing)}
 
     # -- administration ----------------------------------------------------
+    # sign-ins, right or wrong, can be made by the thousand: `changes` leaves them out
+    AUDIT_ABOUT = {"all": (), "accounts": ("account.", "auth."),
+                   "changes": ("account.", "auth.password_", "auth.second_step_")}
+
     @app.get("/api/audit")
     def audit(limit: int = Query(200, ge=1, le=2000), before: int | None = Query(None, ge=1, le=2**63 - 1),
-              about: str = Query("all", pattern="^(all|accounts)$"), who=Depends(admin),
+              about: str = Query("all", pattern="^(all|changes|accounts)$"), who=Depends(admin),
               c: CoreService = Depends(core)):
-        """The newest records first. `next`: `before` for the older ones, null if there are none. `about=accounts`: only
-        those of accounts and sign-ins, however many others lie between them."""
-        prefixes = ("account.", "auth.") if about == "accounts" else ()
-        records, older = c.audit_page(limit, before=before, prefixes=prefixes)
+        """The newest records first. `next`: `before` for the older ones, null if there are none. `about`: only
+        those of accounts and sign-ins, or only of changes of accounts, however many others lie between them."""
+        records, older = c.audit_page(limit, before=before, prefixes=AUDIT_ABOUT[about])
         return {"chain_intact": c.verify_audit(), "records": records, "next": older}
 
     CONFIRMATION = ("dry_run", "confirm", "expect", "as_of")

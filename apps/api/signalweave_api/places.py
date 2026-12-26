@@ -84,6 +84,8 @@ def new_name(db: sqlite3.Connection, name: str, *, alike: bool = False) -> None:
     """ValueError if no account can be made under this name. `alike`: one may be there that looks the same."""
     if not names.allowed(name):
         raise ValueError(names.RULE)
+    if names.look(name) == names.look(names.THE_COMMAND):
+        raise ValueError("this name stands for the command in the audit log. Choose another name")
     if db.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone():
         raise ValueError("there is an account of this name")
     if not alike and (other := names.like(db, name)):

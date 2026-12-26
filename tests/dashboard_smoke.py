@@ -1962,7 +1962,7 @@ def line_editor(page, tab) -> None:
 
     # a simulated camera with neither a zone nor a line: the setup list does not name it, and it can still get its first
     can[0] = "yes"
-    page.route("**/api/zones", lambda r: r.fulfill(content_type="application/json", body="[]"))
+    page.route("**/api/events?limit=1", lambda r: r.fulfill(content_type="application/json", body="[]"))
     tab("Radio")
     with page.expect_response("**/api/lines/cameras"):
         tab("Overview")
@@ -1970,7 +1970,7 @@ def line_editor(page, tab) -> None:
     edit()
     check("lines: a camera with neither zones nor lines can get its first line", page.locator("#lineadd").is_visible())
     page.click("#zonecancel")
-    page.unroute("**/api/zones")
+    page.unroute("**/api/events?limit=1")
     bare[0] = False
 
     for answered, words in (("older", "too old"), ("motion", "only sees motion"), (None, "too old")):
@@ -4214,18 +4214,36 @@ def given_password_and_rule(page, make: str, end: str) -> None:
 def audit_pages(page, tab) -> None:
     """Older records, and only those of accounts and sign-ins: with 3 records at a time in place of 100."""
     asked: list[str] = []
-
-    def three(route) -> None:
-        asked.append(route.request.url)
-        route.continue_(url=route.request.url.replace("limit=100", "limit=3"))
+    page.on("request", lambda r: asked.append(r.url) if "/api/audit" in r.url else None)
+    page.evaluate("() => { auditStep = 3; auditRows = []; }")
     rows, msg = page.locator("#audit tbody tr, #audit tr:not(.head)"), page.locator("#auditmsg")
-    page.route("**/api/audit?*", three)
     tab("Overview")
     tab("Admin")
     expect(msg).to_contain_text("3 records listed, and there are older ones")
     page.click("#auditolder")
     expect(msg).to_contain_text("6 records listed")
     check("audit: older records come below the newest", rows.count() == 6 and "before=" in asked[-1], asked[-1])
+    page.evaluate("load('Admin')")  # as it does by itself when a node has answered
+    expect(msg).to_contain_text("6 records listed")
+    check("audit: loading the view again keeps as many as are listed", rows.count() == 6 and "limit=6" in asked[-1])
+    held: list = []
+    page.route("**/api/audit?*", held.append)
+    page.select_option("#auditabout", "accounts")
+    page.wait_for_timeout(300)
+    check("audit: while another choice is loaded there is no button for older ones of the one before",
+          len(held) == 1 and page.locator("#auditolder").is_hidden())
+    held[0].abort()
+    expect(msg).to_contain_text("could not be loaded")
+    check("audit: a choice that could not be loaded is taken back", page.input_value("#auditabout") == ""
+          and page.locator("#auditolder").is_visible() and rows.count() == 6)
+    page.unroute("**/api/audit?*")
+    page.select_option("#auditabout", "changes")
+    expect(msg).to_contain_text("3 records listed")
+    page.check("#auditraw")
+    want = [json.dumps(d, separators=(",", ":"), ensure_ascii=False) for _, _, d in
+            answers(page, "/api/audit?limit=3&about=changes")["records"]]
+    check("audit: only changes of accounts", page.locator("#audit .raw").all_inner_texts() == want, want)
+    page.uncheck("#auditraw")
     page.select_option("#auditabout", "accounts")
     expect(msg).to_contain_text("3 records listed")
     page.click("#auditolder")
@@ -4241,13 +4259,13 @@ def audit_pages(page, tab) -> None:
     wide = page.evaluate("document.documentElement.scrollWidth")
     check("audit: fits 360 px", wide <= 360, wide)
     page.set_viewport_size(fits)
-    page.unroute("**/api/audit?*")
     page.route("**/api/audit?*", lambda r: r.abort())
     page.click("#auditolder")
     expect(msg).to_contain_text("could not be loaded")
     check("audit: older ones that do not come are said, and what is listed stays", rows.count() == 6, msg.inner_text())
     page.unroute("**/api/audit?*")
     page.uncheck("#auditraw")
+    page.evaluate("() => { auditStep = 100; }")
     page.select_option("#auditabout", "")
     expect(msg).to_contain_text("listed")
 
@@ -4441,6 +4459,21 @@ def manage_accounts(page, tab) -> None:
     check("accounts: the own password is changed, and this page stays signed in with a new session",
           waits and theirs.evaluate("window.toldMe") == name and theirs.request.get(URL + "/api/me").status == 200
           and not errors, errors)
+    # another tab, whose request came between the end of the old session and the new cookie
+    second = other.new_page()
+    second.goto(URL + "/")
+    expect(second.locator("#whoname")).to_contain_text(name)
+    refuse = {"status": 401, "content_type": "application/json", "body": '{"detail": "sign in"}'}
+    second.route("**/api/events?limit=1", lambda r: r.fulfill(**refuse), times=1)
+    ask_again = "() => api('/api/events?limit=1').then(() => 'answered', () => 'signed out')"
+    check("accounts: another tab looks once more before it shows the sign-in", second.evaluate(ask_again) == "answered"
+          and second.locator("#login").is_hidden())
+    second.route("**/api/events?limit=1", lambda r: r.fulfill(**refuse), times=1)
+    second.route("**/api/me", lambda r: r.fulfill(content_type="application/json", body=json.dumps(
+        {"name": "somebody else", "role": "viewer"})))
+    check("accounts: but not if somebody else is signed in there by now", second.evaluate(ask_again) == "signed out"
+          and second.locator("#login").is_visible())
+    second.close()
     # the window closed before the answer: what came of it is said all the same
     note = theirs.locator("#signinnote")
     for present, new, says in ((own + "2", own + "4", "was not changed"), (own + "3", own + "2", "is changed")):

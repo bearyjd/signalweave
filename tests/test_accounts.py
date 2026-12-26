@@ -3,6 +3,7 @@
 sees more than was meant, and only the owner knows a password for longer than one sign-in."""
 import io
 import json
+import random
 import shutil
 import sqlite3
 import subprocess
@@ -281,6 +282,7 @@ def test_a_new_password_from_an_admin(boss, site):
     old = site.login("vic").client
     assert boss.ask("password", "vic", new_password=NEW).json() == {"changed": True}
     assert not works(old) and site.login("vic").status_code == 401
+    assert not [r for r in boss.rows() if r[:2] == ("s", "vic")], "an older version would take a session that is left"
     assert site.login("vic", password=NEW).json()["need"] == "password"
     page = site.login("vic", password=NEW, new_password=OWN).client
     assert works(page) and site.login("vic", password=OWN).json()["role"] == "viewer"
@@ -362,36 +364,176 @@ def test_delete_and_make_again(boss, site):
     assert ("account.deleted", {"user": "bob", **BY}) in site.audited(*KINDS)
 
 
-def test_the_guide_for_a_stolen_admin_password_gets_the_thief_out(boss, site):
-    """docs/DEPLOYMENT.md, After an admin's password was stolen: bob's is, and the thief goes on through others."""
-    assert boss.ask("make", "rosa", role="admin", new_password=NEW).status_code == 200
-    assert works(site.login("rosa", password=NEW, new_password="what rosa chose herself").client)
-    thief = [site.login("bob").client]
-    boss.ask("make", "mallory", page=thief[0], role="admin", new_password=NEW)
-    thief.append(site.login("mallory", password=NEW, new_password=OWN).client)
-    assert boss.ask("password", "rosa", page=thief[1], password=OWN, new_password=NEW).status_code == 200
-    thief.append(site.login("rosa", password=NEW, new_password=OWN).client)
-    assert boss.ask("password", "vic", page=thief[2], password=OWN, new_password=NEW).status_code == 200
-    thief.append(site.login("vic", password=NEW, new_password=OWN).client)
-    # and many other records, so that the newest ones have none of these
-    other = ("data.exported", {"by": "bob"})
-    CoreService(site.db).audit(datetime.now(UTC), *other, *[other] * 249)
-    assert all(map(works, thief))
+class Thief:
+    """Knows the password of ada, and those that it gives and chooses; uses every session that it has."""
+    def __init__(self, site, seed):
+        self.site, self.chance, self.knows, self.pages, self.turns = site, random.Random(seed), {"ada": PW}, [], 40
 
-    assert boss.ask("password", "bob", new_password=NEW + " 1").status_code == 200  # step 1
-    records, before = [], ""
-    while before is not None:  # step 2: "Older records" until there are none
-        got = boss.page.get(f"/api/audit?about=accounts&limit=2{before and f'&before={before}'}").json()
-        records, before = records + got["records"], got["next"]
-    names, false = {"bob"}, None
-    while false != names:  # "until no new name turns up"
-        false = set(names)
-        names |= {d["user"] for _, kind, d in records if kind.startswith("account.") and d.get("by") in names}
-    assert names == {"bob", "mallory", "rosa", "vic"}
-    boss.ask("delete", "mallory")  # step 3
-    for n, name in enumerate(("rosa", "vic"), 2):
-        assert boss.ask("password", name, new_password=f"{NEW} {n}").status_code == 200
-    assert not any(map(works, thief)) and works(boss.page)
+    def sign_in(self):
+        for name, password in list(self.knows.items()):
+            mine = f"chosen by the thief for {name}"
+            page = self.site.new(f"10.0.0.{self.chance.randrange(250)}")
+            got = self.site.login(name, password=password, client=page)
+            if got.status_code == 401 and got.json().get("need") == "password":
+                got, self.knows[name] = self.site.login(name, password=password, client=page, new_password=mine), mine
+            if got.status_code == 200:
+                self.pages.append((name, page))
+
+    def ask(self, method, path, **body):
+        """As the first admin that it is; False if it is none."""
+        for me, page in self.pages:
+            listed = page.get("/api/accounts")
+            if listed.status_code == 200 and (me != body["name"]):
+                body["seen"] = next((a["seen"] for a in listed.json()["accounts"] if a["name"] == body["name"]), "")
+                return page.request(method, f"/api/accounts{path}", headers=H,
+                                    json={**body, "password": self.knows[me]}).status_code == 200
+        return False
+
+    def give(self, name, role="admin"):
+        if self.ask("POST", "/password", name=name, new_password=NEW + name) or self.ask(
+                "POST", "", name=name, role=role, new_password=NEW + name):
+            self.knows[name] = NEW + name
+            self.sign_in()
+
+    def against(self, move, name):
+        if move == "takes over":
+            self.give(name)
+        elif move in ("demotes", "limits"):
+            self.ask("PUT", "/role", name=name, role="viewer")
+            if move == "limits":
+                self.ask("PUT", "/places", name=name, add=[], remove=[])
+        elif move in ("deletes", "makes again"):
+            self.ask("POST", "/delete", name=name)
+            if move == "makes again":
+                self.give(name)
+        elif move == "takes the second step":
+            self.give(name)
+            page = next((p for me, p in self.pages if me == name and works(p)), None)
+            begun = page and page.post("/api/account/second-step", headers=H, json={"password": self.knows[name]})
+            if begun and begun.status_code == 200:
+                page.post("/api/account/second-step/confirm", headers=H, json={
+                    "code": self.site.code(begun.json()["key"])})
+
+    def turn(self):
+        """Something at random, as often as it can, but not for ever."""
+        self.turns -= 1
+        if self.turns > 0 and self.chance.random() < .6:
+            whom = self.chance.choice(["ada", "bob", "rosa", "vic", "olga", "evil 1"])
+            self.against(self.chance.choice(MOVES), whom)
+            self.sign_in()
+
+
+MOVES = ("takes over", "demotes", "limits", "deletes", "makes again", "takes the second step")
+
+
+@pytest.mark.sqlite_only("the command looks for the file of the events database")
+@pytest.mark.parametrize("move", MOVES)
+@pytest.mark.parametrize("seed", [None, 1, 2, 3])  # None: the thief does nothing more once the guide begins
+def test_the_guide_for_a_stolen_admin_password_gets_the_thief_out(site, monkeypatch, capsys, move, seed):
+    """docs/DEPLOYMENT.md, After an admin's password was stolen. ada is the real admin, and hers is the password. The
+    guide is followed as it is written, and the thief acts between any two steps."""
+    site.auth.set_user("rosa", "what only rosa knows", "admin")
+    thief = Thief(site, seed)
+    thief.sign_in()
+    token = thief.pages[0][1].post("/api/tokens", headers=H, json={"name": "kept", "view": "viewer", "days": 30,
+                                                                   "password": PW}).json()["token"]
+    for name in ("mallory", "rosa"):  # it goes on through a second and a third account
+        thief.give(name)
+    thief.pages = [p for p in thief.pages if p[0] != "ada"]
+    for name in ("bob", "ada"):
+        thief.against(move, name)
+    now = {a["name"]: a for a in Accounts(site.auth).listed()[1]}
+    for name in ("bob", "ada"):  # it did what it was to do
+        is_now = name in now and (now[name]["role"], "places" in now[name], name in dict(thief.pages), now[name]["on"])
+        assert is_now == {"takes over": ("admin", False, True, False), "makes again": ("admin", False, True, False),
+                          "takes the second step": ("admin", False, True, True), "deletes": False,
+                          "demotes": ("viewer", False, False, False), "limits": ("viewer", True, False, False)}[move]
+    if seed is None:
+        thief.turns = 0
+    known, mine = {"bob", "olga", "rosa", "vic"}, "only ada knows this one"
+
+    def on_the_server(*args, password=mine):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(password + "\n"))
+        try:
+            return command(monkeypatch, capsys, site, *args)
+        except SystemExit as end:
+            return str(end.code)
+
+    def step_1():
+        while "role admin" not in (said := on_the_server("add", "ada", "--role", "admin")):
+            assert "limited to places" in said, said
+            on_the_server("places", "ada", "--unlimited")
+            thief.turn()
+        thief.turn()
+        got = site.login("ada", password=mine)
+        if got.status_code == 401 and got.json().get("need") == "code":
+            on_the_server("second-step-off", "ada")
+            got = site.login("ada", password=mine)
+        return got.client if got.status_code == 200 else None
+
+    def listed(page):
+        got = page.get("/api/accounts")
+        thief.turn()  # what was read may be out of date at once
+        return got.json()["accounts"] if got.status_code == 200 else None
+
+    page = None
+    for _ in range(60):  # step 2: until ada is the only admin in the list
+        page = page or step_1()
+        accounts = page and listed(page)
+        if not accounts:  # thrown out: "begin again with 1"
+            page = None
+            continue
+        if not (others := [a["name"] for a in accounts if a["role"] == "admin" and a["name"] != "ada"]):
+            break
+        for name in others:
+            thief.turn()
+            on_the_server("delete", name)
+    else:
+        raise AssertionError("the guide does not end")
+    thief.turns = 1000  # from here on it can do nothing, however often it tries
+    for account in accounts:  # step 3
+        if (name := account["name"]) == "ada":
+            continue
+        thief.turn()
+        path, body = ("password", {"new_password": f"given to {name} in person"}) if name in known else ("delete", {})
+        got = page.post(f"/api/accounts/{path}", headers=H, json={"name": name, "seen": account["seen"],
+                                                                  "password": mine, **body})
+        assert got.status_code == 200, got.text
+    left = listed(page)
+    assert {a["name"] for a in left} <= known | {"ada"}
+    assert [a["name"] for a in left if a["role"] == "admin"] == ["ada"]
+    assert all(a["given"] for a in left if a["name"] != "ada")
+    held = thief.pages
+    thief.pages = []
+    thief.sign_in()
+    assert not thief.pages and not any(works(p) for _, p in held) and works(page)
+    assert site.new().get("/api/summary", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+
+
+def test_why_the_guide_deletes_also_the_admins_that_are_known(boss, site):
+    """A new password for each, one after the other, is not enough: who still holds one takes back the one before."""
+    site.auth.set_user("rosa", "what only rosa knows", "admin")
+    for name in ("bob", "rosa"):
+        boss.ask("password", name, new_password=NEW)
+    thief = site.login("rosa", password=NEW, new_password=OWN).client
+    assert boss.ask("password", "bob", new_password=NEW + " 1").status_code == 200
+    assert boss.ask("password", "bob", page=thief, password=OWN, new_password=NEW).status_code == 200
+    assert boss.ask("password", "rosa", new_password=NEW + " 2").status_code == 200 and not works(thief)
+    listed = {a["name"]: (a["role"], a.get("given")) for a in boss.page.get("/api/accounts").json()["accounts"]}
+    assert listed["bob"] == listed["rosa"] == ("admin", True), "nothing in the list tells them apart"
+    assert works(site.login("bob", password=NEW, new_password=OWN).client)
+
+
+def test_nobody_is_called_like_the_command_in_the_log(boss, site, monkeypatch, capsys):
+    for name in ("a command on the server", "A Command on the Server", "acommand on-the server"):
+        assert boss.ask("make", name, role="viewer", new_password=NEW).status_code == 409, name
+        monkeypatch.setattr(sys, "stdin", io.StringIO(PW + "\n"))
+        with pytest.raises(SystemExit) as end:
+            command(monkeypatch, capsys, site, "add", name)
+        assert "stands for the command" in str(end.value.code)
+    assert not [a for a in Accounts(site.auth).listed()[1] if "erver" in a["name"]]
+    with pytest.raises(ValueError, match="up to 64 Latin letters"):  # whoever calls it
+        Accounts(site.auth).make("rosa ", PW, "viewer")
 
 
 def test_the_audit_log_page_by_page(boss, site):
@@ -404,16 +546,20 @@ def test_the_audit_log_page_by_page(boss, site):
 
     def pages(limit, more=""):
         got, before = [], ""
-        while before is not None:
+        for _ in range(len(every) + 1):  # or a page that comes twice would never end
+            if before is None:
+                return got
             answer = a.get(f"/api/audit?limit={limit}{more}{before and f'&before={before}'}").json()
             assert 0 < len(answer["records"]) <= limit
             got, before = got + answer["records"], answer["next"]
-        return got
+        raise AssertionError("the pages do not end")
     every = a.get("/api/audit?limit=2000").json()["records"]
     assert [d["n"] for *_, d in every[:8]] == [7, 6, 5, 4, 3, 2, 1, 0] and every[8:] == first["records"]
     assert all(pages(n) == every for n in (1, 3, len(every), len(every) + 1))
     some = [r for r in every if r[1].startswith(("account.", "auth."))]
     assert [d["n"] for *_, d in some[:4]] == [7, 6, 3, 0] and pages(2, "&about=accounts") == some
+    core.audit(datetime.now(UTC), "auth.password_changed", {"n": 8}, ("auth.second_step_on", {"n": 9}))
+    assert [d["n"] for *_, d in pages(2, "&about=changes")[:4]] == [9, 8, 6, 3], "and no sign-in"
     assert a.get("/api/audit?before=1").json() == {"chain_intact": True, "records": [], "next": None}
     for bad in ("before=0", "before=x", f"before={2**63}", "about=", "about=auth", "limit=0"):
         assert a.get(f"/api/audit?{bad}").status_code == 422, bad
