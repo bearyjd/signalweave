@@ -255,7 +255,8 @@ TARGETS: dict[str, Target] = {
                                "pin", "have_broker", "left_broker", "other_than", "other_way")),
     # what a power cut at each step does is in tests/test_server_power_cuts.py, which is too slow for this
     "server_helper": Target("scripts/server_helper.py",
-                            ("tests/test_server_requests.py", "tests/test_server_helper.py")),
+                            ("tests/test_gaps_server_helper.py", "tests/test_server_requests.py",
+                             "tests/test_server_helper.py")),
     "server_journal": Target("scripts/server_upkeep.py",
                              ("tests/test_server_helper.py", "tests/test_server_requests.py"),
                              ("state_dir", "keep", "kept", "journal", "unfinished", "along", "begun", "over",
@@ -266,6 +267,94 @@ TARGETS: dict[str, Target] = {
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
+    "server_helper:<module>:const:0#1":
+        "where in the search path the folder stands: nothing else there has these names",
+    "server_helper:Host.small:const:90#1":
+        "how long a command may take, or how much it may say, where nobody says otherwise",
+    "server_helper:Host.small:const:20000#1":
+        "how long a command may take, or how much it may say, where nobody says otherwise",
+    "server_helper:Host.small:const:1#1":
+        "one byte more is read, and the answer is refused as before",
+    "server_helper:Host.small:swap:late.cancel()#1":
+        "two steps of the clean-up that do not touch each other",
+    "server_helper:Log.write:cmp:self.path.stat().st_size > LOG_BYTES#1":
+        "the size at which the log begins anew, to the last byte",
+    "server_helper:Log.write:swap:with contextlib.suppress(OSError, ValueError):     if self.out:       #1":
+        "the journal or the file first",
+    "server_helper:Log.flush:early:def flush(self) -> None:     pass#1":
+        "does nothing, only because a stream has it",
+    "server_helper:Helper.watch:arith:now - since#1":
+        "saves taking the lock; the same is looked at again under it",
+    "server_helper:Helper.watch:guard:if not any((now - since >= STOPPED_S for since in self.quiet.values())#1":
+        "saves taking the lock; the same is looked at again under it",
+    "server_helper:Helper.watch:swap:self.wanted.discard(s)#1":
+        "the line in the log, or what is said, before or after the step",
+    "server_helper:Helper.start:cmp:now - self.began > GIVE_UP_S#1":
+        "the end of a period, to the last second",
+    "server_helper:Helper.start:const:300#1":
+        "how long a command may take, or how much it may say, where nobody says otherwise",
+    "server_helper:Helper.start:cmp:now - self.began < OFTEN_S#1":
+        "the end of a period, to the last second",
+    "server_helper:Helper.needs_stopped:ret:return False#1":
+        "None is as false for the caller",
+    "server_helper:Helper.settled:ret:return False#1":
+        "None is as false for the caller",
+    "server_helper:Helper.settled:ret:return False#2":
+        "None is as false for the caller",
+    "server_helper:Helper.settled:ret:return False#3":
+        "None is as false for the caller",
+    "server_helper:Helper.close:ret:return False#1":
+        "None is as false for the caller",
+    "server_helper:Helper.go_back:const:0#1":
+        "each command writes how often it was tried",
+    "server_helper:Helper.go_back:ret:return False#1":
+        "None is as false for the caller",
+    "server_helper:Helper.go_back:ret:return False#2":
+        "None is as false for the caller",
+    "server_helper:Helper.go_back:cmp:now - self.began < ADDRESS_S#1":
+        "the end of a period, to the last second",
+    "server_helper:Helper.go_back:ret:return False#3":
+        "None is as false for the caller",
+    "server_helper:Helper.go_back:ret:return False#4":
+        "None is as false for the caller",
+    "server_helper:Helper.go_back:ret:return False#5":
+        "None is as false for the caller",
+    "server_helper:Helper.go_back:ret:return False#6":
+        "None is as false for the caller",
+    "server_helper:Helper.runs:const:0#1":
+        "how long it waits for a server that runs already",
+    "server_helper:Helper.runs:ret:return False#1":
+        "None is as false for the caller",
+    "server_helper:Helper.when_prepared:const:0#1":
+        "only compared with the value before, and no file has one of these",
+    "server_helper:Helper.when_prepared:ret:return 0#1":
+        "only compared with the value before, and no file has one of these",
+    "server_helper:Helper.save:ret:return False#1":
+        "None is as false for the caller",
+    "server_helper:Helper.free_from:cmp:last > now#1":
+        "the end of a period, to the last second",
+    "server_helper:Helper.free_from:cmp:free > now#1":
+        "the end of a period, to the last second",
+    "server_helper:Helper.way_back:cmp:self.host.now() < until#1":
+        "the end of a period, to the last second",
+    "server_helper:Helper.answer:const:200#1":
+        "far more than can come in while a request is new enough",
+    'server_helper:Helper.answer:swap:self.say(f"Asked for in the dashboard: {action} ({asked[\'id\']}).")#1':
+        "the line in the log, or what is said, before or after the step",
+    "server_helper:Helper.finish:const:10#1":
+        "a day that is no day is replaced by the present one two lines below",
+    "server_helper:systemctl:const:60#1":
+        "how long a command may take, or how much it may say, where nobody says otherwise",
+    "server_helper:install:const:448#1":
+        "the mode is also set by the next line, or by the mask of the program",
+    "server_helper:remove:swap:(notes / up.HELPER).unlink(missing_ok=True)#1":
+        "the line in the log, or what is said, before or after the step",
+    "server_helper:remove:swap:with work.alone(work.env_file):     if path.exists():         systemct#1":
+        "the line in the log, or what is said, before or after the step",
+    "server_helper:status:const:60#1":
+        "how long a command may take, or how much it may say, where nobody says otherwise",
+    "server_journal:Upkeep.make_ready:const:448#1":
+        "the mode is also set by the next line, or by the mask of the program",
     "server_journal:keep:const:1#1": "how far the lines of the file are indented",
     "server_requests:ServerHelper.ask:swap:self.refuse(action, target, now)#1":
         "two looks inside one transaction, and either ends it",

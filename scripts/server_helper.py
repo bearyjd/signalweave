@@ -357,7 +357,6 @@ class Helper:
                 return
             for s in sorted(s for s, since in self.quiet.items() if now - since >= STOPPED_S and s not in running):
                 self.wanted.discard(s)
-                self.seen.discard(s)
                 self.say(f"{s} was stopped, so it will not be started after a reboot, until it has run again.")
 
     # -- the start after a reboot -----------------------------------------------------------------------
@@ -478,8 +477,6 @@ class Helper:
                 return False
             self.say("An upgrade or a way back was cut off. Going back to the version before it.")
             work = self.upkeep("rollback", note["backup"], by=note.get("by") or "start")
-            if self.stop:
-                return False
             if work.status == 1 and self.runs(note["backup"]):  # it had ended, only the journal did not say so
                 self.close(note, "ended")
             if not up.unfinished(up.journal(self.dir)):
@@ -702,7 +699,7 @@ class Helper:
         """This program ended while it did something, and `settled` has mended what that left. How did it end?"""
         doing, note = self.mem["doing"], up.journal(self.dir)
         begun = note.get("by") == doing["id"]
-        if begun and note["stage"] == "person":
+        if note.get("stage") == "person":  # or a journal that cannot be read
             self.finish(doing, "needs_person", "interrupted")
             return True
         if up.unfinished(note):

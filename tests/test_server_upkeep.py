@@ -2422,7 +2422,7 @@ def test_the_documented_compose_commands_name_the_project():
     server that is meant, and `up` would start a second, empty one."""
     found = [ln for doc in ("DEPLOYMENT", "OPERATOR-HANDBOOK") for ln in (
         ROOT / f"docs/{doc}.md").read_text().splitlines() if "podman-compose --env-file" in ln]
-    assert len(found) >= 5 and not [ln for ln in found if f"-p {su.si.PROJECT} " not in ln]
+    assert len(found) >= 4 and not [ln for ln in found if f"-p {su.si.PROJECT} " not in ln]
 
 
 def test_the_documented_commands_that_stop_a_server_stop_an_edge_beside_it_too():

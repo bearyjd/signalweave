@@ -78,7 +78,7 @@ class Machine(Quick):
         self.tick()
         self.argv.append(cmd)
         assert cmd[:3] == ["podman", "exec", "-i"] and cmd[4:6] == ["python", "-c"] and len(cmd) == 7
-        assert self.container(cmd[3])["running"]
+        assert self.container(cmd[3])["running"] and cmd[3].startswith("core-")
         if "small" in self.fail:
             return self.fail["small"](self)
         script = cmd[6].replace("/data/", f"{self.volume}/")
