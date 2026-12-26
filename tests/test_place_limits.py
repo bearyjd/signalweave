@@ -1222,7 +1222,7 @@ def test_the_digest_misses_no_place_that_was_a_zone_only_before_its_hours(site):
     assert {f["status"] for f in c.get("/api/progress").json()["features"]}.isdisjoint({"not_shown", "no_zone"})
 
 
-@pytest.mark.parametrize("seen", [False, True])
+@pytest.mark.parametrize("seen", [0, 1, 2])
 def test_visits_before_and_after_a_line_say_nothing_of_the_time_between(site, seen):
     """Kerb was a zone, a line for two days, and is a zone. With visits in these two days it was no line then."""
     for m in range(5 * 1440, -1, -10):
@@ -1234,14 +1234,16 @@ def test_visits_before_and_after_a_line_say_nothing_of_the_time_between(site, se
             if line:
                 site.store("sensor.lines", m + 0.2, zone="Kerb", points=DIAGONAL)
             cameras.update(site.core, site.ago(minutes=m))
-    for m in (4 * 1440, 600, *((2900, 2850) if seen else ())):
+    for m in (4 * 1440, 600, *((2900, 2850) if seen == 2 else ())):
         site.visit(m, "Kerb", f"t{m}")
+    if seen == 1:  # one that has not ended
+        site.store("vision.vehicle.entered", 2900, zone="Kerb", track_id="t")
     cameras.update(site.core, site.now + timedelta(seconds=90))
     never = _Reader(site.core, site.ago(days=5), site.now, site.now,
                     Scope(COUNTED, viewer_zones=Places((GATE, LINE))), {})._never(LINE, "zone").spans
     around = [tuple(round((site.now - at).total_seconds() / 60) for at in span) for span in never]
     # up to an hour before the description that says that it is a zone again
-    assert around == ([(4320, 2960), (2789, 1500)] if seen else [(4320, 1500)])
+    assert around == [[(4320, 1500)], [(4320, 2960), (2840, 1500)], [(4320, 2960), (2789, 1500)]][seen]
 
 
 def test_a_line_tells_nothing_of_the_detector_that_a_zone_needs(site):

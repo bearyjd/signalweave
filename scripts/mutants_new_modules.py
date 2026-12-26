@@ -728,6 +728,17 @@ EQUIVALENT: dict[str, str] = {
         "it only saves the query: the days would be of time before the period, or none are found",
     **{f"coverage:_Reader.{name}:const:64#1": "no name of a zone or a line is longer than 32"
        for name in ("_not_shown", "_turns.find", "_of")},
+    **{f"coverage:Coverage.{name}:{what}#1":
+       "what a place was last, it is for ever after, so a moment more or less of the end of the period is the same"
+       for name in ("unseen", "no_zone") for what in ("const:1", "arith:self.until - timedelta(microseconds=1)")},
+    "coverage:_Reader._turns.find:cmp:parse_ts(entry['expected'][0][0]) < history.began#1":
+        "expected from the moment at which the records begin: there is no time before them",
+    "coverage:_Reader._doubtful_from.find:cmp:since - parse_ts(last) > GAP#1":
+        "a silence of exactly GAP: either is an answer",
+    "coverage:_Reader._doubtful_from:const:2#1":
+        "the name of what is remembered: with the zone in it, it is only looked up once more",
+    "coverage:_Reader._never.find:cmp:at < end#1":
+        "it adds a moment, and a moment has no length",
     "coverage:_Reader._vehicles:cmp:first < end#1":
         "it adds a moment, and a moment has no length",
     "coverage:_Reader._changes:cmp:end < LAST#1":

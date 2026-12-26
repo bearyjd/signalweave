@@ -685,7 +685,7 @@ class _Reader:
                 return [(FIRST, now)]
             # before the records it may have been either, if the camera was there
             out[0] = (history.began if parse_ts(entry["expected"][0][0]) < history.began else FIRST, out[0][1])
-            if out[-1][1] != now and (now == "line" or place in self.scope.viewer_zones):
+            if out[-1][1] != now and place in self.scope.viewer_zones:
                 out.append((parse_ts(entry["taken"]), now))  # the records are some minutes behind what it reports
             return out
         return self._once(("turns", place), find)
@@ -693,8 +693,6 @@ class _Reader:
     def _doubtful_from(self, place: Place, at: datetime) -> datetime:
         """From when on it may have been what a description at this time says: for as long as one takes, and for as long
         as the camera had not been heard before."""
-        if at < FIRST + DAY:
-            return at
         since = at - DUE
 
         def find() -> datetime:
@@ -731,8 +729,7 @@ class _Reader:
                     f"({', '.join('?' * len(kinds))}) AND ts>=? AND ts<=?{only} "
                     "GROUP BY node_id, sensor_id, zone, substr(ts, 1, 10)",
                     (*kinds, *(sort_key(format_ts(at)) for at in (self.since, self.until)), *names)):
-                out.setdefault((node, sensor, zone), []).append(
-                    (parse_ts(first), parse_ts(last) + timedelta(microseconds=1)))
+                out.setdefault((node, sensor, zone), []).append((parse_ts(first), parse_ts(last)))
             return out
         return self._once(("seen", what), find)
 
