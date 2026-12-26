@@ -764,6 +764,37 @@ def test_what_was_due_when_it_came_back_is_sent_after_the_wait_though_a_day_has_
     assert ha.run(ha.t + 60) == [sent]
 
 
+def test_what_was_due_when_it_was_back_is_kept_by_a_core_that_started_with_a_full_disk(site):
+    """It was reached for the word of the full disk, and the store took nothing until after that."""
+    site.use(RULE, SYSTEM)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    site.answer = ("connection", None)
+    site.after(seconds=15)
+    site.now += timedelta(hours=23, minutes=59)
+    site.fault = "unwritable"
+    restart(site)
+    ha = Starting(site, [(0, FOREVER)])
+
+    def recovers():
+        site.fault = None
+    ha.run(400, {60: recovers})
+    assert ha.connected == [0] and [(t, b["alerts"][0]["kind"]) for t, b in ha.got] == [(120, "activity")]
+
+
+@pytest.mark.parametrize("change, sent", [
+    (on_and_off, 0), (lambda s: save(s.settings, s.now, address=SECRET + "2"), 1)], ids=["off and on", "path"])
+def test_a_new_address_is_tried_at_once_and_the_same_one_after_its_pause(site, change, sent):
+    due(site)
+    site.answer = ("status", 503)
+    assert [len(site.after(minutes=m)) for m in (0, 1, 1, 2, 4)] == [1] * 5  # the next one in 8 minutes
+    site.answer = (None, 200)
+    change(site)
+    site.now += timedelta(seconds=1)
+    site.store(**CAR)
+    assert len(site.after(seconds=15)) == sent and len(site.after(minutes=8)) == 1 - sent
+
+
 def test_nothing_old_goes_with_the_wait_once_it_is_over(site):
     """The deleted one leaves nothing due: the time from which the day counts must not stay behind."""
     due(site)

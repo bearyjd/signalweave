@@ -599,7 +599,7 @@ class Sender:
             return
         if not stored.get("result"):  # a new address: the pause was for another one
             self._next = 0.0
-        self._held = stored.get("held") or (self._held if self._on is None else None)
+        self._held = stored.get("held") or self._held  # an older one says nothing at a new address: rules begin there
         self._marks, self._failures = stored.get("rules", {}), stored.get("failures", 0)
         self._on = conf["on"]
 
