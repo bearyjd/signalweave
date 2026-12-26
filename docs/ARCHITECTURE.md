@@ -2356,7 +2356,7 @@ settings. podman keeps the archive and a copy of its layers in `/var/tmp` while 
 
 ### ADR-0041: An account can be limited to places, and every route is shut to it unless it is opened
 
-**Accepted** (2026-12-25), built in part, experimental: `signalweave_api/places.py`, `Places` in core's `service.py`. Open are Overview, Activity (with the report) and History.
+**Accepted** (2026-12-25), built except for alerts and tokens by place, experimental: `signalweave_api/places.py`, `Places` in core's `service.py`, `static/accounts.js`. Open are Overview, Activity (with the report) and History.
 
 **Context.** Every viewer sees every zone that is not masked. A guest or a helper should see the gate and nothing else, "on every route and in every export".
 The filter for viewers is not enough for that: it lets pass what names no zone (radio, GPS, weather, health), and the coverage names every camera. Tried with two installs that differ only in
@@ -2386,6 +2386,11 @@ what was not given, 16 of 18 viewer requests gave different answers with only th
    If that row is lost and the account had no places, nothing shows the damage: nobody can sign in, but `add NAME` then makes an ordinary viewer.
    What an admin changes is one transaction, and it ends the sessions of the account. The command, the account list and the audit log (`auth.shut`) name an account that is shut.
 8. *Only what viewers are shown now can be given*, so that a typing mistake does not wait for a zone of that name. Changes to accounts and places made with the command are in the audit log.
+   The command and the routes of the dialog both go through `Limits`, which has this rule and says what is recorded. A route differs in three things: it asks for the password and code, it writes the record inside
+   the change (no record, no change; the command must work when the events database does not), and it sends `seen`, a digest of the account as the page got it: role, password, limit and places. If that is not what is there, within the same transaction, the answer is 409 and nothing is written.
+   Everything is checked once before the password is asked, because a code is good once.
+   The only account that a route can make is a viewer that is limited from its first moment, and only under a name that is free. It gives nobody a new password and no other role: a stolen admin page should not gain more than it had.
+   Which name is drawn again is found in the page, against a list that it asks for when it opens the editor and again when it sends. The server does not refuse such a change, so another program that sends one is not warned. Only admins can send one, so operators are told nothing.
 
 9. *What is open*, each with `allowed` before anything is counted, never a filter over a finished answer: `/api/events`, `/api/history`, `/history/choices`, `/api/summary`, `/api/digest`, `/api/progress`,
    `/api/first-run`, `/api/report`, `/api/me`, `/api/range` and the account's own sign-in. Everything else is refused: sensors and their timeline, the list of problems, alerts, radio, `/api/privacy`, tokens, and all that operators and admins have.
@@ -2408,7 +2413,7 @@ what was not given, 16 of 18 viewer requests gave different answers with only th
 |---|---|---|
 | 1 | Viewers only, or operators too? | viewers only: an operator sees the map, the picture and who is at home |
 | 2 | Is a new zone hidden until it is given? | yes, always |
-| 3 | A zone redrawn, or used for another place, under the same name | is still shown, its old events too. An editor warning is to come |
+| 3 | A zone redrawn, or used for another place, under the same name | is still shown, its old events too. The editor names the accounts first |
 | 4 | Limited people cannot sign in while an older version runs | yes; otherwise they would see everything |
 | 5 | No weather, radio or list of problems for them | yes: they are about the site, not about a place |
 | 6 | Start with the History only | done: Overview, Activity and the report followed |

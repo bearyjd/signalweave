@@ -577,7 +577,13 @@ signed out. Do both, in this order: the new password above, then `second-step-of
 
 ## Accounts that see only some places (experimental)
 A viewer can be limited to the zones and lines that you give it (ADR-0041). It then has Overview, Activity with the report, and History, all made only of what was seen in these places, and its own sign-in. It has
-nothing else: no alerts, list of problems, sensors, radio, weather, picture or export. Only on the server for now (the container's name may differ: `podman ps`):
+nothing else: no alerts, list of problems, sensors, radio, weather, picture or export.
+
+An admin does it in the dashboard: **Admin, Sign-in, Places...** beside a viewer. The window lists the zones and lines by camera, with those that the account has and that are not there now, and says how many were given to nobody. *Tick all of
+this camera* gives those of now: a zone drawn later is not among them. It asks for your password, and a code if you have a second step. If another admin changed the account since you opened the window, nothing is written and you are told to look again.
+*Let it see everything* takes the limit away. *New account that sees only some places* makes a viewer that is limited from its first moment; other accounts, new passwords and roles are for the command.
+
+The same on the server, by the same rules (the container's name may differ: `podman ps`):
 
 ```sh
 podman exec -it signalweave_api_1 python -m signalweave_api.users add guest --limited   # a new account, with no place yet
@@ -591,7 +597,7 @@ podman exec signalweave_api_1 python -m signalweave_api.users places guest --unl
 - A command that would change nothing signs nobody out. Taking away a place that the account does not have is an error. If the events database cannot be read, `places NAME` lists what was given, says that it was not checked, and ends with status 1.
 - Only what viewers are shown at that moment can be given: a new camera has to report first, and a masked zone cannot be.
 - **A new or renamed zone is not shown until you give it.** A place that is masked or gone is not shown, and is again when it comes back under the same name on the same camera. So **do not use the name again
-  for another place**: the account would see that one.
+  for another place**: the account would see that one. The editor of zones and lines names the accounts that will see it before such a name is sent, and so does *Revert*. It cannot warn of a name that is written into the node's own settings file.
 - Every total is one of its places together. A camera counts as missing only for the time in which one of them is, or was, a zone of it (for a line: a line of it).
 - **While a zone that you gave is not shown** (masked, renamed, or its camera silent for a week), no total says 0 or "complete": a count of 0 reads "–", "?" or an empty number, no day is called unusual, and the learning
   progress stands still. If the place is gone for good, take it away with `--remove`. A line or a door that is not shown does not do that to the visits, if it was no zone in that time.
