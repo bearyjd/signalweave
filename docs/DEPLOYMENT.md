@@ -64,7 +64,7 @@ name to the certificates (repeatable; the LAN address is always included); `--bi
   (see `init_secrets.py`); the directory is what keeps other host users out. Keep `ca.key` offline once certificates are issued.
 - **Add a node later:** `python3 scripts/signalweave_init.py --node porch` (nothing else changes), then
   install the Pi with `python3 scripts/pi_deploy.py` ([Install SignalWeave](INSTALL.md)). A Pi without internet gets its packages from a
-  bundle ([how](INSTALL.md#a-pi-without-internet), experimental, ADR-0039). A server's first install can come from a bundle too ([how](INSTALL.md#a-server-without-internet), experimental, ADR-0040); updates and restores still need internet.
+  bundle ([how](INSTALL.md#a-pi-without-internet), experimental, ADR-0039). A server's install, updates and restore can come from a bundle too ([how](INSTALL.md#a-server-without-internet), experimental, ADR-0040).
 - **The address.** Ports 8443 (dashboard) and 8883 (broker; change with `--api-port`, `--mqtt-port`) bind one address: the one towards the
   default route, or the one given with `--bind`, an IPv4 address that this machine has now (`0.0.0.0` is refused: it would listen on every
   network). One that is not private needs `--allow-public-bind` too. Without a default route and `--bind` it is the first `--host` that is an
@@ -420,6 +420,10 @@ So with several waiting it can take some hours.
   changed for that sensor on the node ends the choice. "An earlier change of this sensor waits for the node's answer": try again when
   that has a result; a node gets its changes one at a time and in order. After a long outage the answer comes only when the node has sent
   the events it stored, which can take minutes. Switching off does not wait for that.
+- **Change the version of a node (experimental, ADR-0037, [tried on one Raspberry Pi](../research/HARDWARE-BENCHMARKS.md), without a power cut):** Admin, "Versions" shows what runs on each node that was installed with
+  `--remote-updates`. A version that was brought there with `--stage-only` can be started, and the one before again; both need your password, and a code if you have a second step.
+  The node goes back by itself if the server gets no event from the new one within five minutes. "Sent" and "applied" mean that it began: the
+  card says how it ended. The history of settings has no Revert for it: the way back is in that card too. Not for nodes in a container: their version is the image. How to: [INSTALL.md](INSTALL.md#update-from-the-dashboard).
 - **Sign out everywhere**, at the top of each page, ends every session of your account on all devices. An export that is running breaks off. API tokens go on working: revoke them in Admin.
 - Not changeable from the dashboard: adding adapters, sources and device paths, camera privacy masks,
   `masked_zones`, the profile, retention and credentials. Edit `edge.toml` on the node for those.
@@ -1077,7 +1081,7 @@ directory that is left has no `backup.json`; `restore` refuses it and the next b
 | events, audit log, settings, zones pushed from the dashboard (`core.db`) | sign-in sessions (everyone signs in again), API tokens (make new ones) |
 | accounts, with the second steps at sign-in, hashes of the recovery codes and the rule (`auth.db`) | what waits in the broker (the nodes send it again) |
 | all of `secrets/`: CA key, certificates, node passwords, command keys | the spool, `edge.toml` and masks of the nodes |
-| `signalweave.env` | the image and the source tree |
+| `signalweave.env` | the images and the source tree (`backup.json` says which version it was, and without internet the last line which bundle you need) |
 
 **It holds personal data and every key of the server**, those of the authenticator apps too. Directories are 0700 and files 0600; nothing is encrypted. An existing
 backup is never written over.
@@ -1096,6 +1100,7 @@ A restore goes into a project, secrets directory and settings file that do not e
    `python3 scripts/server_upkeep.py restore <backup>`. Beside an existing install add `--project second --env-file second.env
    --secrets second-secrets`. If the address or the ports differ, add `--bind <address>`, `--mqtt-port`, `--api-port`. The image that made
    the backup is used if it is there, also if its name was given to another one since; otherwise one is built from the source tree.
+   Without internet: `--bundle DIR` ([how](INSTALL.md#restore-a-server-without-internet), experimental). It takes both images from there, and the backup's schema and version are compared before anything is made.
    **The secrets directory holds every key of the server.** Inside the source tree, end its name in `-secrets`, that of the settings file in
    `.env`, and that of a directory for backups (`--to`) in `-backups`: git ignores those names. With any other name `git add -A` would commit the keys.
    A path in the settings file that lay in the old secrets directory, such as `SW_COMMAND_KEY`, points into the new one afterwards. Any other
@@ -1135,6 +1140,9 @@ leaves a stopped server stopped. Nothing is confirmed after it, so nothing is lo
    running dashboard service reports the new version. The first start after a schema change can take longer on a large database.
 3. Check the version on the dashboard (Admin, Storage, "Software version") and that the nodes report.
 4. Later, remove images you no longer need with `podman rmi signalweave:<old>`. Nothing is removed for you.
+
+**Without internet** (experimental): `upgrade --bundle DIR` ([how](INSTALL.md#update-a-server-without-internet)). It builds nothing, changes the broker too, and puts both images back if it
+fails. `rollback` to a backup from before such an upgrade does the same; without a bundle the broker stays as it is.
 
 **From how old a version?** The snapshot tool reads databases made by e209080 (2026-12-20) and later. If an older one is refused
 (`requires a current, fully initialized core`), nothing is changed and the old version is started again. There is no tested way to
@@ -1203,11 +1211,15 @@ policy `always` (checked in podman 5.7.0's unit file and with the same filter; t
 2. `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d --no-build` in the source tree (or run
    `python3 scripts/signalweave_init.py` again). With an edge in the same stack write
    `--profile full`, or the edge stays off. Give your own name after `-p` if the install has another. Do not leave it out: in a
-   directory that is not called `signalweave` compose would make a second, empty server.
+   directory that is not called `signalweave` compose would make a second, empty server. After going back from an upgrade from a
+   bundle use `signalweave_init.py`, not compose: the source tree can name a broker that is not here. The script says so, with the
+   `git checkout` to do first; compose would try to download it.
 3. `podman ps`: the broker, core and the API are `healthy` within about a minute. The nodes send what they kept.
 
 To have it done at boot, a systemd user unit can run the command of step 2; the user also needs `loginctl enable-linger`, or
-its containers end when it signs out. This example has **not been tested**:
+its containers end when it signs out. The unit runs compose, not the script, so nothing warns: after going back from an upgrade from
+a bundle do the `git checkout` that the message gave before the next reboot, or switch the unit off until then
+(`systemctl --user disable signalweave-server`). This example has **not been tested**:
 
 ```ini
 # ~/.config/systemd/user/signalweave-server.service, then: systemctl --user enable signalweave-server

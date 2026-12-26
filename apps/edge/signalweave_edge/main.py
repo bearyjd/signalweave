@@ -16,6 +16,7 @@ from .options import sensors_and_options
 from .privacy import PrivacyFilter, PrivacyPolicy
 from .remote import RemoteControl, RemoteState, load_key
 from .restart_guard import RestartGuard
+from .software import Software
 from .spool import Spool
 from .transport import MqttTransport
 
@@ -77,6 +78,9 @@ def main() -> None:
         logging.getLogger("signalweave.edge").warning("SW_COMMAND_KEY_FILE is unreadable or too short: "
                                                       "remote settings are off")
     remote = RemoteControl(key, RemoteState(env.get("SW_REMOTE_STATE", "/data/remote.json"))) if key else None
+    # only a node that was installed with --remote-updates has this directory in its environment (ADR-0037)
+    updates = env.get("SW_UPDATES_DIR")
+    software = Software(updates, cfg.node_id) if remote and updates else None
     transport = MqttTransport(
         env.get("SW_MQTT_HOST", "mqtt"), int(env.get("SW_MQTT_PORT", "1883")), client_id=cfg.node_id,
         username=env.get("SW_MQTT_USER"), password=Path(password).read_text().strip() if password else None,
@@ -100,7 +104,8 @@ def main() -> None:
                     Spool(spool_path), transport, require_ack=True,
                     remote=remote,  # command expiry uses the wall clock
                     status_s=300,  # the server learns whether pushes are on, refusals and backlog
-                    instance=instance, salt_ids=kept, guard=guard, options=options)
+                    instance=instance, salt_ids=kept, guard=guard, options=options,
+                    software=software)
     node.start()
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
     sim_now = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)

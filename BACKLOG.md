@@ -1114,7 +1114,7 @@
 - [ ] A command just below 16 KB can get too large through the list of its earlier numbers. It is then refused as too large.
 - [ ] A choice with a name that says too much ("anns-room") is reported as it is; nothing checks it but the person who writes it.
 - [ ] `pi_deploy.py add` works for a server with the usual project name only.
-- [ ] Not built: versions of a node chosen from the dashboard, and the server's own updates (ROADMAP.md, item 3).
+- [ ] Not built: the server's own updates from the dashboard (ROADMAP.md, item 3). Versions of a node: see ADR-0037 below.
 
 ### Read-only API tokens (2026-12-24, branch `feat/api-tokens`, experimental, ADR-0033)
 - [x] Tokens that only read, on 16 routes: `tokens.py`, `static/signin.js`, `/api/tokens`, two commands in `signalweave_api.users`. `tests/test_api_tokens.py`
@@ -1147,12 +1147,29 @@
 - [ ] Owner decision: a QR code, if typing the key turns out to be a nuisance.
 - [ ] A session made while the clock was far ahead lasts until that time (as before the second step). The browser drops its cookie after 12 hours.
 
+### Versions of a node in the dashboard (2026-12-24, branch `feat/node-versions`, experimental, ADR-0037)
+- [x] The dashboard shows the versions of each node installed with `--remote-updates`, switches to the one that was brought there or the one before, and the node
+  comes back by itself if the server gets no event from the new one. Tested with a stand-in for systemd, cut off before every line of the switch, and with
+  a real process that is killed. `pi_deploy.py --stage-only --also node=user@pi` brings a version to several nodes.
+- [x] A run on a Raspberry Pi 5 (2026-12-26, [measured](research/HARDWARE-BENCHMARKS.md)): a switch and back, a version that does not start, one that delivers nothing. The node may start the second unit from inside its own; about 2 s from the command to the first report of the next version. How long the camera sees nothing was not measured.
+- [ ] **Still to try on a Raspberry Pi**: the plug pulled during each step, and whether the second unit runs after a reboot. Until then the guide calls it experimental.
+- [ ] A node that goes back because nothing was delivered shows those five minutes as "not known" with the reason `clock`: they began without the server, so nothing proves the clock. Right, but the word misleads.
+- [x] What a sensor had still to tell when the node stops (`last_events`) went lost at each stop, also a normal restart. It goes into the queue now, and the next run sends it.
+- [ ] Five minutes are a guess: not measured over WiFi, or with a long queue. A node with many waiting events can go back although the version is good.
+- [ ] `STATE_FORMAT` is raised by hand. No test notices that a change of the files needed it.
+- [ ] Not built: a check of anything but "an event arrived"; bringing a version to a node from the dashboard; signed versions.
+
 ### A Pi without internet (2026-12-25, branch `feat/offline-pi`, experimental, ADR-0039)
 - [x] `scripts/offline_bundle.py` (`make --nodes-only`, `check`), `pi_deploy.py --bundle`, `--wheels` with hashes and a camera. `tests/test_offline_bundle.py`,
   `tests/test_offline_pi.py`; `tests/test_offline_install.py` installs and updates for real in a sandbox without a network (amd64).
 - [x] The trials on a real Pi without a network are in `research/HARDWARE-BENCHMARKS.md` (prepared, never switched on).
 - [ ] On that Pi: switched on with a server.
-- [ ] The server's images in the bundle, `SW_PULL=never`, update and restore from it (the next parts of ROADMAP item 9).
+- [x] The server's images in the bundle, `SW_PULL=never`, update and restore from it (ADR-0040, `tests/test_offline_server.py`, `tests/test_offline_upgrade.py`; podman is simulated there).
+- [x] An update and a restore from a bundle with real images (2026-12-26, one amd64 computer, mosquitto 2.1.2 and 2.1.4; the older one started on the queue of the newer one).
+- [ ] The same on a computer without a network, as a script that anyone can run (the proof, ROADMAP item 9).
+- [ ] Three rare cases in which a message does not name the way that works (found with random orders on a simulated podman): a plain `upgrade` of a stopped server whose folder was moved, without
+  internet, gives only the start line (the `git checkout` helps); after a failed plain upgrade and an `image prune -a` the way back names the version before, whose broker is gone; and after `podman untag` of the
+  pinned name the setup command says `git checkout` although the folder is there already.
 - [ ] Owner decision: camera packages always in, as built (`--no-camera` leaves them out)?
 - [ ] Owner decision: `--wheels` refuses folders with other versions than the list, as built?
 - [ ] Owner decision: a signing key. Until then a bundle proves only what ADR-0039 says.

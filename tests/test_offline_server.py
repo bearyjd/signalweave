@@ -1122,7 +1122,8 @@ def test_an_upgraded_server_gets_only_the_broker_back(new):
     assert settings(h)["SW_PULL"] == "never"
     # with nothing lost it is no update: that has to be said
     code, text = init(h, "--bundle", bundle.path)
-    assert code == 1 and "A server cannot be updated from a bundle yet" in text and "SW_IMAGE" not in text
+    assert code == 1 and "server_upkeep.py upgrade --bundle DIR" in text and (
+        "SW_IMAGE" not in text)
     del h.images[broker], h.images[broker_id]
     # with its own image lost too, or with another broker, the bundle is not for it
     before = dict(h.images)
@@ -1374,6 +1375,34 @@ def test_online_fetches_the_broker_first(new):
     assert init(h, "--online")[0] == 0 and not any("pull" in c for c in h.changes())
 
 
+def test_a_start_that_failed_names_the_folder_that_moved(new, monkeypatch):
+    h, _ = new
+    h.images["signalweave:local"] = "1" * 64
+    monkeypatch.setattr(si, "moved_folder", lambda host, engine, cfg, env: "Moved.\n")
+    monkeypatch.setattr(si, "compose", lambda *a, **k: (1, ""))
+    code, text = init(h)
+    assert code == 1 and text.endswith("The stack did not start. Moved.\n")
+
+
+def test_init_does_not_start_a_server_whose_folder_names_a_broker_that_is_not_here(new, monkeypatch):
+    """After going back from an upgrade from a bundle on a server that was installed with internet."""
+    h, _ = new
+    h.images["signalweave:local"] = "1" * 64
+    assert init(h, "--no-start")[0] == 0
+    monkeypatch.setattr(si, "left_broker", lambda host, engine, cfg, env: "  another broker.\n")
+    before = (h.tmp / "signalweave.env").read_bytes()
+    h.argv.clear()
+    code, text = init(h)
+    assert code == 1 and text.endswith("  another broker.\n") and not h.changes()
+    h.pulls = False
+    code, text = init(h, "--online")
+    assert code == 1 and "nothing was changed" in text and h.changes() == [f"podman pull {PINNED}"]
+    assert (h.tmp / "signalweave.env").read_bytes() == before
+    h.pulls = True
+    code, text = init(h, "--online")
+    assert code == 0 and h.changes()[-1].endswith("up -d --no-build"), text
+
+
 def test_an_image_that_is_not_what_its_name_says_is_not_started(new):
     """Also not with --online, which would take away the settings that say where the server came from."""
     h, bundle = new
@@ -1555,6 +1584,7 @@ def test_an_upgrade_that_would_download_is_refused_before_it_changes_anything(bu
 
 
 def test_without_a_local_broker_the_pinned_one_has_to_be_here(bundled):
+    bundled.pinned = None
     si.set_env_value(bundled.tmp / "signalweave.env", "SW_BROKER_IMAGE", None)
     pinned, _ = si.broker_pin(su.ROOT)
     assert f"But the broker's image {pinned} is not on this machine" in cli(bundled, "upgrade", "--image", NEW)[1]

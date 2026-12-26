@@ -270,6 +270,36 @@ def test_what_was_begun_before_a_push_or_a_stop_is_not_counted_after_it():
     assert seen(got + rig.walk(0.71, 0.85, 20) + rig.over()) == [("vision.person.crossed_in", "Gate", {})]
 
 
+@pytest.mark.parametrize("sideways", [False, True])
+def test_a_node_that_stops_tells_nothing_that_is_under_way_and_nothing_twice(tmp_path, sideways):
+    """It is stopped after each picture of a passage, and the next run sees the rest of it. `sideways`: with a gap, in
+    which the tracker waits to say that it is the same, and a stop ends the wait."""
+    line = {"name": "Gate", "points": [[0.5, 0.1], [0.5, 0.95]]} if sideways else GATE
+    boxes = [(x - 0.05, 0.4, x + 0.05, 0.8) if sideways else (0.45, y - 0.3, 0.55, y)
+             for x, y in ((0.05 + 0.3 * k / 8, 0.4 + 0.45 * k / 31) for k in range(32))]
+    if sideways:
+        boxes[10:14] = [None] * 4
+    boxes += boxes[-1:] * 12  # and stays there, so that the passage is told before the last stops
+    ends = []
+    for last in range(1, len(boxes) + 1):
+        told = []
+        for run, part in enumerate((boxes[:last], boxes[last:])):
+            rig = Rig(lines=[line])
+            path = str(tmp_path / f"{last}-{run}.db")
+            rig.node.spool = Spool(path)
+            for box in part:
+                told += rig.tick(*([box] if box else []))
+            told += rig.over() if run else []
+            before = len(seen(told))
+            rig.node.stop(T0 + timedelta(hours=12, seconds=rig.clock))
+            spool = Spool(path)  # what the next run would send
+            told += [json.loads(body) for _, body in spool.pending()]
+            spool.finish()
+            assert sideways or len(seen(told)) == before  # nobody had to be waited for: nothing comes with the stop
+        ends.append(len(seen(told)))
+    assert set(ends) == {0, 1} and ends[0] == ends[-1] == 1, ends  # lost in between, and never told twice
+
+
 # -- what must never be told -------------------------------------------------------------------------------------------
 def _private(y0, y1):
     return {"name": "Private", "polygon": [[0, y0], [1, y0], [1, y1], [0, y1]]}

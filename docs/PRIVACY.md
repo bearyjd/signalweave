@@ -30,6 +30,7 @@ before the capability is enabled.
 | Which sensors have lost zone reports (node, sensor, an arrival number) | So that a late report cannot bring a masked zone back to viewers | operational | kept, also after the sensor's events are deleted | At most 1000 sensors. Not shown anywhere. No sensor data, no zone names. |
 | When the last walk test of each real camera started (node and sensor id, time) | Setup checklist | operational | the latest 64 cameras, no age limit | Nothing about what was seen: the result of a test is dropped after a day. |
 | The choices prepared for a sensor (name, type, which is in use) | Choosing one in the dashboard (ADR-0031) | operational | as sensor descriptions | Operators and admins only. No address, path, mask, band or position. The chosen name is also in the audit log and in `remote.json` on the node. |
+| Versions of a node's software (checksums) and how the last switch ended | Changing the version in the dashboard (ADR-0037, only nodes installed with `--remote-updates`) | operational | as sensor descriptions | Operators, admins, and an API token with an operator's view and single events. No path, address or name. A switch and who asked for it are in the audit log. |
 | Count checks (ADR-0030): node, sensor, zone, kind, start, end, who tapped, and the totals: passes, hits, misses, false counts | Say how many the camera counted | operational | as standard data (90d), at most 200; gone with "Delete" or "Forget" of that time | Admins and operators only. The single taps are times at which somebody passed: they are deleted once the result is worked out, at the latest a day after the start (while core is stopped: at its next start). Snapshots leave them out. |
 | Accounts and sessions | Access control | sensitive | sessions 12 h | scrypt password hashes. |
 | Second step at sign-in (ADR-0034): the key of the app, hashes of the recovery codes, since when, the last 20 used codes as numbers of half minutes, times of wrong codes, who must have one | Access control | sensitive (the key is a secret) | until it is turned off; times of wrong codes a day, a set-up that was not finished 10 minutes, both deleted by the API within about an hour more | Off until somebody turns it on. The key and the codes are shown once and are in no log. The audit log has who turned it on or off, and for a wrong code the account and the address, at most 20 a day for each account; for a right password without a code the same, once a day for each address and at most 5 of them, and those addresses are also kept 3 days more beside the accounts, for that limit. Nothing about the phone is known or stored. In backups. |
@@ -120,9 +121,10 @@ before the capability is enabled.
 - The browser's address bar holds the day and filters of the history. Signing out clears it, and entries of an earlier
   sign-in are not followed; the browser's own history list may still name them, as for any site.
 - Settings pushed from the dashboard are limited to switching adapters the node already has, replacing
-  camera zones and, on a node where someone prepared choices (`--offer`, experimental, ADR-0031), naming one of them. The names and types of
+  the zones and lines of cameras and, on a node where someone prepared choices (`--offer`, experimental, ADR-0031), naming one of them. The names and types of
   the choices are reported, never their settings. Each choice of a camera has the masks of all of them. Starting a real
-  sensor this way needs the admin's password again. The node checks each command (key, node, expiry, order) and refuses the rest; masks,
+  sensor this way needs the admin's password again. On a node installed with `--remote-updates` (experimental, ADR-0037) a command can also
+  start another version that a person has put there, with the password too; the versions are named by a checksum, and nothing is downloaded. The node checks each command (key, node, expiry, order) and refuses the rest; masks,
   `masked_zones`, the profile and retention cannot be changed this way, and a zone cannot reuse a masked name.
 - Local only: no telemetry or cloud calls; the dashboard loads nothing external.
 

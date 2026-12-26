@@ -51,7 +51,7 @@ def test_commanded_settings_stack_newest_over_oldest_by_sensor_and_kind(core):
 
 def test_a_choice_leaves_no_zones_of_what_the_sensor_was_before(core):
     """Another option of a camera has another view (ADR-0031): what was sent for the old one is not what it has."""
-    push(core, settings=ZONES, when=0)
+    push(core, settings={**ZONES, "lines": {"cam": [{"name": "Gate", "points": [[0, 0], [1, 1]]}]}}, when=0)
     push(core, settings={"options": {"cam": "front", "gps": "gpsd"}}, when=1)
     assert core.commanded_settings("n1") == {"adapters": {}, "zones": {}, "lines": {},
                                              "options": {"cam": "front", "gps": "gpsd"}}
@@ -125,6 +125,29 @@ def test_a_revert_that_cannot_run_says_why_before_anything_is_queued(core):
         core.revert_command("n1", waiting, t(30), "bob")
     assert err.value.code == "not_applied"
     assert [c["seq"] for c in core.commands()] == [waiting, bare]  # nothing new
+
+
+def test_lines_that_had_run_out_before_the_cameras_report_are_not_what_it_has(core):
+    """Zones and switches stay as they were sent, and so do the lines of a camera that is not in `heard`."""
+    line, newer = [{"name": "Gate", "points": [[0.1, 0.5], [0.9, 0.5]]}], [{"name": "Path", "points": [[0, 0], [1, 1]]}]
+    core.queue_command("n1", {**ON, **ZONES, "lines": {"cam": line, "gps": line}}, t(0), "ann", ttl_s=7200)
+    core.queue_command("n1", {"lines": {"cam": newer}}, t(1), "ann")
+    core.db.execute("UPDATE node_commands SET state='applied', expires=? WHERE settings LIKE '%Path%'",
+                    (sort_key(format_ts(t(60))),))
+    core.db.commit()
+    whole = core.commanded_settings("n1", ("applied", "pending"))
+    assert whole["lines"] == {"cam": newer, "gps": line} == core.commanded_settings("n1", heard={"cam": t(60)})["lines"]
+    said = core.commanded_settings("n1", heard={"cam": t(61)})
+    assert said == {**whole, "lines": {"gps": line}} and said["zones"] == {"cam": ZONE}  # nor the older one again
+
+
+def test_a_switch_of_the_version_has_its_own_reason_for_no_revert(core):
+    seq = core.queue_command("n1", {"release": {"from": "src-" + "a" * 12, "to": "src-" + "b" * 12}}, t(0), "ann")
+    answer(core, "n1", seq, "applied")
+    assert core.revert_blocker("n1", seq) == "version"
+    with pytest.raises(Unrevertable) as err:
+        core.revert_command("n1", seq, t(10), "bob")
+    assert err.value.code == "version" and len(core.commands()) == 1
 
 
 def test_a_stop_that_core_sent_by_itself_is_not_said_to_have_replaced_something_unknown(core):

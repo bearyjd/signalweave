@@ -183,6 +183,9 @@ Starting a real sensor asks for your password again.
 - `sensor use` in the terminal always wins: it ends what was chosen in the dashboard.
 - If the node keeps crashing after a choice, it goes back to what was installed and says so.
 
+**Let the dashboard change the version of this node** (experimental: [tried on one Raspberry Pi](../research/HARDWARE-BENCHMARKS.md), without a power cut): add
+`--remote-settings --remote-updates` to the install command. See [Update from the dashboard](#update-from-the-dashboard).
+
 ## 5. Real sensors
 
 Change one sensor at a time and look at the dashboard after each. The names are `gps`, `sdr`, `cam` and `wx`:
@@ -339,9 +342,35 @@ python3 scripts/server_upkeep.py upgrade
 python3 scripts/pi_deploy.py --host user@192.168.1.60 --node porch      # with --vision if it has a camera
 ```
 
-The server's upgrade makes a backup first and goes back by itself if the new version is not healthy. On the Pi your settings and
-waiting events stay, the version before is kept for `rollback`, and older ones are deleted. Running the command twice
+Without internet: [from a bundle](#update-a-server-without-internet). The server's upgrade makes a backup first and goes back by itself if the new version is not healthy. On the Pi your settings and
+waiting events stay, the version before is kept for `rollback`, and older ones are deleted. A version from before the lines (ADR-0038) counts
+at none. When it next saves its settings it also loses the lines that the server sent, and that some were taken away: send them again after the
+next update. `rollback` names the cameras this is about. Running the command twice
 changes nothing, and running it again after it was cut off finishes it.
+
+### Update from the dashboard
+
+Experimental: [tried on one Raspberry Pi](../research/HARDWARE-BENCHMARKS.md), also with two versions that failed on purpose, but without a power cut. **Try it first with a Pi that you can reach.** The new version still comes from a terminal;
+when it starts, and going back, is then a button.
+
+1. Once for each node, install it with `--remote-settings --remote-updates`. It stays on until you install with `--no-remote-updates`.
+2. Bring the new version to the Pi without starting it:
+   `python3 scripts/pi_deploy.py --stage-only --host user@192.168.1.60 --node porch --also garden=user@192.168.1.61`
+   (`--also` for each further node; `--vision` as at the install if they have a camera). For Pis without internet add
+   `--bundle ~/signalweave-<version>`, with a bundle made from the new version ([how](#a-pi-without-internet)). If the server itself was installed from a bundle and the Pi has internet, `--online` in its place. The switch itself needs no internet.
+   With `--vision` the packages are prepared, but not the detector model: a version that needs another model has to be installed with the usual command.
+3. In the dashboard, Admin, **Versions**, press **Switch to**. It asks for your password, and for a code if you have a second step. The same card has **Go back to** afterwards.
+
+Each version has Python packages of its own, unless you install with `--python`. A file that you put among those of the version that runs, for example the path of a radio driver that you built, is not in the new one: copy it there between steps 2 and 3.
+
+The node stops for some seconds and starts the new version. If the server gets no event from it within five minutes, or if it stops
+within half a minute after the first one, the node goes back to the version before by itself, and the card says why. Settings, zones, lines and waiting events stay. It does the same if the server cannot be reached
+during that time, so update the server first and switch the nodes when it runs.
+
+A version that keeps its files in another way is not offered there: use the command above. So is every version from before this was
+built. A version that did not work stays on the Pi and is still offered. If its files were damaged, the command of step 2 makes it anew; until that is done it is not
+offered. `status` on the Pi shows how the last switch ended, and `logs` has the details. Both also work during a switch. Other commands have to wait until it is over, which
+takes up to about six minutes (more if a version hangs when it is stopped), and say so. If you stop the node's service during a switch, the version before is started; stop it again if it is to stay off.
 
 ### Back up
 
@@ -359,6 +388,7 @@ scp user@192.168.1.60:.local/share/signalweave/porch/remote.json porch-remote.js
 The Pi starts by itself if `status` says so under "after a reboot". The server **does not**: sign in and run
 `python3 scripts/signalweave_init.py` again (with `--allow-public-bind` if the server listens on a public address or on `0.0.0.0`). It changes nothing and starts what is stopped. Nothing is lost meanwhile, because the
 nodes keep their events. There is [an example for starting it at boot](DEPLOYMENT.md#after-a-host-reboot), not tested yet.
+If the server went back after an [upgrade from a bundle](#update-a-server-without-internet), the command can say that the broker of this folder is not on this machine: do the `git checkout` that it gives, then run it again.
 
 ### Once in two years
 
@@ -388,7 +418,7 @@ Start with `check` and `status`. They name most of these themselves.
 | a sensor is `degraded` or `failed` | `logs` names the reason, for example a missing driver, an unplugged device, or a setting in `edge.toml` that this sensor cannot use |
 | `Another server_upkeep.py, signalweave_init.py or init_secrets.py is working on this server` | Wait until the other one is done. Nothing was changed. If nothing runs, the command in the message shows what holds it |
 | `Line N of the settings file is not written plainly` | Open `signalweave.env` and write that line as `NAME=value`: no spaces around the `=`, no quotes, no `export`, a comment on a line of its own. Then run the command again. [Which commands stop for it](DEPLOYMENT.md) |
-| `Another command is working on this node` | Wait until the other one is done |
+| `Another command is working on this node`, `The node is switching to another version` | Wait until that is done |
 | `the packages do not work on this machine` | The version was taken away again, and the running one was not touched. The end of the line is Python's own reason |
 | Nothing helps | [When a node does not report](DEPLOYMENT.md#when-a-node-does-not-report) goes through every link of the chain |
 
@@ -504,7 +534,8 @@ python3 scripts/pi_deploy.py check --host user@192.168.1.60 --node porch --visio
 python3 scripts/pi_deploy.py --host user@192.168.1.60 --node porch --vision --bundle ~/signalweave-<version>
 ```
 
-Leave out `--vision` for a Pi without a camera. `add` and `--stage-only` take `--bundle` too. The bundle is checked again and the Pi is
+Leave out `--vision` for a Pi without a camera. `add` and `--stage-only` take `--bundle` too, also with `--also` and on nodes that are
+[switched from the dashboard](#update-from-the-dashboard). The bundle is checked again and the Pi is
 asked for its Python, processor and free space before anything is changed; there is no option to skip the check, and nothing is
 fetched from the internet instead. A version from a bundle is the same as one that was installed online, so you can change
 between the two.
@@ -525,9 +556,9 @@ between the two.
 
 ### A server without internet
 
-**Experimental.** For a **first install** on an amd64 (x86_64) computer with rootless podman. What was tried: the images of a bundle were made, loaded into
-an empty podman and given their names, on one computer. A start on a computer without a network was not tried yet. **A server cannot be updated or restored from
-a bundle yet.** That needs internet for now.
+**Experimental.** For an amd64 (x86_64) computer with rootless podman. What was tried: the images of a bundle were made, loaded into
+an empty podman and given their names, on one computer. A start on a computer without a network was not tried yet. [Updating](#update-a-server-without-internet) and
+[restoring](#restore-a-server-without-internet) from a bundle were tried with real images on that computer, also with a version and a broker that fail, a cut in the middle and a restore into an empty podman. That computer had a network, but podman's way to the registries was blocked.
 
 **Before the computer goes where there is no internet:** it needs `git`, `openssl`, `podman`, `podman-compose` and Python 3.11 or later
 from its own system. They are not in the bundle.
@@ -564,12 +595,55 @@ If it was cut off while it loaded an image, also with Ctrl-C, podman can leave l
 runs, you can delete those of your user.
 
 **From then on nothing is downloaded without being asked.** `signalweave.env` has the line `SW_PULL=never`. What would download stops before it changes
-anything and says so: an update that has to build an image, a restore whose images are not here, `pi_deploy.py` without `--bundle`. Backups work as usual.
+anything and says so: an update or a restore without `--bundle` whose images are not here, `pi_deploy.py` without `--bundle`. Backups work as usual.
 If podman lost an image, for example after `podman system prune`, run the setup again with the same bundle. A server that was upgraded since keeps its own image and gets only the broker's from there. If its own image is
-lost too, get that back first: run the setup without `--bundle`, and it says how. For the bundle, the folder has to stay on the bundle's version for that. It also has to fit what the server runs: if you updated it and a start now says that the broker's image is not the one that this folder names, go
-back with the `git checkout` that the message gives.
+lost too, get that back first: run the setup without `--bundle`, and it says how. For the bundle, the folder has to stay on the bundle's version for that. It also has to fit what the server runs: if you updated the folder and a start now says that the broker's image is not the one that this folder names, finish
+the update below, or go back with the `git checkout` that the message gives.
 
-**If the server gets internet later:**
+#### Update a server without internet
+
+First carry the new bundle, compare its fingerprint and look for damage, as in step 2: the third line below runs programs that came with it. Then the folder, the server, and each Pi:
+
+```sh
+cd ~/signalweave
+git fetch ~/signalweave-<new version>/source.bundle HEAD && git merge --ff-only FETCH_HEAD
+python3 scripts/server_upkeep.py upgrade --bundle ~/signalweave-<new version> --dry-run
+python3 scripts/server_upkeep.py upgrade --bundle ~/signalweave-<new version>
+python3 scripts/pi_deploy.py --host user@192.168.1.60 --node porch --bundle ~/signalweave-<new version>     # with --vision if it has a camera
+```
+
+The second line only goes forward. If git refuses it, you changed files here, or the bundle is from another line of the source: nothing was changed. If it says
+`Already up to date`, the bundle is not newer than the folder. The server keeps running meanwhile, but do not start it with the setup command between the second and
+the fourth line: it refuses, because the broker can be another one.
+
+The upgrade checks all of the bundle, loads the images, makes a backup and starts the new server **and** the new broker. If the new version is not healthy, both go back by themselves. The same
+does the `rollback` command that it prints, also later. After going back the folder is still the newer one: to start the old server
+again with the setup command, first go back with the `git checkout` that the message gives. To try the update once more, only repeat the upgrade. After a power cut, repeat it too: it finishes, or names the command that does.
+An older bundle is refused, and so is one whose source does not have the version that runs in its history. The images of before stay until you remove them.
+
+A server that was installed with internet can be updated in this way too, if its version is in the history of the bundle. From then on it downloads nothing without being asked.
+If that upgrade fails, or you go back later, the server has the broker and the settings of before again, and with them the right to download. The folder can name a newer broker than the one that then runs:
+the message says so, with the `git checkout` to do before you use the setup command. The bundle of the version that already runs changes nothing on such a server; the command says so.
+
+If such a server was stopped after the folder was moved, the upgrade asks for a start first, and the folder names a broker that is not here yet. The message has the commands: the folder back, the start, the folder forward again.
+
+If git says that the folder is a *shallow clone* (made with `--depth`), the upgrade cannot compare the versions. It says so, and what helps.
+
+#### Restore a server without internet
+
+**Keep the last bundle beside the backup.** Only together are they a server. The last line of `backup` names the version of the bundle that is needed, or a newer one. On the new computer, after steps 1 and 2 and the
+`git clone` of step 3:
+
+```sh
+python3 scripts/server_upkeep.py restore <backup> --bundle ~/signalweave-<version>
+```
+
+Add `--bind` with this computer's address if it is another one than before. A bundle that is older than the backup is refused before anything is made. Backups from before this function do not say from which commit the
+server was: then only the form of the database is compared, and a line with ATTENTION asks you to see for yourself that the bundle is not older. If the server had a broker of your own
+(`SW_BROKER_IMAGE`), the restored one gets that of the bundle, and a line says so. The rest is as in
+[Restore](DEPLOYMENT.md#restore).
+
+#### When the server gets internet
 
 ```sh
 python3 scripts/signalweave_init.py --online           # downloads the broker's image first, then restarts the server for a moment
@@ -595,7 +669,8 @@ python3 -I current/scripts/pi_install.py status --node porch    # also: logs, se
 |---|---|
 | `edge.toml` | the node's sensors; change it, then restart the service |
 | `spool.db` and the files beside it | events and counters: do not delete them |
-| `releases/`, `current`, `previous` | the installed versions |
+| `releases/`, `current`, `previous`, `staged` | the installed versions: the one that runs, the one before, and one that waits for the dashboard |
+| `updates`, `switch.json`, `switcher.py` | only with `--remote-updates`: that it is on, how far the last switch got, and the installer that carries it out |
 | `mqtt.password`, `command.key` | this node's secrets |
 | `remote.json` | what was changed or chosen from the dashboard |
 | `remote.json.unreadable` | only if that file could not be read once: the node then switched its real sensors off. If only its owner or rights were wrong, stop the service, put them right, rename it back and start the service. What was changed from the dashboard since then is undone, so look at the sensors in Admin afterwards. To start afresh, delete both files |
@@ -610,7 +685,7 @@ python3 scripts/init_secrets.py secrets --revoke porch
 podman restart signalweave_mqtt_1
 ```
 
-The first command stops the service and deletes the node's directory. It refuses while events wait for the server; `--discard`
+The first command stops the service (and the one for switching versions) and deletes the node's directory. It refuses while events wait for the server; `--discard`
 deletes them. The others take the node's login away. Its events stay on the server until their age limit, or until you delete them
 on the dashboard under Admin, Export or delete. **Forget** in the Nodes table takes it off the list.
 

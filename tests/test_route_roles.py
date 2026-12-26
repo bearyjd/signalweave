@@ -58,6 +58,7 @@ ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/adapters"): "operator",
     ("GET", "/api/sensor-options"): "operator",
     ("GET", "/api/nodes"): "operator",
+    ("GET", "/api/nodes/software"): "operator",
     ("POST", "/api/nodes/{node}/settings/revert"): "admin",
     ("GET", "/api/pushes"): "operator",
     ("POST", "/api/nodes/{node}/settings"): "admin",
@@ -366,16 +367,17 @@ def test_unreadable_bodies_are_refused_not_crashed(app):
 def test_a_viewer_never_gets_what_operators_only_may_see(app):
     v, o = client(app, "viewer"), client(app, "operator")
     for t in ("presence.enrolled_device", "sensor.zones", "sensor.lines", "sensor.adapter", "sensor.option",
-              "node.command", "node.status"):
+              "node.command", "node.status", "node.software"):
         assert v.get(f"/api/events?type={t}&limit=50").json() == [], t
         assert v.get(f"/api/events?prefix={t.split('.')[0]}&limit=1000").status_code == 200
     for e in v.get("/api/events?limit=1000").json():
         assert not e["event_type"].startswith(("presence.", "sensor.zones", "sensor.lines", "sensor.adapter",
-                                               "sensor.option", "node.command", "node.status")), e["event_type"]
+                                               "sensor.option", "node.command", "node.status", "node.software")), \
+            e["event_type"]
         assert "lat" not in e["metadata"] and "lon" not in e["metadata"]
     day = f"day={START:%Y-%m-%d}"
     for t in ("presence.enrolled_device", "sensor.zones", "sensor.lines", "sensor.adapter", "sensor.option",
-              "node.command", "node.status"):
+              "node.command", "node.status", "node.software"):
         got = v.get(f"/api/history?{day}&type={t}").json()
         assert (got["events"], got["total"], got["more"]) == ([], 0, False), t
     assert o.get(f"/api/history?{day}&type=sensor.adapter").json()["total"] > 0

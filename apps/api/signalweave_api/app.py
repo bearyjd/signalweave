@@ -1068,6 +1068,21 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                  "waiting": c.pending_touches(n, {"options": {s: ""}, "adapters": {s: {}}})}
                 for (n, s), listed in c.sensor_options().items()]
 
+    @app.get("/api/nodes/software")
+    def node_software(who=Depends(operator), c: CoreService = Depends(core)):
+        """The version of the server, and what each node says of its own (ADR-0037)."""
+        return {"server": VERSION, "nodes": c.node_software()}
+
+    def may_switch(c: CoreService, node: str, wanted: dict) -> None:
+        """Only what the node itself has named, from what it runs now. The node checks all of it again."""
+        said = next((n for n in c.node_software() if n["node_id"] == node), {})
+        if not said.get("switchable"):
+            raise HTTPException(422, "this node does not let the dashboard switch its version")
+        if said["last_switch"] == "trying":
+            raise HTTPException(409, "This node is switching its version now. Wait until it says how that ended.")
+        if wanted["from"] != said["active"] or wanted["to"] not in (said["previous"], said["staged"]):
+            raise HTTPException(409, "This node has other versions now. Look again.")
+
     def still_admin(request: Request) -> None:
         """The session may have been ended while the request ran: "sign out everywhere" has to stop that one too."""
         who = auth.session(request.cookies.get(COOKIE, ""))
@@ -1088,7 +1103,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if c.pending_touches(node, settings):
             return None
         prev: dict = {}
-        sent = c.commanded_settings(node, ("applied",))
+        # a report that is not all here yet says neither which lines a camera has nor that it lost any
+        heard = {s: at for (n, s), (at, whole) in AlertRules(c).heard_lately(reference(c)).items()
+                 if n == node and whole}
+        sent = c.commanded_settings(node, ("applied",), heard)
         enabled = {a["sensor_id"]: a["enabled"] for a in adapters(None, c) if a["node_id"] == node}
         enabled.update({s: v["enabled"] for s, v in sent["adapters"].items() if s in enabled})
         for sensor in settings.get("adapters", {}):
@@ -1106,10 +1124,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             prev.setdefault("zones", {})[sensor] = reported[sensor]
         if settings.get("lines"):
             # an older node says nothing of lines: it counts at none. Of a camera that is silent it is not known
-            said = {s for (n, s) in AlertRules(c).heard_lately(reference(c)) if n == node}
-            drawn: dict[str, list] = {s: [] for s in said}
+            drawn: dict[str, list] = {s: [] for s in heard}
             for x in current_lines(c, reading):
-                if x["node_id"] == node:
+                if x["node_id"] == node and x["sensor_id"] in drawn:
                     drawn[x["sensor_id"]].append({"name": x["line"], "points": x["points"]})
             drawn.update({s: xs for s, xs in sent["lines"].items() if s in drawn})
             if not drawn.keys() >= settings["lines"].keys():
@@ -1168,10 +1185,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """Change a node's settings; they apply on the node as soon as it receives the command (ADR-0010).
         Closed vocabulary: switch adapters the node already has on or off, replace a camera's zones or its lines (409
         while it is not certain which it has: what is sent replaces them all), or choose by name what a sensor is, of
-        what its node offers (ADR-0031). A choice that starts a real sensor needs the `password`, and the `code` of an
-        account with a second step; both go no further. 409 too while an earlier change of the same sensor waits that
-        this one may not be mixed with. Switching off never waits: it takes the place of what still waits for the same
-        sensors.
+        what its node offers (ADR-0031). Or, alone, `release`: switch to another version that is on the node
+        (ADR-0037); "applied" then says that the switch began. That, and a choice that starts a real sensor, needs the
+        `password`, and the `code` of an account with a second step; both go no further. 409 too while an earlier
+        change of the same sensor waits that this one may not be mixed with. Switching off never waits: it takes the
+        place of what still waits for the same sensors.
         `started_from`, if given: {"zones": {sensor: stamp}, "lines": {sensor: stamp}}, the stamps that
         `GET /api/zones/drawn` gave with what the change was drawn from, one for each camera and kind in the change
         (else 422). 409, and nothing is sent, if the camera has others now, if it is not known which it has, or if
@@ -1212,10 +1230,15 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             return c.queue_command(node, settings, now(), who["name"], previous=replaced,
                                    guard=lambda: still_admin(request), rehearse=rehearse)
         try:
+            asked = None
             if options and (real := c.real_choices(node, settings)):
-                settings = {**settings, "real": real}
+                settings, asked = {**settings, "real": real}, "to start a real sensor"
+            elif release := settings.get("release"):  # always alone
+                may_switch(c, node, release)
+                asked = "to switch the version of a node"
+            if asked:
                 send(rehearse=True)  # a code is good once: not for something that is refused then
-                confirm_person(request, who, password, c, "to start a real sensor", code)
+                confirm_person(request, who, password, c, asked, code)
             out = {"seq": send(), "state": "pending", **({"stamps": {
                 kind: {s: stamp_of(node, s, kind, listed) for s, listed in settings[kind].items()}
                 for kind in SHAPES if kind in settings}} if drawn else {})}

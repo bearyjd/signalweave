@@ -9,23 +9,37 @@ concurrency:   # a newer push replaces the running one, except on main
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
-  test:
+  lint:
     runs-on: ubuntu-latest
-    timeout-minutes: 60  # 17 to 30 minutes, by the machine
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       - run: uv venv .venv
       - run: uv pip install -p .venv/bin/python -e ".[mqtt,api,vision,dev]"
       - run: .venv/bin/ruff check .
-      - run: .venv/bin/python -m pytest tests
       - run: node --check apps/api/signalweave_api/static/app.js
       - run: node --check apps/api/signalweave_api/static/alerts.js
       - run: node --check apps/api/signalweave_api/static/places.js
       - run: node --check apps/api/signalweave_api/static/names.js
       - run: node --check apps/api/signalweave_api/static/options.js
+      - run: node --check apps/api/signalweave_api/static/versions.js
       - run: node --check apps/api/signalweave_api/static/lines.js
       - run: python3 scripts/check_hashes.py
+      # the parts of `test` and `postgres` are made of tests/test_*.py: one in a folder below would run in none of them
+      - run: test -z "$(find tests -name '*_test.py' -o -path 'tests/*/*' -name 'test_*.py')"
+  test:   # four parts at once: as one it took 27 to 60 minutes here
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: { part: [0, 1, 2, 3] }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - run: uv venv .venv
+      - run: uv pip install -p .venv/bin/python -e ".[mqtt,api,vision,dev]"
+      - run: .venv/bin/python -m pytest --durations=5 $(ls tests/test_*.py | awk 'NR % 4 == ${{ matrix.part }}')
   dependencies:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -36,7 +50,7 @@ jobs:
       - run: uv pip freeze -p .venv/bin/python --exclude-editable > frozen.txt && uvx pip-audit -r frozen.txt --no-deps --disable-pip
   stack:
     runs-on: ubuntu-latest
-    needs: test
+    needs: [lint, test]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -84,7 +98,7 @@ jobs:
       - run: SW_TEST_DB="$DSN" .venv/bin/python -m pytest -q --durations=5 $(ls tests/test_*.py | awk 'NR % 4 == ${{ matrix.part }}')
   image:
     runs-on: ubuntu-latest
-    needs: test
+    needs: [lint, test]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

@@ -9,7 +9,7 @@ class SensorAdapter(abc.ABC):
     def capabilities(self) -> Capabilities      # event types, timestamp precision, needs hardware
     def start(self) / stop(self)                # lifecycle
     def last_events(self) -> list[Event]        # optional: asked once after `stop`, when the sensor is switched off or
-                                                # replaced; what was seen before but could not be told yet. In-process only
+                                                # replaced or the node stops; what was seen before but could not be told yet. In-process only
     def describe_zones(self) -> list[tuple[str, list[float]]]   # property zones, never masks (cameras: needed for alert rules)
     def describe_lines(self) -> list[tuple[str, list[float]]]   # lines that things are counted at (ADR-0038). In-process only
     remote_settings = frozenset()               # names the server may change, e.g. {"zones"} (ADR-0010)
