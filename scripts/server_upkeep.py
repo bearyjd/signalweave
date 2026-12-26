@@ -805,7 +805,7 @@ class Upkeep:
         except (ValueError, OSError):
             return "", ""
 
-    def have_broker(self) -> None:
+    def have_broker(self, otherwise: str) -> None:
         """The broker of this folder, that compose will take: here, or got before anything is stopped."""
         pinned, _ = self.pin()
         if not pinned or self.known_id(pinned):
@@ -816,8 +816,7 @@ class Upkeep:
             self.signals.check()
             if not fine:
                 raise Stop(f"The broker that this folder names could not be downloaded: {pinned}. Nothing was changed"
-                           + ", but an image was built or named" * self.kept_image + ". Without internet: `upgrade "
-                           "--bundle` with the folder of the bundle of this version.")
+                           + ", but an image was built or named" * self.kept_image + f". Without internet: {otherwise}")
         self.change(f"download the broker that this folder names, {pinned}", get)
 
     def left_broker(self) -> str:
@@ -1327,7 +1326,7 @@ class Upkeep:
             if self.from_bundle and not bundle:
                 self.not_backwards(new, old_id)
             if not bundle and not env.get(si.BROKER_KEY):
-                self.have_broker()
+                self.have_broker("`upgrade --bundle` with the folder of the bundle of this version.")
             if not self.dry or self.image_id(new) is not None:
                 self.probe(new)
             old = self.chosen(self.keep_image(si.image_of(env) if old == old_id else old, old_id))
@@ -1785,7 +1784,14 @@ class Upkeep:
             f"cannot be used, because its name belongs to another image. To take that away first: podman untag {name} "
             f"{name}" if taken else "is not on this machine any more")
             + ". This rollback starts the broker that this folder names.")
-        self.have_broker()
+
+    def other_way(self, env: dict[str, str], ran: str) -> str:
+        """To a broker for a rollback, without a download. The server can be down, so no upgrade."""
+        ways = [f"bring the image {ran} from another computer (podman save there, podman load here)"] * bool(ran)
+        version = self.image_version(si.image_of(env)) or ""
+        if (commit := FROM_COMMIT.fullmatch(version)) and version != si.source_version(self.host, self.root):
+            ways.insert(0, f"git checkout {commit[2]}, the version in the settings, if its broker is still here")
+        return (", or ".join(ways) or "put the folder on a version whose broker is still here") + ". Then repeat this."
 
     def rollback(self, source: Path) -> int:
         env, secrets = self.an_install(source=source)
@@ -1808,6 +1814,8 @@ class Upkeep:
                 # all of it, healthy, and the settings: a rollback that failed can leave less, and this one goes on
                 raise Stop("The server already runs the version of this backup. To put its data back, use `restore` "
                            "with a new project. Nothing was changed." + self.not_running())
+            if not broker and not env.get(si.BROKER_KEY):
+                self.have_broker(self.other_way(env, manifest.get("broker", "")))
             advice = "Copy the backup to another disk and give that path, or make room."
             if not os.access(source, os.W_OK | os.X_OK):
                 raise Stop(f"{source} cannot be written to, and a rollback keeps what it replaces there. {advice} "

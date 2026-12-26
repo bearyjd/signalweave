@@ -246,7 +246,7 @@ TARGETS: dict[str, Target] = {
                               ("keep_broker", "other_broker", "look_into", "not_backwards", "older_than_bundle", "load",
                                "knows_schema", "from_the_bundle", "say_folder", "version_of", "which_bundle",
                                "running_broker", "broker_word", "same_broker", "broker_of", "way_to_start",
-                               "pin", "have_broker", "left_broker", "other_than")),
+                               "pin", "have_broker", "left_broker", "other_than", "other_way")),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is

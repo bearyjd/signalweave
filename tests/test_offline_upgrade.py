@@ -387,6 +387,9 @@ def test_init_names_the_way_after_going_back(back, case):
     assert not si.left_broker(h, "docker", cfg, {})
     h.images[OLD] = ("1" * 64, None, True, None)
     assert "git checkout" not in left() and "Put the folder back" in left()
+    h.fail["podman ps"] = lambda h: None if "label=com.docker.compose.project=signalweave" in h.argv[-1] else (0, "[]")
+    assert left()  # only this project is asked for
+    del h.fail["podman ps"]
     for word in ("podman ps", "podman image"):
         h.fail[word] = lambda h: (125, "")
         assert not left()
@@ -752,12 +755,20 @@ def test_a_rollback_without_the_broker_that_ran_says_which_one_it_starts(back, c
     h.images[LOCAL] = ("7" * 64, None, True, None)
     if wrong == "gone":
         del h.images[LOCAL], h.images[PINNED]
+        h.images[OLD] = ("1" * 64, None, True, None)
     h.services, before = {}, h.started
     code, text = cli(h, "rollback", made)
     assert f"ran before (image {sha(BROKER)[:12]}) " in text
     if wrong == "gone":
         assert code == 1 and "is not on this machine any more" in text and "could not be downloaded" in text
-        assert h.started == before and "podman-compose" not in did(h)
+        assert h.started == before and "podman-compose" not in did(h) and "upgrade --bundle" not in text
+        assert f"Without internet: bring the image {sha(BROKER)} from another computer" in text
+        h.images[OLD] = ("1" * 64, case.version, True, None)
+        text = cli(h, "rollback", made)[1]
+        assert f"Without internet: git checkout {case.version.split('-')[1]}, the version in" in text
+        assert ", or bring the image" in text and text.rstrip().endswith("Then repeat this.")
+        h.images["loaded"] = (sha(BROKER), None, True, None)  # that helps
+        assert cli(h, "rollback", made)[0] == 0 and h.upped["SW_BROKER_IMAGE"] == LOCAL
         return
     assert code == 0 and settings(h) == case.old, text
     assert h.images[h.services["mqtt"]["image"]][0] == case.bundle.images[1] and not h.upped.get("SW_BROKER_IMAGE")
@@ -771,7 +782,20 @@ def test_a_rollback_to_the_broker_of_this_folder_says_nothing_of_it(back, case):
     back.services = {}
     back.images = {k: v for k, v in back.images.items() if v[0] != case.bundle.images[1]}
     text = cli(back, "rollback", made, "--dry-run")[1]
-    assert "This rollback starts" not in text and "download the broker" not in text and "start that version" in text
+    assert "This rollback starts" not in text and "download the broker" in text and "start that version" in text
+    before = look(back)
+    code, text = cli(back, "rollback", made)
+    assert code == 1 and "could not be downloaded" in text and look(back) == before, text
+    assert not {"stop", "podman-compose"} & did(back)
+    git(case.root, "checkout", "-q", case.version.split("-")[1])
+    edit(made, broker=None)  # as a backup from before that
+    back.images = {OLD: ("1" * 64, case.version, True, None)}
+    code, text = cli(back, "rollback", made)
+    assert code == 1 and "Without internet: put the folder on a version whose broker is still here" in text, text
+    git(case.root, "checkout", "-q", "-")
+    back.online = True
+    code, text = cli(back, "rollback", made)
+    assert code == 0 and settings(back) == case.old, text
 
 
 def test_a_rollback_leaves_a_broker_of_ones_own_alone(h, case):

@@ -1214,7 +1214,9 @@ policy `always` (checked in podman 5.7.0's unit file and with the same filter; t
 3. `podman ps`: the broker, core and the API are `healthy` within about a minute. The nodes send what they kept.
 
 To have it done at boot, a systemd user unit can run the command of step 2; the user also needs `loginctl enable-linger`, or
-its containers end when it signs out. This example has **not been tested**:
+its containers end when it signs out. The unit runs compose, not the script, so nothing warns: after going back from an upgrade from
+a bundle do the `git checkout` that the message gave before the next reboot, or switch the unit off until then
+(`systemctl --user disable signalweave-server`). This example has **not been tested**:
 
 ```ini
 # ~/.config/systemd/user/signalweave-server.service, then: systemctl --user enable signalweave-server
