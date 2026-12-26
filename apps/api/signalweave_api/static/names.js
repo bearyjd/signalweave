@@ -170,6 +170,7 @@ const NAMES = {
   },
   "key": {
     "adapter": "type",
+    "added": "given",
     "after": "after",
     "adapters": "sensors",
     "at": "at",
@@ -205,6 +206,7 @@ const NAMES = {
     "kind": "about",
     "lat": "latitude",
     "level": "level",
+    "limited": "sees only places it is given",
     "lon": "longitude",
     "lowers": "keeps data for less time",
     "minutes": "minutes",
@@ -249,6 +251,7 @@ const NAMES = {
     "started": "just started",
     "state": "state",
     "synthetic": "simulated",
+    "taken": "taken away",
     "timestamp_precision_ms": "time precision (ms)",
     "timezone": "time zone",
     "to_delete": "records to delete",

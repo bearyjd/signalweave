@@ -20,7 +20,6 @@ import pytest
 pytest.importorskip("fastapi")
 from signalweave_api import places, users
 from signalweave_api.auth import EVERYWHERE, AuthStore
-from signalweave_api.places import Limits
 from signalweave_api.secondstep import SecondStep
 from signalweave_core import cameras
 from signalweave_core.attention import Attention
@@ -34,6 +33,14 @@ from test_second_step import Site as Accounts
 from test_second_step import clock, master, works  # noqa: F401 - fixtures
 from test_server_upkeep import su
 from test_viewer_zones import PW, SQUARE, UTC, H, Site, stop_clock
+
+
+class Limits(places.Limits):
+    """For what is not about which places can be given: here every one can."""
+    def change(self, name, add=(), remove=(), **more):
+        add = set(add)
+        return super().change(name, add, remove, **{"shown": add, **more})
+
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE, LINE, DOOR = ("pi", "a-cam", "Gate"), ("pi", "a-cam", "Kerb"), ("pi", "door", "Porch")

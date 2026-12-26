@@ -48,7 +48,7 @@ def seed(kind: str, db: str) -> None:
         store.set_user(role, PASSWORD, role)
     for name, places in GUESTS.items():
         store.set_user(name, PASSWORD, "viewer", limited=True)
-        Limits(store).change(name, places)
+        Limits(store).change(name, places, shown=places)
     with store._db() as accounts:  # as an older version sets a password
         accounts.execute("UPDATE users SET salt=x'00' WHERE name='guest-shut'")
     now = datetime.now(timezone.utc).replace(microsecond=0)
@@ -1468,9 +1468,21 @@ def limited_accounts(browser, url: str) -> None:
     sign_in(page, url, "admin")
     tab(page, "Admin", "#accounts td")
     said = page.locator("#accounts").inner_text()
-    check("admin: the account list says who cannot sign in", said.count("Cannot sign in: look at it") == 1, said)
+    check("admin: the account list says who cannot sign in", said.count('Cannot sign in: "Places..."') == 1, said)
     check("admin: the account list says who is limited",
-          "viewer, only 1 place" in said and "viewer, only 2 places" in said and "viewer, only 0 places" in said, said)
+          "viewer, 1 place" in said and "viewer, 2 places" in said and "viewer, no places" in said, said)
+    page.click("[aria-label='Places of guest-shut']")
+    page.wait_for_selector("#stepplaces:not([hidden])")
+    said = page.locator("#stepplaces").inner_text()
+    check("admin: a shut account says why, and what to do", "Nobody can sign in as guest-shut" in said
+          and "`add guest-shut`" in said and page.locator("#placeslift").is_visible(), said)
+    page.click("#stepclose")
+    page.click("[aria-label='Places of guest-two']")
+    page.wait_for_selector("#stepplaces:not([hidden])")
+    said = page.locator("#stepplaces").inner_text()
+    check("admin: a place that is not there now is marked", "Pool not there now" in said
+          and page.locator("#placeslist input:checked").count() == 2, said)
+    page.click("#stepclose")
     page.context.close()
 
 
