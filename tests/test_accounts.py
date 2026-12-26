@@ -561,8 +561,11 @@ def test_the_audit_log_page_by_page(boss, site):
     core.audit(datetime.now(UTC), "auth.password_changed", {"n": 8}, ("auth.second_step_on", {"n": 9}))
     assert [d["n"] for *_, d in pages(2, "&about=changes")[:4]] == [9, 8, 6, 3], "and no sign-in"
     assert a.get("/api/audit?before=1").json() == {"chain_intact": True, "records": [], "next": None}
-    for bad in ("before=0", "before=x", f"before={2**63}", "about=", "about=auth", "limit=0"):
+    for bad in ("before=0", "before=x", f"before={2**63}", "about=", "about=auth", "limit=0", "limit=2001"):
         assert a.get(f"/api/audit?{bad}").status_code == 422, bad
+    assert a.get(f"/api/audit?before={2**63 - 1}").json()["records"]
+    core.audit(datetime.now(UTC), "data.exported", {}, *[("data.exported", {})] * 200)
+    assert len(a.get("/api/audit").json()["records"]) == 200
     for name in ("vic", "olga"):
         assert site.login(name).client.get("/api/audit?about=accounts").status_code == 403
 
