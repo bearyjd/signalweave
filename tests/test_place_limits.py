@@ -174,10 +174,18 @@ def fill(s, seed, others, given=GIVEN[0]):
         if m % 360 == 0:
             does(m + 0.1, lambda m=m: cameras.update(s.core, s.ago(minutes=m)))
     first, last = turns.randrange(200, 2880), turns.choice([-1, 0, turns.randrange(100, 200)])
+    swaps = turns.sample(range(60, first), turns.choice([0, 1, 1, 2]))
     for m in range(first // 5 * 5, -1, -5):
         store(m + 0.53, "sensor.health", sensor="eye", state="ok")
         if m % 60 == 0:
-            store(m + 0.54, "sensor.zones", sensor="eye", zone="Kerb" if m > last else "Other", polygon=SQUARE)
+            line = sum(m > at for at in swaps) % 2 == 1
+            store(m + 0.54, "sensor.lines" if line else "sensor.zones", sensor="eye",
+                  zone="Kerb" if m > last else "Other", **({"points": DIAGONAL} if line else {"polygon": SQUARE}))
+            if others:  # one more name in the same description, that turns at another time
+                store(m + 0.54, "sensor.lines" if m > hides["Kerb"] else "sensor.zones", sensor="eye", zone="zz-Eye",
+                      **({"points": DIAGONAL} if m > hides["Kerb"] else {"polygon": SQUARE}))
+    for m in (first - 2, first // 2, last + 30) if seed % 16 > 7 or seed % 8 == 5 else ():
+        store(m, "vision.vehicle.entered", sensor="eye", zone="Kerb", track_id=f"eye{m}")
     for n in range(extra.choice([0, 2, 9]) if others else 0):
         what = extra.choice([("weather.observation", {"temp_c": 5.0}),
                              ("vision.motion.detected", {"area_fraction": 0.1}),
@@ -1244,6 +1252,72 @@ def test_visits_before_and_after_a_line_say_nothing_of_the_time_between(site, se
     around = [tuple(round((site.now - at).total_seconds() / 60) for at in span) for span in never]
     # up to an hour before the description that says that it is a zone again
     assert around == [[(4320, 1500)], [(4320, 2960), (2840, 1500)], [(4320, 2960), (2789, 1500)]][seen]
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_visits_of_the_same_day_as_a_short_line_say_nothing_of_it(tmp_path, monkeypatch, inside):
+    """All within one day of UTC: Kerb is a zone, a line for five hours, and a zone, with a visit before and after."""
+    now = datetime.now(UTC).replace(hour=15, minute=20, second=0, microsecond=0) - timedelta(days=1)
+    stop_clock(monkeypatch, now + timedelta(seconds=10))
+    site = Site(tmp_path, now)
+    try:
+        for m in range(1500, -1, -10):
+            site.ok(m)
+            line = 300 < m <= 600
+            if m % 60 == 0:
+                site.report(m + 0.2, "Gate", *([] if line else ["Kerb"]))
+                site.store("sensor.lines", m + 0.2, count=int(line))
+                if line:
+                    site.store("sensor.lines", m + 0.2, zone="Kerb", points=DIAGONAL)
+                cameras.update(site.core, site.ago(minutes=m))
+        for m in (700, 100, *([450] if inside else [])):
+            site.visit(m, "Kerb", f"t{m}")
+        cameras.update(site.core, site.now + timedelta(seconds=90))
+        never = _Reader(site.core, site.ago(minutes=1440), site.now, site.now,
+                        Scope(COUNTED, viewer_zones=Places((GATE, LINE))), {})._never(LINE, "zone").spans
+        around = [tuple(round((site.now - at).total_seconds() / 60) for at in span) for span in never]
+        assert around == ([(600, 510), (389, 360)] if inside else [(600, 360)])
+        limit(site, GATE, LINE)
+        d = site.client("viewer").get("/api/history?type=vision.vehicle.entered&" + query(
+            site, since=format_ts(site.ago(minutes=1440)), until=format_ts(site.now))).json()["coverage"]
+        assert inside or d["unknown_s"] <= 7200
+    finally:
+        site.core.close()
+
+
+def test_a_sensor_that_never_said_what_it_is_has_a_name_that_turns(site):
+    """Kerb is a zone, a line for three days, and a zone. Each figure is certain only while the name was that."""
+    for m in range(9 * 1440, -1, -10):
+        site.ok(m, sensor="eye")
+        if m % 60 == 0:
+            line = 3000 < m <= 7260
+            site.store("sensor.lines" if line else "sensor.zones", m + 0.2, sensor="eye", zone="Kerb",
+                       **({"points": DIAGONAL} if line else {"polygon": SQUARE}))
+            cameras.update(site.core, site.ago(minutes=m))
+    for m in (9 * 1440 - 1, 100):  # that it can tell a vehicle is known by these
+        site.visit(m, "Kerb", f"t{m}", sensor="eye")
+    site.store("vision.vehicle.crossed_in", 5000, sensor="eye", zone="Kerb")
+    cameras.update(site.core, site.now + timedelta(seconds=90))
+    limit(site, EYE)
+    c = site.client("viewer")
+    zone, total = by_day(c, site, "zone", "Kerb"), by_day(c, site, "site")
+    was_line, is_zone = (f"{site.ago(days=n):%Y-%m-%d}" for n in (4, 1))
+    for rows in (zone, total):
+        assert (rows[is_zone]["vehicles"], rows[is_zone]["state"]) == ("0", "watched")
+        assert (rows[was_line]["vehicles"], rows[was_line]["some_s"], rows[was_line]["state"]) == ("", "0", "unknown")
+
+
+def test_before_the_first_report_that_is_left_nothing_tells_what_a_name_was(site):
+    """The reports of an eye are kept for some days only, and its visits for longer."""
+    for m in range(6 * 1440, -1, -10):
+        site.ok(m, sensor="eye")
+        if m % 60 == 0 and m <= 3000:
+            site.store("sensor.zones", m + 0.2, sensor="eye", zone="Kerb", polygon=SQUARE)
+    cameras.update(site.core, site.now + timedelta(seconds=90))
+    r = _Reader(site.core, site.ago(days=6), site.now, site.now, Scope(COUNTED, viewer_zones=Places((EYE,))), {})
+    [(first, last)] = r._surely(EYE).spans
+    assert abs(first - site.ago(minutes=3000)) < timedelta(minutes=1) and last.year == 9999
+    assert r._never(EYE, "line").spans == [(first, last)] and r._never(EYE, "zone").spans == []
 
 
 def test_a_line_tells_nothing_of_the_detector_that_a_zone_needs(site):

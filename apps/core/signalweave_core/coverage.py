@@ -667,17 +667,19 @@ class _Reader:
         return self._once(("contact", place), lambda: cameras.kind(
             self.core, *pair, cameras._simulated(self.core, *pair), *_in_zones(Places((place,))))) == "other"
 
-    def _turns(self, place: Place) -> list[tuple[datetime, str]]:
+    def _turns(self, place: Place) -> list[tuple[datetime, str | None]]:
         """What it was, a zone or a line, from when on, by the first description that says so. The first of these also
         speaks for the time before, back to where the records begin. While its camera did not name it, it was what it
         had been before: that it was masked for a while is not for a viewer, nor that this could not be told."""
-        def find() -> list[tuple[datetime, str]]:
+        def find() -> list[tuple[datetime, str | None]]:
             lines = self._once(("lines",), lambda: cameras.line_names(self.core))
             now = "line" if place in lines else "zone"
             key, name = named(*place[:2]), redact(place[2])[:64]
             entry = self.entries.get(key)
-            history = self._history(key, entry) if entry else None
-            said = [(history.began, history.first), *((at, new) for _, at, new in history.changes)] if history else []
+            if not entry:
+                return self._turns_reported(place, now)
+            history = self._history(key, entry)
+            said = [(history.began, history.first), *((at, new) for _, at, new in history.changes)]
             kinds = [(at, "zone" if name in setup["zones"] else "line") for at, setup in said
                      if name in cameras.places(setup)]
             out = [turn for i, turn in enumerate(kinds) if not i or turn[1] != kinds[i - 1][1]]
@@ -689,6 +691,30 @@ class _Reader:
                 out.append((parse_ts(entry["taken"]), now))  # the records are some minutes behind what it reports
             return out
         return self._once(("turns", place), find)
+
+    def _turns_reported(self, place: Place, now: str) -> list[tuple[datetime, str | None]]:
+        """Of a sensor that never said what it is, core has no record. What it reported of this place tells it, and
+        nothing else that it sent. If it was heard before the first of these that is still stored, nothing tells what
+        the place was then: None."""
+        def find() -> dict[Place, list[tuple[datetime, str]]]:
+            only, names = _in_zones(tuple(p for p in (*self.scope.viewer_zones, *self.scope.viewer_zones.missing)
+                                          if named(*p[:2]) not in self.entries))
+            out: dict[Place, list[tuple[datetime, str]]] = {}
+            for node, sensor, zone, ts, kind in self.core.db.execute(
+                    "SELECT node_id, sensor_id, zone, ts, event_type FROM events WHERE event_type IN "
+                    f"('sensor.lines', 'sensor.zones') AND zone IS NOT NULL{only} ORDER BY ts, rowid", names):
+                turns = out.setdefault((node, sensor, zone), [])
+                was = "line" if kind == "sensor.lines" else "zone"
+                if not turns or turns[-1][1] != was:
+                    turns.append((parse_ts(ts), was))
+            return out
+        turns = self._once(("reported",), find).get(place)
+        if not turns:
+            return [(FIRST, now)]
+        (heard,) = self.core.db.execute("SELECT MIN(ts) FROM events WHERE event_type='sensor.health' AND node_id=? AND "
+                                        "sensor_id=?", place[:2]).fetchone()
+        before = heard and parse_ts(heard) < turns[0][0]
+        return [(FIRST, None), *turns] if before else [(FIRST, turns[0][1]), *turns[1:]]
 
     def _doubtful_from(self, place: Place, at: datetime) -> datetime:
         """From when on it may have been what a description at this time says: for as long as one takes, and for as long
@@ -708,20 +734,36 @@ class _Reader:
         def find() -> Spans:
             turns = self._turns(place)
             ends = [self._doubtful_from(place, at) for at, _ in turns[1:]] + [LAST]
-            out = Spans((at, end) for (at, was), end in zip(turns, ends, strict=True) if was != what and at < end)
-            wrong = []
-            for a, b in out.clipped(self.since, self.until):
-                if seen := Spans(self._seen_at(what).get(place, ())).clipped(a, b):
-                    wrong.append((seen[0][0] - DUE, seen[-1][1] + DUE))
+            out = Spans((at, end) for (at, was), end in zip(turns, ends, strict=True)
+                        if was not in (what, None) and at < end)
+            wrong = [(seen[0] - DUE, seen[1] + DUE) for a, b in out.clipped(self.since, self.until)
+                     if (seen := self._seen_within(place, what, a, b))]
             return _rest(_rest(out), Spans(wrong)) if wrong else out
         return self._once(("never", place, what), find)
+
+    def _seen_within(self, place: Place, what: str, start: datetime, end: datetime) -> Span | None:
+        """The first and the last visit (or passage) there in this time. Only a day that is not all within it is asked
+        for again: what was seen earlier or later on that day tells nothing of this time."""
+        seen: list[datetime] = []
+        for first, last in self._seen_at(what).get(place, ()):
+            if first >= start and last < end:
+                seen += first, last
+            elif first < end and last >= start:
+                kinds = SEEN_AT[what]
+                row = self.core.db.execute(
+                    f"SELECT MIN(ts), MAX(ts) FROM events WHERE event_type IN ({', '.join('?' * len(kinds))}) "
+                    "AND ts>=? AND ts<? AND node_id||''=? AND sensor_id||''=? AND zone=?",
+                    (*kinds, *(sort_key(format_ts(at)) for at in (max(first, start), min(last, end))), *place)
+                ).fetchone()
+                seen += (parse_ts(ts) for ts in row if ts)
+        return (min(seen), max(seen)) if seen else None
 
     def _seen_at(self, what: str) -> dict[Place, list[Span]]:
         """The first and the last visit (or passage) of each day of the period in each of the places that are shown, if
         it was ever anything else."""
         def find() -> dict[Place, list[Span]]:
             only, names = _in_zones(Places(tuple(
-                p for p in self.scope.viewer_zones if any(was != what for _, was in self._turns(p)))))
+                p for p in self.scope.viewer_zones if any(was not in (what, None) for _, was in self._turns(p)))))
             kinds = SEEN_AT[what]
             out: dict[Place, list[Span]] = {}
             for node, sensor, zone, first, last in self.core.db.execute(
@@ -1136,7 +1178,7 @@ class _Reader:
             out = _say(out, before, UNKNOWN, "not_recorded", lambda why: why is None)
             out = _say(out, _rest(before, self._names_zone(s.history, zone)), UNKNOWN, "zone_not_reported",
                        lambda why: why not in STRONG)
-        elif self.limited and (self._asked(zone) or self.what == "zone") and s.history and self.what:
+        elif self.limited and (self._asked(zone) or self.what == "zone") and self.what:
             out = _say(out, _rest(self._had(s.key, zone)), UNKNOWN, "zone_not_reported",
                        lambda why: why not in STRONG)
         if s.entry and s.entry["kind"] == "unknown":  # it may be no camera at all
