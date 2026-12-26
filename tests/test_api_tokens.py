@@ -437,12 +437,23 @@ def test_an_open_session_alone_makes_no_token(site, password):
                                                     if password == "wrong" else [])
 
 
-def test_guessing_the_password_there_has_the_limit_of_the_sign_in(site):
+def test_guessing_the_password_there_has_a_limit_like_the_sign_in(site):
     admin = site.client("admin")
     for _ in range(5):
         make(admin, expect=403, password="wrong")
     make(admin, expect=429)
-    assert new(site).post("/api/login", json={"username": "admin", "password": PW}, headers=H).status_code == 429
+    assert new(site).post("/api/login", json={"username": "admin", "password": PW}, headers=H).status_code == 200
+    make(admin, expect=429)  # which a sign-in does not lift
+
+
+def test_who_has_no_account_does_not_stop_a_person_who_is_signed_in(site):
+    """Behind a container's port both can have one address."""
+    admin, stranger = site.client("admin"), new(site)
+    said = {stranger.post("/api/login", json={"username": f"n{n}", "password": "wrong"}, headers=H).status_code
+            for n in range(21)}
+    assert said == {401, 429}
+    assert stranger.post("/api/login", json={"username": "admin", "password": "wrong"}, headers=H).status_code == 429
+    make(admin)
 
 
 def test_a_password_that_is_changed_meanwhile_makes_no_token(site):

@@ -70,9 +70,9 @@ def listed(places):
     return [{"node_id": n, "sensor_id": s, "places": p} for (n, s), p in out.items()]
 
 
-def sign_in(site, name, password=PW):
+def sign_in(site, name, password=PW, **more):
     c = TestClient(site.app, base_url="http://localhost")
-    return c, c.post("/api/login", json={"username": name, "password": password}, headers=H).status_code
+    return c, c.post("/api/login", json={"username": name, "password": password, **more}, headers=H).status_code
 
 
 BY = {"by": "admin", "from": "testclient"}
@@ -159,7 +159,7 @@ def test_what_is_refused_changes_nothing(boss):
               boss.ask("PUT", "places", {"name": "viewer", "seen": "x", "add": [
                   {"node_id": "pi", "sensor_id": "a-cam", "places": "Gate"}]}),
               boss.make(""), boss.make(" guest"), boss.make("a" * 65), boss.make("a\nb"), boss.make(7),
-              boss.make("-guest"),
+              boss.make("-guest"), boss.make("guеst"),
               boss.make(new_password="a" * 11), boss.make(new_password="a" * 257), boss.make(new_password=None)):
         assert r.status_code == 422, r.text
     assert boss.rows() == before and page.get("/api/me").status_code == 200 and boss.audited() == []
@@ -210,15 +210,16 @@ def test_a_code_is_not_used_up_by_what_is_refused(boss, monkeypatch):
 def test_a_new_account_is_limited_from_its_first_moment(boss):
     r = boss.make("Ann Lee", [GATE])
     assert (r.status_code, r.json()) == (200, {"name": "Ann Lee", "places": 1})
-    page, status = sign_in(boss.site, "Ann Lee", PW + "9")
+    page, status = sign_in(boss.site, "Ann Lee", PW + "9", new_password=PW)
     assert status == 200 and page.cookies["sw_session"].startswith("lim.")
     assert page.get("/api/sensors").status_code == 403 and page.get("/api/me").json()["places"]["given"] == 1
-    assert boss.audited() == [("account.added", {"user": "Ann Lee", "role": "viewer", "limited": True, **BY}),
+    assert boss.audited() == [("account.added", {"user": "Ann Lee", "role": "viewer", "limited": True,
+                                                       "given": True, **BY}),
                                     ("account.places", {"user": "Ann Lee", "added": ["pi/a-cam/Gate"], **BY})]
     assert boss.make("n" * 64, new_password="p" * 12).status_code == 200
-    assert sign_in(boss.site, "n" * 64, "p" * 12)[1] == 200
+    assert sign_in(boss.site, "n" * 64, "p" * 12, new_password=PW)[1] == 200
     assert boss.make("n", new_password="p" * 256).status_code == 200
-    assert sign_in(boss.site, "n", "p" * 256)[1] == 200
+    assert sign_in(boss.site, "n", "p" * 256, new_password=PW)[1] == 200
     assert boss.make("empty").json()["places"] == 0 and boss.store.places_of("empty") == set()
 
 
@@ -231,7 +232,7 @@ def test_of_two_new_accounts_with_one_name_one_is_made(boss):
         return True
     made = at_once(4, make)
     assert sorted(made) == [False, False, False, True]
-    assert sign_in(boss.site, "new", f"{PW}{made.index(True)}")[1] == 200
+    assert sign_in(boss.site, "new", f"{PW}{made.index(True)}", new_password=PW)[1] == 200
 
 
 MEANWHILE = {"signed out everywhere": lambda boss: boss.store.logout_everywhere("admin"),
@@ -314,7 +315,8 @@ def test_a_shut_account_says_why_and_what_to_do(boss):
 def test_the_advice_can_be_typed_as_it_is(boss):
     limits = Limits(boss.store)
     for name in ("Ann Lee", "O'Hara; ls"):
-        limits.make(name, PW, [GATE], shown={GATE})
+        boss.store.set_user(name, PW, "viewer")  # a name like the second was allowed once
+        limits.change(name, [GATE], shown={GATE})
         words = {"add": ["add", name], "places": ["places", name, "--unlimited"]}
         boss.run("UPDATE users SET salt=x'00'")
         said = [shlex.split(x) for x in limits.trouble(name).split("`")[1::2]]
@@ -466,7 +468,7 @@ def test_the_command_makes_no_name_that_it_would_take_for_an_option(boss, monkey
         monkeypatch.setattr(sys, "argv", ["users", "add", "--db", boss.site.auth, "--core-db", "none", "--", name])
         monkeypatch.setattr(sys, "stdin", io.StringIO(PW + "3\n"))
         users.main()
-    with pytest.raises(SystemExit, match="must not begin with -"):
+    with pytest.raises(SystemExit, match="beginning with a letter or a digit"):
         add("-x")
     assert boss.store.password_of("-x") is None
     boss.store.set_user("-old", PW, "viewer")  # made before

@@ -26,6 +26,10 @@
       <label>Code from your authenticator app, or a recovery code <input name="code" autocomplete="one-time-code" maxlength="64" autocapitalize="off" spellcheck="false"></label>
       <p class="muted">Without the phone you need two recovery codes: one to sign in, and one more to make eight new ones. Then change to another phone.</p>
       <p class="clocknote bad" hidden></p></div>
+    <div id="loginnew" hidden>
+      <p>An admin gave you this password and knows it. Choose one of your own.</p>
+      <label>Your own password, at least 12 characters <input name="new_password" type="password" minlength="12" maxlength="256" autocomplete="new-password"></label>
+      <label>The same again <input id="loginnewagain" type="password" maxlength="256" autocomplete="new-password"></label></div>
     <button>Sign in</button> <button id="loginagain" type="button" class="quiet" hidden>Start again</button>
     <p id="loginerror" class="error" role="alert"></p>
   </form>
@@ -325,11 +329,12 @@
         <button type="button" id="delete" class="danger">Delete</button>
       </form>
       <p id="datamsg" class="muted" aria-live="polite"></p></div>
-    <div class="card admin" id="accountscard"><h2 id="accountstitle">Sign-in <span class="muted">(experimental)</span></h2>
+    <div class="card admin" id="accountscard"><h2 id="accountstitle">Sign-in and accounts <span class="muted">(experimental)</span></h2>
       <p class="muted">With a second step, signing in takes a code from an app on the phone as well as the password. Everybody turns it on alone,
-        with <b>Your sign-in</b> at the top of the page. If somebody lost the phone and the recovery codes, <b>Reset</b> takes it away again.</p>
+        with <b>Your sign-in</b> at the top of the page. If somebody lost the phone and the recovery codes, <b>Reset</b> takes it away again.
+        <b>Change...</b> gives somebody a new password or another role, signs the account out, or deletes it.</p>
       <div class="scroll"><table id="accounts" class="stack" aria-labelledby="accountstitle"></table></div>
-      <p><button id="accountnew" type="button" class="quiet">New account that sees only some places...</button> <span class="muted">Other accounts are made on the server.</span></p>
+      <p><button id="accountmake" type="button" class="quiet">New account...</button> <button id="accountnew" type="button" class="quiet">New account that sees only some places...</button></p>
       <form id="ruleform" class="row"><label>Who must have a second step <select name="rule"><option value="nobody">nobody: everybody chooses</option>
         <option value="admins">admins</option><option value="everyone">everyone</option></select></label><button>Change</button></form>
       <p id="accountsmsg" role="status"></p></div>
@@ -360,8 +365,10 @@
         <pre id="tokencurl"></pre>
         <p>If ca.crt is named there: it is the file secrets/ca.crt of the server. Copy it to where the script runs.</p></div></div>
     <div class="card admin"><h2>Audit log</h2><p id="chain"></p>
-      <p><label><input type="checkbox" id="auditraw"> Show the records as they are stored</label></p>
-      <div class="scroll tall"><table id="audit" class="stack"></table></div></div>
+      <p><label>Show <select id="auditabout"><option value="">all records</option><option value="changes">changes of accounts</option><option value="accounts">accounts and sign-ins</option></select></label>
+        <label><input type="checkbox" id="auditraw"> Show the records as they are stored</label></p>
+      <div class="scroll tall"><table id="audit" class="stack"></table></div>
+      <p><button id="auditolder" type="button" class="quiet" hidden>Older records</button> <span id="auditmsg" role="status"></span></p></div>
     <div class="card"><h2>Profile</h2><p id="lab"></p></div>
   </section>
 </main>
@@ -371,11 +378,23 @@
     <p id="stepsaid"></p>
     <p class="muted">With a second step, somebody who learns your password still cannot sign in. You need an authenticator app on your phone: any that shows a new
       6-digit number every 30 seconds. It works without a network. It does not protect you if you type the code into a page that only looks like this one.</p>
-    <p class="stepbuttons"><button id="stepon" type="button">Turn it on</button> <button id="stepcodesnew" type="button">New recovery codes</button>
+    <p class="stepbuttons"><button id="stepownpassword" type="button" class="quiet">Change your password</button> <button id="stepon" type="button">Turn it on</button> <button id="stepcodesnew" type="button">New recovery codes</button>
       <button id="stepphone" type="button" class="quiet">Change to another phone</button> <button id="stepoff" type="button" class="danger">Turn it off</button></p>
+  </div>
+  <div id="stepaccount" hidden>
+    <p id="accountsaid"></p>
+    <p class="stepbuttons"><button id="accountpassword" type="button">New password...</button> <button id="accountrole" type="button">Another role...</button>
+      <button id="accountsignout" type="button" class="quiet">Sign out everywhere...</button> <button id="accountdelete" type="button" class="danger">Delete the account...</button></p>
   </div>
   <form id="stepask" autocomplete="off" hidden>
     <p id="stepasktext"></p>
+    <div data-ask="name" hidden><label>Name to sign in with <input name="name" maxlength="64" autocapitalize="off" spellcheck="false" autocomplete="off"></label></div>
+    <div data-ask="role" hidden><label>Role <select name="role"><option>viewer</option><option>operator</option><option>admin</option></select></label>
+      <p id="stepasksees" class="muted"></p></div>
+    <div data-ask="who" hidden><label>User name <input name="username" readonly autocomplete="username"></label></div>
+    <div data-ask="fresh" hidden><label>New password, at least 12 characters <input name="new_password" type="password" minlength="12" maxlength="256" autocomplete="new-password"></label></div>
+    <div data-ask="again" hidden><label>The new password again <input name="again" type="password" maxlength="256" autocomplete="new-password"></label></div>
+    <div data-ask="show" hidden><p><label><input type="checkbox" id="stepaskshow"> Show the new password</label></p></div>
     <label>Your password <input name="password" type="password" maxlength="256" autocomplete="current-password" required></label>
     <label class="codefield" hidden>Code from your app, or a recovery code <input name="code" maxlength="64" autocomplete="one-time-code" autocapitalize="off" spellcheck="false"></label>
     <p class="clocknote bad" hidden></p>
@@ -446,6 +465,8 @@
 <script src="/static/countcheck.js"></script>
 <script src="/static/signin.js"></script>
 <script src="/static/accounts.js"></script>
+<script src="/static/people.js"></script>
+<script src="/static/audit.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

@@ -142,26 +142,43 @@ From then on, signing in asks for the password and then for the code. So do maki
 - **New phone:** **Your sign-in**, **Change to another phone**. It takes a code from the old one, or a recovery code.
   If you do not finish within 10 minutes, or close the window, the next try takes another code.
 - **Lost phone:** this takes **two recovery codes**. Sign in with one, and at once make **New recovery codes** with the other: you get eight, without the phone. Then **Change to another phone**
-  with one of the new ones. With fewer than two, another admin resets it (Admin, **Sign-in**, **Reset**):
+  with one of the new ones. With fewer than two, another admin resets it (Admin, **Sign-in and accounts**, **Reset**):
   be sure who asks. If there is no other admin: [on the server](DEPLOYMENT.md#lost-phone).
 - **Few codes left, or none on paper?** Make new ones (**Your sign-in**, **New recovery codes**). It takes one code: from the app, or a recovery code, also the last one.
 - **Sign out everywhere or Reset?** *Sign out everywhere* ends your sessions, for example after you used somebody else's computer. The phone's codes stay good. For a
   lost phone that is not enough: change to another phone, or have it reset. Both also sign out the other devices. API tokens go on working after each of
   them: an admin revokes them in Admin.
-- **"Somebody who knows your password entered wrong codes"**: if that was not you, have a new password set
-  [on the server](DEPLOYMENT.md#lost-phone).
+- **"Somebody who knows your password entered wrong codes"**: if that was not you, change your password at once
+  (**Your sign-in**, **Change your password**).
 - **You are asked for a code and never turned this on?** Somebody knows your password and did. Tell an admin: you need a new password **and** a reset, then turn on your own.
 - **Type a code only into the page you always use.** It does not protect you from a page that only looks like this one.
 
-An admin can ask it of every admin or of everyone: Admin, **Sign-in**. Turn on your own first. Those without one are signed out and set it up when
+An admin can ask it of every admin or of everyone: Admin, **Sign-in and accounts**. Turn on your own first. Those without one are signed out and set it up when
 they next sign in, so tell them at once: whoever knows the password first can do it.
 
+## Passwords and accounts
+Experimental. **Your own password:** **Your sign-in**, **Change your password**. Enter the new one twice, then the present one, and a code if you have a second step. Your other devices are signed out, and this one stays signed in. If the page says that it does not know whether the new one was saved, try the new one first. An admin's API tokens end with it.
+
+**You were given a password:** sign in with it, and the page asks for one of your own. Do that soon: until then the admin knows it too. If it is refused: did you already choose one of your own, and the page did not answer? Then sign in with that one. If not, somebody may have used it before you. Tell an admin.
+
+**You forgot it:** ask an admin. If you are the only one: [on the server](DEPLOYMENT.md#accounts-and-passwords-experimental), `users add` with your name.
+
+For an admin, under **Admin, Sign-in and accounts**. Each step asks for your own password, and a code if you have a second step, and is in the audit log.
+
+- **New account...**: name, role and a first password. Tell the person both, not through a channel that others read. Choose *viewer* unless more is needed. For somebody who is to see only some zones use the other button.
+- **Change...** beside a name: a new password, another role, *Sign out everywhere* for a lost device, *Delete the account*. Be sure who asks for a new password.
+- "Has not chosen a password yet" in the list: the person has not signed in since a password was given, or nobody gave one after `only-admin` on the server. If that takes long, ask, or delete the account.
+- Your own account is changed by another admin, except for the password. Have two admins.
+- Who did what: **Admin, Audit log**, *changes of accounts*, or *accounts and sign-ins* to see those too. **Older records** goes further back.
+- "This account was changed since you opened this": another admin was faster. Close, and look at the list again.
+- An admin's password was stolen: [what to do](DEPLOYMENT.md#after-an-admins-password-was-stolen).
+
 ## Let somebody see only some places
-Experimental, for an admin. In **Admin, Sign-in** press **Places...** beside a viewer, tick the zones and lines that this person may see, and confirm with your password. The person is signed out and
+Experimental, for an admin. In **Admin, Sign-in and accounts** press **Places...** beside a viewer, tick the zones and lines that this person may see, and confirm with your password. The person is signed out and
 sees only those at the next sign-in. For somebody new, use **New account that sees only some places**. A zone that is drawn later is hidden from them until you tick it.
 
 - When the zone editor says that a name is among somebody's places, that person will see whatever you draw under it. Use another name if they should not.
-- "Cannot sign in" in the list: open **Places...**, it says why and what to do on the server.
+- "Cannot sign in" in the list: open **Places...**, it says why. A new password under **Change...** lets the person in again, with the places that it has: look at them first.
 - What it does not hide, and the same with a command: [DEPLOYMENT.md](DEPLOYMENT.md#accounts-that-see-only-some-places-experimental).
 
 ## Give a tool read access

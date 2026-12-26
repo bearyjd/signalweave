@@ -96,7 +96,7 @@ def test_a_real_sensor_needs_the_password_and_a_simulated_one_does_not(core, app
     assert push(a, options={WX: "absent", CAM: "back"}).status_code == 403  # one real one among them is enough
 
 
-def test_a_refusal_does_not_say_which_part_was_wrong_and_guesses_are_limited_with_the_login(core, app):
+def test_a_refusal_does_not_say_which_part_was_wrong_and_guesses_are_limited_like_the_login(core, app):
     report(core)
     a, body = client(app, "admin"), {"options": {CAM: "front"}}
     answers = {(r.status_code, r.text) for r in (push(a, **body), push(a, **body, password="wrong"),
@@ -106,7 +106,9 @@ def test_a_refusal_does_not_say_which_part_was_wrong_and_guesses_are_limited_wit
     codes = [push(a, **body, password=f"guess {i}").status_code for i in range(auth_module.MAX_FAILURES + 1)]
     assert codes == [403] * (auth_module.MAX_FAILURES - 1) + [429, 429]  # one was wrong above
     assert push(a, **body, password=PW).status_code == 429 and not sent(core)
-    assert a.post("/api/login", json={"username": "admin", "password": PW}).status_code == 429
+    b = client(app, "admin")
+    assert b.get("/api/me").status_code == 200  # counted apart from sign-ins (ADR-0042, 14)
+    assert push(b, **body, password=PW).status_code == 429 and not sent(core)  # and a sign-in does not lift it
     failed = [d for _, k, d in core.audit_log() if k == "auth.confirm_failed"]
     assert len(failed) == auth_module.MAX_FAILURES and set(failed[0]) == {"user", "from"}
     assert "guess" not in json.dumps(core.audit_log()) and a.get("/api/me").status_code == 200
