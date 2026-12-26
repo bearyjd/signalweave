@@ -1012,14 +1012,18 @@
   `F1_silence_before_a_gap_is_never_grouped`); this predates saved alerts.
 - [x] Owner decision, 2026-12-23: alerts may leave the dashboard, only to addresses on the site's own network and off by default. Built: ADR-0028,
   `delivery.py`, docs/ALERTS.md (experimental).
-- [ ] Alert delivery: try it against a real Home Assistant and a phone; mail through a server on the network.
+- [x] Alert delivery and the MQTT states tried with a real Home Assistant 2026.12.3 (2026-12-26, `tests/homeassistant_smoke.py`, made-up data). Found and fixed: a retry that fell into
+  its start was lost (`BACK_S`); a Home Assistant started while core was off showed old states as new (`KEPT_S`); the example said "system : 1"; the MQTT settings had moved.
+- [ ] Alert delivery: a real phone; mail through a server on the network.
+- [ ] Alert delivery: a first try that falls into the start of Home Assistant is lost. A GET on the webhook would tell (405 if the id exists, 200 if not), and also a wrong id, but only for Home Assistant,
+  and it writes a warning into its log each time. Owner decision, because ADR-0028 lets core send nothing but the messages.
 - [ ] Alert delivery, rare cases left from the last review: if core's clock ran ahead when a rule was chosen and is corrected later, a late event of those
   minutes may not be sent; after a save whose follow-up request fails, the next save can be refused once; a save that hangs keeps the button
   disabled for the next person who signs in on that tab; a test is lost if the settings change while its connection fails.
 - [x] Coverage beside every count (ADR-0029, experimental): dashboard, `/api/history`, export rows, alert history, `cameras_now`, sent messages, walk
   test, `/api/rf`, rain comparison, Home Assistant, `/metrics`. `tests/test_coverage_agree.py` checks that they say the same of the same time.
-- [ ] Coverage: try it with a running Home Assistant (the state *unknown*, `expire_after` with retained messages after a restart of Home Assistant), a real
-  outage and a Pi; measure the alert poll there (32 ms for the word alone on a loaded workstation, 4 cameras, 90 days, 20,000 audit records, so it is kept 30 s).
+- [x] Coverage tried with a running Home Assistant: the state *unknown*, `expire_after`, and retained messages after a restart of Home Assistant.
+- [ ] Coverage: try it with a real outage and a Pi; measure the alert poll there (32 ms for the word alone on a loaded workstation, 4 cameras, 90 days, 20,000 audit records, so it is kept 30 s).
 - [ ] Coverage: a sensor that is no camera (weather, radio, door) cannot be marked as removed. It counts as silent in the history until its reports expire or
   its node is forgotten.
 - [ ] Alert history: from when on problems can be read back (`readable_from` in `problems.py`) still goes by the oldest report left of any node after a change of
@@ -1120,7 +1124,8 @@
 ### Read-only API tokens (2026-12-24, branch `feat/api-tokens`, experimental, ADR-0033)
 - [x] Tokens that only read, on 16 routes: `tokens.py`, `static/signin.js`, `/api/tokens`, two commands in `signalweave_api.users`. `tests/test_api_tokens.py`
   walks every route the API has; the browser part is in `tests/dashboard_smoke.py` (`SW_WRITE_TESTS=1`).
-- [ ] Try one with a real tool: Home Assistant (a REST sensor), Grafana.
+- [x] Tried with a real tool: a REST sensor of Home Assistant 2026.12.3 (docs/DEPLOYMENT.md). It cannot check our certificate.
+- [ ] Try one with Grafana.
 - [ ] Look at which address the audit log gets behind rootless podman. If it is always the gateway's, the limit of 5 addresses says nothing.
 - [ ] The copy button and the box with the new token on a real phone.
 - [x] Second step at sign-in, the other half of ROADMAP item 8: below.

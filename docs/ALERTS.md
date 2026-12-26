@@ -36,14 +36,25 @@ actions:
       title: SignalWeave
       message: >-
         {% if trigger.json.test %}This is a test.{% endif %}
-        {% for a in trigger.json.alerts %}{{ a.type | default(a.kind) }}
-        {{ a.zones | default([]) | join(', ') }}: {{ a.count }}{{ ' (simulated)' if a.simulated else '' }}.
+        {% for a in trigger.json.alerts %}
+        {% if a.kind == 'storage' %}The server cannot store events
+        {%- elif a.kind == 'system' %}{{ 'Problems' if a.error else 'Warnings' }} under Needs attention: {{ a.count }}
+        {%- else %}{{ a.type | replace('vision.', '') | replace('.', ' ') | capitalize }}
+        {{- ' in ' ~ a.zones | join(', ') if a.zones }}: {{ a.count }}{% endif %}
+        {%- if a.simulated %} (simulated){% endif %}.
         {% if a.coverage | default('watched') != 'watched' %}There may have been more.{% endif %}
         {% endfor %}
 ```
 
-Address: `http://<home-assistant>:8123/api/webhook/a-long-random-id`, format **JSON**, no token. Home Assistant answers "OK" also for a webhook
-id that does not exist, so a wrong id looks like success here.
+Address: `http://<home-assistant>:8123/api/webhook/a-long-random-id`, format **JSON**, no token.
+
+- **For the phone:** install the Home Assistant app on it, sign in and allow notifications. `notify.notify` reaches the phones with the app; for one phone take
+  `notify.mobile_app_<its name>`. As long as there is no phone, the automation runs, sends nothing and reports no error.
+- **A wrong webhook id looks like success here**, because Home Assistant answers "OK" also for an id that does not exist. To check it, open the address in a browser
+  on your network: error 405 means that the id exists, an empty page without an error that it does not.
+- **While Home Assistant starts** it also answers "OK" and drops the message, until all of it has started (13 seconds with nothing in it, longer in a house). If core found it off, it therefore
+  waits 2 minutes from when it is back before it sends. A message that core first tries in those seconds is lost: it is in the alert history only.
+- Nothing is sent when a problem is over. The [MQTT states](DEPLOYMENT.md#home-assistant) show that.
 
 ### ntfy
 Address: `http://<ntfy>:<port>/<topic>`, format **Text**, and the access token if the topic is protected. On iPhones, a self-hosted ntfy
@@ -86,8 +97,8 @@ deleting events, ending a consent or masking a zone does not reach a message tha
   the alert history.
 - Activity in a new or renamed zone is not sent until the camera has reported the zone for about 2 hours, because until then it could
   be masked. What happened in that time may never be sent; it is in the alert history.
-- If the receiver fails, core tries again after 30 seconds and then with longer pauses, up to 10 minutes. After 3 failures
-  operators see it under **Worth a look**.
+- If the receiver fails, core tries again after 30 seconds and then with longer pauses, up to 10 minutes. If it did not answer at all, core first only
+  connects, and sends 2 minutes after that worked. After 3 failures operators see it under **Worth a look**.
 
 **A server that is off sends nothing. Silence does not mean that all is well.** Nor does it if a camera is off: only a message that is sent says
 whether anybody was watching, so send a rule about system problems too. Let something else watch the server, for example a
@@ -118,5 +129,12 @@ self-hosted ntfy (in the server's container network, and on a port of the same c
 machine arrived. A chosen rule arrived at ntfy with no dashboard open, about 30 seconds after sending was switched on. The dashboard's own address, the
 broker, an address on the internet and an unknown name were refused.
 
-Not tried: the words about whether anybody was watching with any receiver but the one in the automated tests, Home Assistant (the example above follows its [documentation](https://www.home-assistant.io/triggers/webhook/)), a phone,
-`https` outside the automated tests, and PostgreSQL outside them.
+On 2026-12-26, with **Home Assistant 2026.12.3** in a container without internet, simulated events, and core run from the source on the same computer (`tests/homeassistant_smoke.py`
+repeats it). The automation above was used as it is written. In place of a phone there was a stand-in, registered as the app does it, that showed what Home Assistant would hand to the push service:
+- The test button, an arrival (with the dashboard ended) and a problem came through. Home Assistant recorded that the automation ran.
+- For a camera that had failed meanwhile the message said that there may have been more.
+- In quiet hours nothing came. When they ended, the problem that still stood did, and the activity did not.
+- With a wrong id the page said that it was accepted, and nothing came.
+- After Home Assistant was off, the message that had waited came, although core's next try fell into its start. Before that day's correction it was lost.
+
+Not tried: **a real phone**, the way through Google's or Apple's service, Home Assistant OS or another computer, `https` outside the automated tests, and PostgreSQL outside them.

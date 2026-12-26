@@ -26,7 +26,7 @@ checks, trials and offline recovery.
 | Camera detection (YOLOX-nano), zones, tracking | Video files, one sample image, one USB webcam (**one person counted live, one trial**) |
 | SDR aggregate spectrum | **Experimental** on one xA9. The original mismatched stack produced held blocks and overflow flags. [Matched measurements](research/overnight/20261221-radio-comparison/README.md) |
 | GPS through `gpsd` | **Hardware-dependent**. Local gpsd reported no fix. Reference accuracy is unmeasured. |
-| Home Assistant discovery, Prometheus, separate server and edge stacks | Tested once on one host with synthetic data |
+| Home Assistant discovery, Prometheus, separate server and edge stacks | Tested on one host with synthetic data |
 | Raspberry Pi 5 | A simulated edge (not in a container) delivered to a server over the LAN, through broker stops and an edge kill |
 | CI on GitHub: lint, tests, Docker stack smoke tests, amd64 and arm64 (QEMU) image builds | Passed once on 2026-12-16; nothing run from the arm64 image |
 | Container stacks across two physical hosts, Docker on a real host of your own | **Untried** |

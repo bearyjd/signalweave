@@ -77,6 +77,8 @@
 - Without internet, for real: `tests/offline_smoke.sh` (podman, no sudo, about 5 minutes; needs a clean commit, slirp4netns, nft and `PY=` with venv).
   Makes three bundles from the last commit (downloads), then installs, updates, goes back and restores in a network namespace that counts what tries to
   leave; own podman stores in `TMPDIR` (5 GB), no port of the machine. Run it after changing the bundle, `--bundle`, or what a start may download.
+- With a real Home Assistant (podman, no sudo; pulls 2.6 GB into a store of its own below `TMPDIR`): `.venv/bin/python tests/homeassistant_smoke.py` (about 25 minutes, `--no-wait` about 11;
+  ports 28511-28513). It takes the examples from docs/ALERTS.md and docs/DEPLOYMENT.md. Run it after changing those, `delivery.py`, `homeassistant.py` or the broker's configuration, and with a new Home Assistant (`HA_IMAGE`).
 - Isolated plugins: `tests/container_plugin_smoke.sh` and, for the full TLS stack, `tests/compose_plugin_smoke.sh`
   (podman, ports 28401/28402). Run them after changing `signalweave_sdk/sandbox.py`, `child.py`, `isolated.py` or the image.
 
