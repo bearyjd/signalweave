@@ -1221,6 +1221,18 @@ def test_a_test_whose_result_could_not_be_stored_is_sent_once_and_told_later(sit
     assert len(site.sent) == 1 and not report["testing"] and report["result"]["test"]
 
 
+def test_what_is_due_is_noted_in_the_look_that_reaches_the_receiver(site):
+    """Core can be stopped before the next one."""
+    due(site)
+    site.answer = ("connection", None)
+    site.after()
+    site.answer = (None, 200)
+    site.after(minutes=1)
+    assert site.sender._reached
+    since, end = delivery._load(site.core, delivery.DELIVERY_STATE_KEY)["kept"]
+    assert (since, end) == (format_ts(site.now - timedelta(hours=24)), format_ts(site.now + timedelta(hours=24)))
+
+
 def test_a_store_that_takes_nothing_does_not_hold_up_an_alert_that_waited(site, monkeypatch, caplog):
     """Locked by another program, for example: core can read, and no fault is known yet."""
     due(site)
