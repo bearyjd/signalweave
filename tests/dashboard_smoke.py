@@ -4462,6 +4462,7 @@ def manage_accounts(page, tab) -> None:
     expect(theirs.locator("#stepoff")).to_be_visible()
     tab("Overview")
     tab("Admin")
+    expect(row.locator("td.good")).to_have_text("on")  # the list as it is now
     change("#accountpassword")
     check("accounts: the question says that the second step stays", "It keeps its second step" in form.inner_text())
     form.locator("input[name=new_password]").fill(given)
