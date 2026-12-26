@@ -85,10 +85,10 @@ purge() {
   local p c n v
   for p in $SRV $EDG; do
     for c in $($ENGINE ps -aq --filter "label=com.docker.compose.project=$p" 2>/dev/null || true); do
-      $ENGINE rm -f "$c" >/dev/null 2>&1 || true
+      $ENGINE rm -f -v "$c" >/dev/null 2>&1 || true
     done
     for c in $($ENGINE ps -a --format '{{.Names}}' 2>/dev/null || true); do
-      case "$c" in "$p"_*|"$p"-*) $ENGINE rm -f "$c" >/dev/null 2>&1 || true ;; esac
+      case "$c" in "$p"_*|"$p"-*) $ENGINE rm -f -v "$c" >/dev/null 2>&1 || true ;; esac
     done
     for c in $($ENGINE pod ls --format '{{.Name}}' 2>/dev/null || true); do
       case "$c" in "pod_$p"|"pod_$p"_*|"$p"_*) $ENGINE pod rm -f "$c" >/dev/null 2>&1 || true ;; esac
@@ -761,7 +761,7 @@ case "$v" in
   taken:*) ok "negative control: against a broker WITHOUT use_username_as_clientid the same probe reports the takeover ($v)" ;;
   *) die "negative control failed: the takeover probe did not detect a takeover on a broker without the option ($v)" ;;
 esac
-$ENGINE rm -f "$SRV-negctl-mqtt" >/dev/null 2>&1 || true
+$ENGINE rm -f -v "$SRV-negctl-mqtt" >/dev/null 2>&1 || true
 $ENGINE network rm -f "${SRV}_negctl" >/dev/null 2>&1 || true
 settled "after takeover probes"
 

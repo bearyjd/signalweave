@@ -68,7 +68,7 @@ purge() {
   if [ -n "$tmp" ]; then
     edgebad down -v >/dev/null 2>&1; edge down -v >/dev/null 2>&1; server down -v >/dev/null 2>&1
   fi
-  for c in $(mine $ENGINE ps -a --format '{{.Names}}'); do $ENGINE rm -f -t 0 "$c" >/dev/null 2>&1; done
+  for c in $(mine $ENGINE ps -a --format '{{.Names}}'); do $ENGINE rm -f -v -t 0 "$c" >/dev/null 2>&1; done
   for p in $(mine $ENGINE pod ls --format '{{.Name}}'); do $ENGINE pod rm -f "$p" >/dev/null 2>&1; done
   for n in $(mine $ENGINE network ls --format '{{.Name}}'); do $ENGINE network rm -f "$n" >/dev/null 2>&1; done
   for v in $(mine $ENGINE volume ls --format '{{.Name}}'); do $ENGINE volume rm -f "$v" >/dev/null 2>&1; done
@@ -299,7 +299,7 @@ else
   cross=$(ctl_run $PFX-ctl2)
   case "$cross" in open) ISOLATED=0;; closed:*) ISOLATED=1; ok "runtime isolates separate networks (control: $cross)";; *) bad "isolation control gave '$cross'";; esac
 fi
-$ENGINE rm -f -t 0 $PFX-ctl-listener >/dev/null 2>&1; $ENGINE network rm $PFX-ctl1 $PFX-ctl2 >/dev/null 2>&1
+$ENGINE rm -f -v -t 0 $PFX-ctl-listener >/dev/null 2>&1; $ENGINE network rm $PFX-ctl1 $PFX-ctl2 >/dev/null 2>&1
 mq_ip=$(ip_of "$SM") api_ip=$(ip_of "$SA")
 # Only ports that really listen are meaningful to probe (core listens on nothing; other ports are closed anyway).
 # Positive control from the server side first, then the edge must NOT reach the same address.
@@ -649,7 +649,7 @@ else
   else
     bad "negative control: no takeover observed on the scratch broker (node-x disc='$TK_XD'): the takeover assertion is blind"
   fi
-  $ENGINE rm -f -t 0 $NEGB >/dev/null 2>&1; $ENGINE volume rm -f $PFX-negdata >/dev/null 2>&1
+  $ENGINE rm -f -v -t 0 $NEGB >/dev/null 2>&1; $ENGINE volume rm -f $PFX-negdata >/dev/null 2>&1
 fi
 PX=()
 

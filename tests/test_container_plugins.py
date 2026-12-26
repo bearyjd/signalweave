@@ -129,7 +129,7 @@ def test_events_flow_and_layers_are_attested(engine):
         a.stop()
     seen = calls(log)
     assert seen[0][0] == "info" and any(c[0] == "run" for c in seen)
-    assert any(c[0] == "rm" and c[1:3] == ["-f", "-t"] for c in seen)  # stop removes the container by name
+    assert any(c[0] == "rm" and c[1:4] == ["-f", "-v", "-t"] for c in seen)  # stop removes the container by name
 
 
 def test_limits_not_enforced_is_reported_and_can_be_required(engine):
@@ -194,7 +194,7 @@ def test_start_sweeps_only_this_sensors_leftover_containers(engine, tmp_path, mo
     ps = next(c for c in seen if c[0] == "ps")
     assert "label=signalweave.plugin=1" in ps and f"label=signalweave.owner={a._owner}" in ps
     rm = next(c for c in seen if c[0] == "rm" and "aaa111" in c)
-    assert rm[-2:] == ["aaa111", "bbb222"]
+    assert rm[-2:] == ["aaa111", "bbb222"] and "-v" in rm
     assert seen.index(ps) < seen.index(rm)
     # another sensor, or another node, has another owner id: its containers are not matched
     other = IsolatedAdapter("n-other", "n", dict(a.config))
@@ -233,4 +233,4 @@ def test_failed_removal_is_retried_a_bounded_number_of_times(engine, monkeypatch
     b.start()
     b.stop()
     assert len([c for c in calls(log) if c[0] == "rm" and "-t" in c]) == isolated.RM_ATTEMPTS
-    assert "giving up" in caplog.text and "podman rm -f" in caplog.text
+    assert "giving up" in caplog.text and "podman rm -f -v" in caplog.text

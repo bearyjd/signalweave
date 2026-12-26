@@ -12,6 +12,7 @@ services:
       # rootless containers and denies config/persistence anywhere else.
       - ./infrastructure/docker/mosquitto.conf:/etc/mosquitto/mosquitto.conf:ro
       - mqtt-data:/var/lib/mosquitto
+    tmpfs: ["/mosquitto/data", "/mosquitto/log"]   # unused, but a VOLUME of the image: compose.secure.yml says why
     command: ["/usr/sbin/mosquitto", "-c", "/etc/mosquitto/mosquitto.conf"]
     healthcheck:
       test: ["CMD-SHELL", "mosquitto_sub -h localhost -t '$$SYS/broker/uptime' -C 1 -W 3 || exit 1"]

@@ -23,9 +23,12 @@
 #   own tries       each has a goal of its own, a fixed number or bound, and a time; a packet or question too many fails.
 #   every event     what a node was ever told is stored is on the server, last of all after the nodes have stopped.
 #   every service   runs, was never started again by podman, and passes a health check made at that moment, at each step.
+#   no volume       no anonymous one at each step, on the servers and the nodes, nor when their containers are gone.
 #   nothing behind  no process and no file of this script is left.
 #
-# Not shown by this: a real Raspberry Pi, a real closed network, or a computer whose own programs come without internet.
+# Not shown by this: a packet that something else sends to the goal of a container's try within the seconds of that try (up
+# to 6 are allowed there, and slirp4netns sends them all for the container), a real Raspberry Pi, a real closed network, or
+# a computer whose own programs come without internet.
 # What a container tries to reach on its own podman network and fails there is not seen either.
 #
 # Usage: tests/offline_smoke.sh      (as an ordinary user, no sudo; about 5 minutes; amd64, 5 GB in TMPDIR)
@@ -66,6 +69,7 @@ if [ "${1:-}" != --cut-off ]; then
   base=$(readlink -f "${TMPDIR:-/tmp}") || die "TMPDIR is no folder"
   case $base/ in /run/*|/dev/*|/proc/*|/sys/*) 
     die "TMPDIR is $base: it has to be elsewhere, because the part without a network does not see that folder";; esac
+  [[ $base =~ ^[A-Za-z0-9/._+-]+$ ]] || die "TMPDIR is $base: use a path without spaces and special characters"
   W=$(mktemp -d "$base/sw-offline.XXXXXX")
   apart() { local home=$1; shift; env -i "${SYS[@]}" HOME="$W/$home" XDG_RUNTIME_DIR="$W/$home/run" TMPDIR="$W/tmp" "$@"; }
   launcher=
@@ -259,8 +263,10 @@ for events in sorted(log.glob("broker-*")):
         if starts and since:
             stops.append([events.name[7:], since, at, 0])
         running, since = event["ID"] if starts else None, None if starts else at
+    gone = log / f"gone-{events.name[7:]}"
+    if gone.exists() and not since:  # else a question while it ran would pass as one of its last stop
+        sys.exit(f"podman's record of the broker on {events.name} does not end with its end")
     if since:  # until its containers were taken away, or now
-        gone = log / f"gone-{events.name[7:]}"
         stops.append([events.name[7:], since, float(gone.read_text()) if gone.exists() else time.time(), 0])
 left = [f"{n} packets to {goal}" for goal, n in to.items() if goal not in meant]
 if rest := tried - sum(to.values()):
@@ -359,6 +365,9 @@ confirmed() {  # what the nodes were told is stored, kept over the whole run: a 
     fi
     python3 -c "import json,sys;[print(i) for i, outcome, sent in json.load(sys.stdin) if sent and outcome in ('accepted', 'duplicate')]" \
       < "$W/log/sent-$n" >> "$W/log/told-$n" || return 1
+    on nodes podman logs "$(cid nodes "$P-$n" edge)" > "$W/log/said-$n" 2>&1 || return 1
+    # what was confirmed out of memory is not in the queue, so nothing here would compare it
+    ! grep "new events are held in memory" "$W/log/said-$n" || die "the node $n could not write its queue"
     sort -u -o "$W/log/told-$n" "$W/log/told-$n"
   done
 }
@@ -375,6 +384,13 @@ for node in nodes:
     bad |= not told or bool(told - there)
 sys.exit(bad)
 PY
+}
+no_volumes() {  # <when> <computer>...: a container has no volume but those with a name, so none stays behind either
+  local when=$1 home found; shift
+  for home in "$@"; do
+    found=$(on "$home" podman volume ls --format '{{if .Anonymous}}{{.Name}}{{end}}') || die "podman volume ls failed"
+    [ -z "$found" ] || die "$when: anonymous volumes on $home: $found"
+  done
 }
 stop_nodes() {
   local n
@@ -400,7 +416,7 @@ all_there() {  # <when>: each node makes something new and is told that it is st
     [ $SECONDS -lt $end ] || die "$1: nothing that $old made since $since is stored and confirmed"
     sleep 2
   done
-  nodes_run "$1"; up_is "${is[@]}"; compare "$1"; nothing_left "$1"; ok "$1: $(cat "$W/log/compared")nothing tried to leave"
+  nodes_run "$1"; up_is "${is[@]}"; compare "$1"; no_volumes "$1" $now nodes; nothing_left "$1"; ok "$1: $(cat "$W/log/compared")nothing tried to leave"
 }
 node() {  # <name> <command of compose>: a node on another computer, with what an install gives it
   local name=$1 keys=$W/nodes/$1; shift
@@ -451,9 +467,9 @@ off() {  # <computer>: everything of it ends. A mere `podman ps` afterwards woul
   # with 0 (10 of 45 tries with three plain containers; in a run of this script it was the broker). So look, and repeat.
   local rest; for _ in {1..5}; do
     # It can also stop at a mount that is still in use ("directory not empty", seen on GitHub). What counts is what is left.
-    on "$1" podman rm -f -a -t 5 > /dev/null || echo "  podman rm -f -a on $1 ended with an error"
+    on "$1" podman rm -f -a -t 5 > /dev/null || echo "  podman rm -f -a on $1 ended with an error"   # without -v, which would hide volumes
     rest=$(on "$1" podman ps -a -q) || die "podman does not say what is left on $1"
-    [ -n "$rest" ] || return 0
+    [ -n "$rest" ] || { no_volumes "without its containers" "$1"; return 0; }
     sleep 1
     echo "  podman rm -f -a left on $1: $rest"
   done
@@ -523,6 +539,7 @@ ok "every kind of try is counted, with where it went"
 
 step "nodes"
 get "$A" "$W/nodes/signalweave"
+grep -q "new events are held in memory" "$W/nodes/signalweave/apps/edge/signalweave_edge/spool.py" || die "the words that \`confirmed\` looks for are gone"
 sed -i -E 's/^id = "(gps|wx)"$/&\nperiod_s = 3/' "$W/nodes/signalweave/infrastructure/docker/edge.toml"  # else one a minute
 on server podman save -q "$image" | on nodes podman load -q >/dev/null
 nodes=(porch); node porch up -d --no-build; all_there "a simulated node sends"

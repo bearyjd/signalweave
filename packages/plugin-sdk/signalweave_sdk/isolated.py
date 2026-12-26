@@ -459,18 +459,20 @@ class IsolatedAdapter(SensorAdapter):
             ids = [i for i in ps.stdout.split() if re.fullmatch(r"[0-9a-f]{6,64}", i)] if ps.returncode == 0 else []
             if ids:
                 log.warning("%s: removing %d plugin container(s) left by an earlier edge", self.sensor_id, len(ids))
-                subprocess.run([eng, "rm", "-f", "-t", "0", "--ignore", *ids], stdin=subprocess.DEVNULL,  # noqa: S603
-                               capture_output=True, timeout=RM_TIMEOUT_S)
+                subprocess.run([eng, "rm", "-f", "-v", "-t", "0", "--ignore", *ids],  # noqa: S603
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=RM_TIMEOUT_S)
         except (OSError, subprocess.SubprocessError):
             log.warning("%s: the sweep for leftover plugin containers failed", self.sensor_id)
 
     def _rm_container(self, name: str) -> None:
-        """`rm -f` by name, tried up to RM_ATTEMPTS times; says so when it never worked."""
+        """`rm -f` by name, tried up to RM_ATTEMPTS times; says so when it never worked. `-v`: the anonymous volume of
+        the image goes too, which podman leaves behind otherwise, also after `run --rm`."""
         eng = self._engine_path or self.engine
         for attempt in range(1, RM_ATTEMPTS + 1):
             try:
-                rm = subprocess.run([eng, "rm", "-f", "-t", "0", "--ignore", name], stdin=subprocess.DEVNULL,  # noqa: S603
-                                    capture_output=True, timeout=RM_TIMEOUT_S, start_new_session=True)
+                rm = subprocess.run([eng, "rm", "-f", "-v", "-t", "0", "--ignore", name],  # noqa: S603
+                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=RM_TIMEOUT_S,
+                                    start_new_session=True)
                 ok = rm.returncode == 0
             except (OSError, subprocess.SubprocessError):
                 ok = False
@@ -481,7 +483,7 @@ class IsolatedAdapter(SensorAdapter):
             log.warning("plugin container %s could not be removed (attempt %d of %d)", name, attempt, RM_ATTEMPTS)
             if attempt < RM_ATTEMPTS:
                 time.sleep(RM_RETRY_DELAY_S)
-        log.error("giving up on plugin container %s after %d attempts: remove it with `podman rm -f %s`; the next "
+        log.error("giving up on plugin container %s after %d attempts: remove it with `podman rm -f -v %s`; the next "
                   "start of this sensor also sweeps it", name, RM_ATTEMPTS, name)
 
     def _remove_container(self, wait: bool) -> None:

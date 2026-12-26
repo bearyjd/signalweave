@@ -79,7 +79,7 @@ leftovers() {
 }
 purge_prefix() {  # remove everything carrying our prefix, nothing else
   for p in $(mine pods); do $ENGINE pod rm -f "$p" >/dev/null 2>&1; done
-  for c in $(mine containers); do $ENGINE rm -f "$c" >/dev/null 2>&1; done
+  for c in $(mine containers); do $ENGINE rm -f -v "$c" >/dev/null 2>&1; done
   for n in $(mine networks); do $ENGINE network rm "$n" >/dev/null 2>&1; done
   for v in $(mine volumes); do $ENGINE volume rm -f "$v" >/dev/null 2>&1; done
 }
@@ -650,7 +650,7 @@ if [ "${SW_NEGCTL:-0}" = 1 ]; then
   nd=$(pval negctl takeover_x_disconnects)
   { isnum "$nd" && [ "$nd" -ge 1 ]; } && ok "negative control: WITHOUT the option the takeover probe reports a takeover (victim disconnected $nd x), so the assertion can fail" \
     || bad "negative control: the probe did not detect a takeover on a broker without the option (disconnects='$nd')"
-  $ENGINE rm -f "$PFX-negctl-broker" >/dev/null 2>&1
+  $ENGINE rm -f -v "$PFX-negctl-broker" >/dev/null 2>&1
 fi
 
 echo
