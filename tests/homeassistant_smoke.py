@@ -6,7 +6,7 @@
 Not collected by pytest. It needs podman, slirp4netns, openssl, `ip`, `unshare` and a Python with the project's packages
 (paho-mqtt, fastapi, uvicorn). It downloads two images (Home Assistant, 2.6 GB on disk, and the broker), both pinned by
 digest, into a podman store of its own below TMPDIR; SW_IMAGE_STORE names a store that has them already (it is only
-read). The machine's own podman is not used. About 11 minutes, and 15 more for what takes its time (a problem ends 10
+read). The machine's own podman is not used. About 11 minutes, and 17 more for what takes its time (a problem ends 10
 minutes after its cause, the states 10 minutes after core); `--no-wait` leaves that out and says so. Not across
 midnight UTC. SW_KEEP_LOGS=<folder>: the logs are copied there.
 
@@ -33,6 +33,7 @@ import os
 import re
 import shutil
 import signal
+import sqlite3
 import ssl
 import subprocess
 import sys
@@ -43,6 +44,7 @@ import traceback
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -80,7 +82,8 @@ def inside(folder: Path) -> None:
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             with (folder / "pushed").open("a") as log:
-                log.write(json.dumps({"title": body.get("title"), "message": body["message"]}) + "\n")
+                log.write(json.dumps({"at": time.time(), "title": body.get("title"),
+                                      "message": body["message"]}) + "\n")
             answer = b"{}"
             self.send_response(201)
             self.send_header("Content-Type", "application/json")
@@ -110,7 +113,11 @@ def tell(text: str) -> None:
 
 class Checks:
     def __init__(self):
-        self.good, self.bad, self.began = 0, [], time.monotonic()
+        self.good, self.bad, self.not_run, self.began = 0, [], [], time.monotonic()
+
+    def skip(self, text: str, why: str) -> None:
+        self.not_run.append(text)
+        tell(f"NOT RUN: {text} [{why}]")
 
     def step(self, text: str) -> None:
         tell(f"\n== {text} ({time.monotonic() - self.began:.0f} s)")
@@ -363,6 +370,13 @@ class Trial:
     def last_run(self) -> str | None:
         return self.states()["automation.signalweave_alert"]["attributes"]["last_triggered"]
 
+    def came_back(self) -> float | None:
+        """When core found the receiver taking connections again, from what it stores of the wait."""
+        with closing(sqlite3.connect(f"file:{self.db}?mode=ro", uri=True, timeout=5)) as db:
+            row = db.execute("SELECT value FROM settings WHERE key='alert_delivery_state'").fetchone()
+        back = row and json.loads(row[0]).get("back")
+        return datetime.fromisoformat(back["at"]).timestamp() if back else None
+
     def next_push(self, seconds: float) -> str | None:
         """The message that comes within this time, else None."""
         got = until(lambda: self.pushed()[self.read:], seconds)
@@ -370,6 +384,18 @@ class Trial:
             return None
         self.read += 1
         return got[0]["message"]
+
+    def automation(self, name: str, doc: str, after: str) -> None:
+        """Take one from a guide, as the editor of the page does."""
+        self.ha_ask(f"/api/config/automation/config/{name}", json.loads(self.podman(
+            "exec", "-i", "ha", "python3", "-c",
+            "import json, sys, yaml; print(json.dumps(yaml.safe_load(sys.stdin)))", input=self.block(doc, after))))
+
+    def has_value(self) -> str:
+        """The condition of docs/DEPLOYMENT.md for an automation that acts on presence, as Home Assistant sees it."""
+        text = (ROOT / "docs/DEPLOYMENT.md").read_text()
+        template = re.search(r"condition \(template\): `(.*?)`", text)[1]
+        return str(self.ha_ask("/api/template", {"template": template}))
 
     def block(self, doc: str, after: str) -> str:
         """The first yaml block of a guide below a line that begins with `after`."""
@@ -532,10 +558,7 @@ def mqtt_states(t: Trial) -> None:
 def webhook(t: Trial) -> None:
     check = t.check
     check.step("the webhook of docs/ALERTS.md: the test button")
-    automation = json.loads(t.podman("exec", "-i", "ha", "python3", "-c",
-                                     "import json, sys, yaml; print(json.dumps(yaml.safe_load(sys.stdin)))",
-                                     input=t.block("docs/ALERTS.md", "### Home Assistant")))
-    t.ha_ask("/api/config/automation/config/trial", automation)  # what the editor of the page does
+    t.automation("trial", "docs/ALERTS.md", "### Home Assistant")
     entity = until(lambda: t.states().get("automation.signalweave_alert"), 20)
     check(entity and entity["state"] == "on", "Home Assistant takes the automation as it is written")
     t.address(WEBHOOK)
@@ -645,7 +668,7 @@ def webhook(t: Trial) -> None:
     ago = (datetime.now(timezone.utc) - datetime.fromisoformat(got["result"]["at"])).total_seconds()
     time.sleep(max(0.0, 60 - 5 - ago))
     t.podman("start", "ha")
-    began, answers, ready = time.monotonic(), [], None
+    began, wall, answers, ready, connected = time.monotonic(), time.time(), [], None, None
     while time.monotonic() - began < 120 and (ready is None or answers[-1][0] < ready + 5):
         if ready is None and t.running():
             ready = time.monotonic() - began
@@ -654,9 +677,11 @@ def webhook(t: Trial) -> None:
         except OSError:
             status = None
         answers.append((time.monotonic() - began, status))
+        connected = connected or t.came_back()
         time.sleep(0.2)
     first = next((at for at, status in answers if status == 200), 0)
-    accepted = sum(status == 200 for _, status in answers)
+    took = [at for at, status in answers if status == 200]
+    accepted = len(took)
     time.sleep(1)
     ran = int(float(t.states()["counter.probe"]["state"]))
     check(ran, "started again it takes messages", f"started after {ready or 0:.0f} s")
@@ -664,9 +689,19 @@ def webhook(t: Trial) -> None:
          "tries were lost")
     back = until(lambda: (x := t.ours()) and all(x.get(k) == v for k, v in before.items()), 20)
     check(back, "after its start the states are back at once (retained messages)")
+    connected = connected or until(t.came_back, 60)
     message = t.next_push(240)
-    check(message is not None and "in Porch: 1 (simulated)." in message,
-          "the message that waited arrives, although a try came during the start", message)
+    check(message is not None and "in Porch: 1 (simulated)." in message, "the message that waited arrives", message)
+    what = "core connected during the start, when a message would have been lost, and waited 2 minutes"
+    # the probes run in order, so the ones that were dropped are the first
+    lost = took[accepted - ran - 1] if accepted > ran else 0
+    if not connected or not first <= connected - wall <= lost:
+        check.skip(what, f"messages were lost from {first:.1f} to {lost:.1f} s after the start; core connected at "
+                         f"{connected and round(connected - wall, 1)}")
+    elif message is not None:
+        waited = t.pushed()[t.read - 1]["at"] - connected
+        check(118 <= waited < 140, what,
+              f"connected {connected - wall:.1f} s after the start, sent {waited:.0f} s later")
 
 
 def api_token(t: Trial) -> None:
@@ -695,6 +730,10 @@ def core_away(t: Trial) -> None:
     check = t.check
     check.step("core stopped for more than 10 minutes")
     states = t.ours()
+    t.automation("silent", "docs/DEPLOYMENT.md", "### Presence does not end by itself")
+    check(until(lambda: t.states().get("automation.signalweave_is_silent", {}).get("state") == "on", 20),
+          "Home Assistant takes the automation for a silent core as it is written")
+    check(t.has_value() == "True", "the condition for presence holds while core runs", t.has_value())
     t.stop("core")
     stopped = time.monotonic()
     ours = [k for k in states if k != "trial_one_home"]
@@ -703,6 +742,9 @@ def core_away(t: Trial) -> None:
     gone = until(lambda: (x := t.ours()) and all(x[k] == "unavailable" for k in ours), 180, 2)
     check(gone, f"{(time.monotonic() - stopped) / 60:.1f} minutes after core stopped all are unavailable", t.ours())
     check(t.ours()["trial_one_home"] == "on", "but presence stays as it was")
+    check(t.has_value() == "False", "the condition for presence no longer holds", t.has_value())
+    message = t.next_push(150)
+    check(message is not None and "Presence may be out of date" in message, "and the automation says so", message)
     t.podman("rm", "-f", "-t", "60", "ha")
     t.ha_run()
     t.ha_up("/api/")
@@ -711,6 +753,8 @@ def core_away(t: Trial) -> None:
     seen = t.ours()
     check(all(seen.get(k) == "unavailable" for k in ours),
           "Home Assistant started anew does not show old values as new", seen)
+    check(seen.get("trial_one_home") == "on" and t.has_value() == "False",
+          "presence is back as it was, and the condition still does not hold", seen.get("trial_one_home"))
     t.core()
     agrees(t, "core started again: the states are back", vehicle_arrivals_today="2")
 
@@ -728,6 +772,12 @@ def main() -> int:
             print(f"FAIL: {tool} is not installed")
             return 1
     sys.path[:0] = [str(ROOT / p) for p in PATHS]
+    if keep := os.environ.get("SW_KEEP_LOGS"):
+        try:
+            Path(keep).mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            print(f"FAIL: SW_KEEP_LOGS: {exc}")
+            return 1
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(130))
     check, folder = Checks(), Path(tempfile.mkdtemp(prefix="swha."))
     t = None
@@ -744,6 +794,7 @@ def main() -> int:
     if left:
         check(False, f"left behind: {left}")
     tell(f"\n{'PASS' if not check.bad else 'FAIL'}: {check.good} checks passed, {len(check.bad)} failed"
+         + (f", {len(check.not_run)} NOT RUN" if check.not_run else "")
           + (" (the long waits were left out)" if a.no_wait else "") + f", {time.monotonic() - check.began:.0f} s")
     for text in check.bad:
         tell(f"  failed: {text}")
@@ -751,27 +802,34 @@ def main() -> int:
 
 
 def cleanup(t: Trial | None, folder: Path) -> str:
-    """Ends what this run started, and removes its store. What is left, if anything."""
+    """Ends what this run started, and removes its store, each step whatever became of the others. What is left, if
+    anything."""
+    def step(what: str, do, *args, **kw) -> None:
+        try:
+            do(*args, **kw)
+        except Exception as exc:  # noqa: BLE001 - said, and the next step comes all the same
+            tell(f"clean-up, {what}: {type(exc).__name__}: {exc}")
+
+    def logs(name: str) -> None:
+        with (t.logs / name).open("a") as log:
+            subprocess.run(["podman", "logs", name], env=t.env, stdout=log, stderr=log, timeout=60)
+
     if t is not None:
         t.over.set()
-        for c in t.nodes.values():
-            c.disconnect()
-            c.loop_stop()
+        for name, c in t.nodes.items():
+            step(name, c.disconnect)
+            step(name, c.loop_stop)
         for name in list(t.procs):
-            try:
-                t.stop(name)
-            except (OSError, subprocess.SubprocessError) as exc:
-                tell(f"{name}: {exc}")
+            step(name, t.stop, name)
         for name in ("ha", "mqtt"):
-            with (t.logs / name).open("a") as log:
-                subprocess.run(["podman", "logs", name], env=t.env, stdout=log, stderr=log)
+            step(f"logs of {name}", logs, name)
         if keep := os.environ.get("SW_KEEP_LOGS"):
-            for path in (*t.logs.iterdir(), folder / "names", folder / "pushed", t.ha / "home-assistant.log"):
+            for path in (*t.logs.glob("*"), folder / "names", folder / "pushed", t.ha / "home-assistant.log"):
                 if path.exists():
-                    shutil.copy(path, keep)
+                    step("logs", shutil.copy, path, keep)
         for cmd in (["rm", "-f", "-t", "5", "-a"], ["network", "rm", "-f", "swha"],
                     ["unshare", "rm", "-rf", str(t.home / ".local"), str(t.ha)]):
-            t.run("podman", *cmd, wanted=None)
+            step(" ".join(cmd[:2]), t.run, "podman", *cmd, wanted=None, timeout=120)
 
     def ours() -> list[int]:
         """By their HOME, which nothing else has."""

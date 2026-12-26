@@ -98,7 +98,8 @@ deleting events, ending a consent or masking a zone does not reach a message tha
 - Activity in a new or renamed zone is not sent until the camera has reported the zone for about 2 hours, because until then it could
   be masked. What happened in that time may never be sent; it is in the alert history.
 - If the receiver fails, core tries again after 30 seconds and then with longer pauses, up to 10 minutes. If it did not answer at all, core first only
-  connects, and sends 2 minutes after that worked. After 3 failures operators see it under **Worth a look**.
+  connects, and sends 2 minutes after that worked. A test in between goes at once and does not shorten this; the page then says that the receiver may still be starting. What was
+  due when the receiver came back is sent, also if a day has passed meanwhile. After 3 failures operators see it under **Worth a look**.
 
 **A server that is off sends nothing. Silence does not mean that all is well.** Nor does it if a camera is off: only a message that is sent says
 whether anybody was watching, so send a rule about system problems too. Let something else watch the server, for example a

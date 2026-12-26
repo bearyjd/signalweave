@@ -1216,7 +1216,11 @@ can be made to connect to other things.
     not allowed, no connection, certificate, refused with status). A lost answer can cause a repeat.
     *Changed on 2026-12-26:* after a try without any answer the next one only connects, and the message follows 2 minutes after that worked.
     Home Assistant answers 200 from its first second on and drops what comes until it has started (seen with 2026.12.3), so a retry in those seconds
-    lost the message. The price is 2 minutes after each outage. Not covered: a first try that falls into them.
+    lost the message. The price is 2 minutes after each outage. The receiver is *open*, *away* (the last
+    try had no answer) or *back* (it took a connection after that, until 2 minutes later). Between an unanswered try and the next alert there is always a whole
+    wait, whatever is tested, saved or restarted meanwhile. The 24 hours of a message count from when the receiver was back, at most a day longer (quiet hours can begin in the wait).
+    The state is stored with the result, and belongs to a host and port. `Sender` in `delivery.py` lists what holds. Not covered: a first try that falls into
+    the start, a receiver that was off only between two tries, and one behind a proxy that answers in its place.
 11. *After a restore delivery is paused* until an admin turns it on again, because a copy of a server must not send as if
     it were the server (`server_upkeep.py restore`; by hand `core_snapshot.py restore --pause-alerts`). Upgrade and rollback leave it as it was.
 

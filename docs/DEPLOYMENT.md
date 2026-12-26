@@ -502,7 +502,30 @@ have watched at any time since midnight. `Cameras watched today` says how far to
 presence, every state becomes *unavailable* 10 minutes after core stops sending. All three were seen in the trial above.
 
 **After a restart of Home Assistant** the states are back at once, because the broker keeps the last ones. It keeps them for 3 minutes, so a Home Assistant that is
-started while core is off shows *unavailable*, not old values. (Before 2026-12-26 it showed values of any age as new for 10 minutes.) Presence is kept without a limit.
+started when core has been off for longer shows *unavailable*, not old values. If it is started within these 3 minutes, it shows the old values, and its 10 minutes begin
+anew: they can then be up to about 13 minutes old before they become unavailable. (Before 2026-12-26 it showed values of any age as new for 10 minutes.)
+
+### Presence does not end by itself
+If core stops, a presence entity **stays as it was, "on" too, without end**, also after a restart of Home Assistant: it means "was at home when core last said something",
+not "is at home". All other entities become *unavailable* after 10 minutes, so look at one of them. This automation says when core has gone quiet:
+
+```yaml
+alias: SignalWeave is silent
+triggers:
+  - trigger: state
+    entity_id: sensor.signalweave_data_source
+    to: unavailable
+    for: "00:02:00"
+actions:
+  - action: notify.notify
+    data:
+      title: SignalWeave
+      message: Nothing has come from SignalWeave for 10 minutes. Presence may be out of date.
+```
+
+- In an automation that acts on presence, add this condition (template): `{{ has_value('sensor.signalweave_data_source') }}`. For the first 10 minutes after core stopped it cannot
+  tell, and up to 13 if Home Assistant was restarted meanwhile.
+- The message comes when the state changes. If Home Assistant is started while core is off already, it may not come; the condition holds all the same.
 
 ### More states for Home Assistant
 Besides the five above, core publishes plain numbers from the needs-attention list: problems standing (`Problems
@@ -658,10 +681,11 @@ rest:
     sensor:
       - name: Vehicles in 24 hours by the API
         value_template: "{{ value_json.arrivals_by_day.values() | sum }}"
-        availability: "{{ value_json.coverage.watched_s > 0 or value_json.arrivals_by_day.values() | sum > 0 }}"
+        availability: "{{ value_json.coverage.some_s > 0 or value_json.arrivals_by_day.values() | sum > 0 }}"
 ```
 
-- It is *unavailable*, not 0, if nobody was watching at any time.
+- It is *unavailable*, not 0, if nothing arrived and no camera was watching at any time (`some_s`: seconds in which at least one was). If only some of the time or some of the cameras were watched, the real
+  number may be higher; `coverage.state` says so.
 - `verify_ssl: false` is there because this kind of sensor has no setting for a certificate authority of your own. **Home Assistant then does not check whom it gives the
   token to**: somebody on your network who can redirect its connections could read it. So give it a viewer's token without single events. If that is not
   acceptable, use the [MQTT states](#home-assistant), where the certificate is checked.

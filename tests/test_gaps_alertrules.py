@@ -54,7 +54,8 @@ def test_the_latest_fifty_changes_of_the_quiet_hours_are_remembered(site, change
 
 def test_quiet_hours_are_kept_longer_than_any_message_looks_back():
     arrived = max(delivery.LONGEST, timedelta(minutes=max(COOLDOWNS))) + 2 * delivery.SETTLE
-    assert arrived + timedelta(hours=LATE_H) <= QUIET_KEPT
+    back = delivery.LONGEST  # so long ago the receiver may have come back, from when `arrived` counts
+    assert back + arrived + timedelta(hours=LATE_H) <= QUIET_KEPT
 
 
 def test_quiet_hours_are_remembered_for_as_long_as_a_message_looks_back(site):  # noqa: F811

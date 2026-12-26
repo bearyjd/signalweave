@@ -461,12 +461,24 @@ EQUIVALENT: dict[str, str] = {
     "delivery:Sender.__init__:const:0#1":
         "set at the first look, before it is used",
     "delivery:Sender.__init__:const:0.0#1":
+        "the end of the wait is set with `_back`, and read only beside it",
+    "delivery:Sender.__init__:const:0.0#2":
         "set at the first look; before it, a steady clock that is past its first second",
-    "delivery:Sender.tick:const:0.0#1":
+    "delivery:Sender.tick:cmp:self._clock() >= self._open#1":
+        "at that very instant; a look later it is the same",
+    "delivery:Sender.tick:cmp:self._clock() >= self._open#2":
+        "at that very instant; a look later it is the same",
+    "delivery:Sender.tick:cmp:now - parse_ts(self._back['now']) > LONGEST#1":
+        "they differ in one microsecond",
+    "delivery:Sender._begin:const:0.0#3":
         "a steady clock is past its first second",
-    "delivery:Sender.tick:const:0.0#2":
+    "delivery:Sender._attempt:cmp:self._clock() < self._open#1":
+        "at that instant the wait is over either way",
+    "delivery:Sender._begin:const:0.0#1":
         "a steady clock is past its first second",
-    "delivery:Sender.tick:cmp:0 <= ago < self._pause()#2":
+    "delivery:Sender._begin:const:0.0#2":
+        "a steady clock is past its first second",
+    "delivery:Sender._begin:cmp:0 <= ago < self._pause()#2":
         "at that instant the wait is over either way",
     "delivery:Sender.tick:guard:if not conf['enabled']:     return#1":
         "nothing is due then, and switching on begins afresh",
