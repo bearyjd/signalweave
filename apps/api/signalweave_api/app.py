@@ -2066,7 +2066,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     # -- administration ----------------------------------------------------
     # sign-ins, right or wrong, can be made by the thousand: `changes` leaves them out
     AUDIT_ABOUT = {"all": (), "accounts": ("account.", "auth."),
-                   "changes": ("account.", "auth.password_", "auth.second_step_")}
+                   "changes": ("account.", *(f"auth.{x}" for x in ("password_", "second_step_")))}
 
     @app.get("/api/audit")
     def audit(limit: int = Query(200, ge=1, le=2000), before: int | None = Query(None, ge=1, le=2**63 - 1),

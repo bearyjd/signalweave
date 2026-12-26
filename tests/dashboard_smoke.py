@@ -1962,7 +1962,7 @@ def line_editor(page, tab) -> None:
 
     # a simulated camera with neither a zone nor a line: the setup list does not name it, and it can still get its first
     can[0] = "yes"
-    page.route("**/api/events?limit=1", lambda r: r.fulfill(content_type="application/json", body="[]"))
+    page.route("**/api/zones", lambda r: r.fulfill(content_type="application/json", body="[]"))
     tab("Radio")
     with page.expect_response("**/api/lines/cameras"):
         tab("Overview")
@@ -1970,7 +1970,7 @@ def line_editor(page, tab) -> None:
     edit()
     check("lines: a camera with neither zones nor lines can get its first line", page.locator("#lineadd").is_visible())
     page.click("#zonecancel")
-    page.unroute("**/api/events?limit=1")
+    page.unroute("**/api/zones")
     bare[0] = False
 
     for answered, words in (("older", "too old"), ("motion", "only sees motion"), (None, "too old")):
