@@ -172,9 +172,13 @@ TARGETS: dict[str, Target] = {
                              "unanswered_changes", "commands")),
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
     "tokens": Target("apps/api/signalweave_api/tokens.py", ("tests/test_api_tokens.py",)),
+    "new_names": Target("apps/api/signalweave_api/places.py", ("tests/test_accounts.py",
+                                                                "tests/test_account_places.py"),
+                        ("same", "new_name", "make", "seen")),
     "places": Target("apps/api/signalweave_api/places.py", ("tests/test_account_places.py",
-                                                             "tests/test_accounts.py",
-                                                             "tests/test_place_limits.py")),
+                                                             "tests/test_place_limits.py"),
+                     ("__init__", "a_role", "_damage", "_whole", "_account", "_trouble", "records", "change", "overview",
+                      "trouble", "lift")),
     "people": Target("apps/api/signalweave_api/accounts.py", ("tests/test_accounts.py",)),
     "names": Target("apps/api/signalweave_api/names.py", ("tests/test_accounts.py",)),
     "account_routes": Target("apps/api/signalweave_api/app.py", ("tests/test_account_places.py",
@@ -907,6 +911,11 @@ EQUIVALENT: dict[str, str] = {
         "different tables, in one transaction",
     "audit_page:CoreService.audit_page:const:1#1":
         "one more row than is needed is read, to see whether there are older ones: two more tell the same",
+    "accounts:AuthStore.set_user:swap:db.execute('INSERT INTO given_passwords VALUES (?,?)', (name, salt))#1":
+        "different tables, in one transaction",
+    "accounts:AuthStore.delete_user:swap:db.execute('DELETE FROM given_passwords WHERE name=?', (name,))#1":
+        "different tables, in one transaction",
+    "accounts:AuthStore.delete_user:swap:forget_limit(db, name)#1": "different tables, in one transaction",
     "people:Accounts.delete:swap:self._role(db, name, seen)#1":
         "two refusals, and which of them is told first when both are true",
     "names:<module>:const:128#1": "the character beside it is no letter, or is in the other range",

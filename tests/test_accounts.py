@@ -1020,6 +1020,19 @@ def test_the_store_alone(site):
                     ("account.limited", {"user": "olga"}), ("account.password", {"user": "olga", "role": "viewer"})]
     assert site.auth.places_of("olga") == site.auth.places_of("guest") == frozenset()
 
+    people.make("new", NEW, "viewer")
+    given, asked = site.auth.password_of("new"), []
+    for expected in (True, False):  # of one given password only the first choice holds, looked at under the lock
+        with site.auth._db() as db:
+            db.set_trace_callback(asked.append)
+            assert (site.auth.choose(db, "new", given, OWN) is not None) == expected
+        assert asked[0] == "BEGIN IMMEDIATE"
+        asked.clear()
+    people.password("new", NEW)
+    people.delete("new")
+    with closing(sqlite3.connect(site.file)) as db:
+        assert db.execute("SELECT * FROM given_passwords WHERE name='new'").fetchall() == [], "nothing of it is left"
+
 
 # -- the words of the window ----------------------------------------------------------------------------------------
 @pytest.mark.skipif(not shutil.which("node"), reason="requires Node")
