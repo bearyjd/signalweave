@@ -1,7 +1,7 @@
 """Optional Home Assistant MQTT discovery: a few aggregate states, nothing event-level.
 
-Format per https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery. Tested against the
-broker and the documented format only, not against a running Home Assistant.
+Format per https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery. Tried with Home Assistant 2026.12.3 by
+tests/homeassistant_smoke.py.
 """
 from __future__ import annotations
 
@@ -29,6 +29,9 @@ SENSORS = {"arrivals_today": "Vehicle arrivals today", "vehicles_present": "Vehi
            "silent_sensors": "Silent real sensors", "data_source": "Data source",
            "arrivals_coverage": "Cameras watched today"}
 EXPIRE_S = 600  # core publishes every minute: after this long without, Home Assistant shows no old value
+# How long the broker keeps a state (it is retained). Home Assistant counts EXPIRE_S from when it receives a value, so
+# after a restart of its own it would show one from days ago as new, and that for 10 minutes. Three missed rounds.
+KEPT_S = 180
 NOT_KNOWN = "None"  # what Home Assistant's MQTT sensor takes for the state "unknown"
 # What the needs-attention list says (counts of what a person sees: ignored items and maintenance are not counted),
 # as plain numbers. Not the items' text: nothing a node wrote, and no node or sensor name, reaches Home Assistant.
@@ -65,6 +68,12 @@ def data_source(core: CoreService, now: datetime) -> str:
     if c["real"] and c["simulated"]:
         return "mixed"
     return "real" if c["real"] else "simulated only" if c["simulated"] else "none"
+
+
+def kept_s(topic: str) -> int | None:
+    """How long the broker may keep a message, or None for always: discovery, and presence, which has no
+    `expire_after` either: who was at home last is shown until core says something else."""
+    return KEPT_S if topic.startswith(f"{PREFIX}/") and not topic.startswith(f"{PREFIX}/presence/") else None
 
 
 def messages(core: CoreService, now: datetime, tz: ZoneInfo) -> list[tuple[str, str]]:

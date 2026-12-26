@@ -484,10 +484,13 @@ during one walk.
 
 ## Home Assistant
 Start core with `SW_HOMEASSISTANT=1`, as a line in `signalweave.env`. In Home Assistant add the MQTT integration: broker = the server,
-port 8883, user `homeassistant`, password from `secrets/homeassistant.password`, and under advanced
-settings a custom CA certificate, `secrets/ca.crt`. Checked once against Home Assistant 2026.12.2 on
-the same container network: counts and a presence entity appeared, updated, and the presence entity
-was removed on withdrawal.
+port 8883, user `homeassistant`, password from `secrets/homeassistant.password`. Under **Other settings** set **Broker certificate
+validation** to **Custom** and upload `secrets/ca.crt` (without it: "cannot connect"). The server's name or address, as you enter it, must be in the certificate
+(`--host` of the install). The entities appear by themselves, on one device named SignalWeave.
+
+**What was tried** (experimental): on 2026-12-26 with Home Assistant 2026.12.3 in a container and made-up data, by `tests/homeassistant_smoke.py`: all 11 entities and a presence
+entity appeared over TLS, and agreed with what the API said. Earlier, with 2026.12.2, a presence entity was removed on withdrawal. Not tried: Home Assistant OS, another
+computer, a real camera.
 
 The states count real events only: simulated visits and simulated sensors never drive them. The "Data source"
 entity says what the last two days hold (`real`, `simulated only`, `mixed` or `none`), so zeros on a simulated-only
@@ -496,7 +499,33 @@ first run are not read as a quiet street.
 **When nobody was watching** (experimental, ADR-0029): `Vehicle arrivals today` is *unknown*, not 0, if nothing arrived and no real camera is known to
 have watched at any time since midnight. `Cameras watched today` says how far to trust the number: `watched`, `partly`, `not_watched` or `unknown`. With
 `partly` the real number may be higher. An automation that compares the number should first check that it is not `unknown`. Except for
-presence, every state becomes *unavailable* 10 minutes after core stops sending. These three were not tried with a running Home Assistant.
+presence, every state becomes *unavailable* 10 minutes after core stops sending. All three were seen in the trial above.
+
+**After a restart of Home Assistant** the states are back at once, because the broker keeps the last ones. It keeps them for 3 minutes, so a Home Assistant that is
+started when core has been off for longer shows *unavailable*, not old values. If it is started within these 3 minutes, it shows the old values, and its 10 minutes begin
+anew: they can then be up to about 13 minutes old before they become unavailable. (Before 2026-12-26 it showed values of any age as new for 10 minutes.)
+
+### Presence does not end by itself
+If core stops, a presence entity **stays as it was, "on" too, without end**, also after a restart of Home Assistant: it means "was at home when core last said something",
+not "is at home". All other entities become *unavailable* after 10 minutes, so look at one of them. This automation says when core has gone quiet:
+
+```yaml
+alias: SignalWeave is silent
+triggers:
+  - trigger: state
+    entity_id: sensor.signalweave_data_source
+    to: unavailable
+    for: "00:02:00"
+actions:
+  - action: notify.notify
+    data:
+      title: SignalWeave
+      message: Nothing has come from SignalWeave for 10 minutes. Presence may be out of date.
+```
+
+- In an automation that acts on presence, add this condition (template): `{{ has_value('sensor.signalweave_data_source') }}`. For the first 10 minutes after core stopped it cannot
+  tell, and up to 13 if Home Assistant was restarted meanwhile.
+- The message comes when the state changes. If Home Assistant is started while core is off already, it may not come; the condition holds all the same.
 
 ### More states for Home Assistant
 Besides the five above, core publishes plain numbers from the needs-attention list: problems standing (`Problems
@@ -505,8 +534,9 @@ look)` (the count on the dashboard's "Worth a look" list, as an operator sees it
 `Needs attention` binary sensor (device class `problem`, on while any problem, warning or advisory stands, so it
 never says "all clear" while the dashboard shows an advisory; use the number sensors to tell them apart). Ignored items and what maintenance holds
 back are not counted. No text, node or sensor name reaches Home Assistant. Discovery is on the local broker only (MQTT
-discovery, retained), as before; nothing is sent to a cloud. Checked against the discovery format and the broker in
-`tests/test_ops_extras.py`, not against a running Home Assistant.
+discovery, retained), as before; nothing is sent to a cloud. Checked in `tests/test_ops_extras.py`, and in the trial above:
+a problem turned `Needs attention` on. A problem ends 10 minutes after its cause is gone, here as on the dashboard; `Needs attention` goes off when the last one has ended, and
+the numbers say how many stand.
 
 ## Metrics (Prometheus)
 `GET /metrics` (bearer token, `SW_METRICS_TOKEN_FILE`) now also has, with fixed names and labels from closed lists
@@ -610,8 +640,8 @@ podman exec signalweave_api_1 python -m signalweave_api.users places guest --unl
   lets the account in with the password it has, and everything that its role sees.
 
 ## API tokens for your own tools (experimental)
-With a token a tool of yours reads from the API without an account (ADR-0033). It can only read. Tested with made-up data and `curl`-like requests, not
-with Home Assistant, Grafana or another real tool.
+With a token a tool of yours reads from the API without an account (ADR-0033). It can only read. Tested with made-up data, `curl`-like requests and
+one [sensor in Home Assistant](#example-a-sensor-in-home-assistant), not with Grafana or another real tool.
 
 An admin makes one on the Admin view, under **API tokens**, and enters the password again, and a code if the account has a second step. The token is shown once.
 
@@ -645,6 +675,30 @@ curl --cacert ca.crt -H @"$HOME/token-header" https://signalweave.lan:8443/api/s
 ```
 
 Use your server's address, and its `secrets/ca.crt`. Without TLS anybody on the network can read the token on the way.
+
+### Example: a sensor in Home Assistant
+In `configuration.yaml`, with the token in `secrets.yaml` as `signalweave_token: "Bearer ..."`. Then restart Home Assistant.
+
+```yaml
+rest:
+  - resource: https://<server>:8443/api/summary?days=1&source=real
+    headers:
+      Authorization: !secret signalweave_token
+    verify_ssl: false
+    scan_interval: 300
+    sensor:
+      - name: Vehicles in 24 hours by the API
+        value_template: "{{ value_json.arrivals_by_day.values() | sum }}"
+        availability: "{{ value_json.coverage.some_s > 0 or value_json.arrivals_by_day.values() | sum > 0 }}"
+```
+
+- With a token without single events the 24 hours begin on the hour, so it counts those of up to 25 hours.
+- It is *unavailable*, not 0, if nothing arrived and no camera was watching at any time (`some_s`: seconds in which at least one was). If only some of the time or some of the cameras were watched, the real
+  number may be higher; `coverage.state` says so.
+- `verify_ssl: false` is there because this kind of sensor has no setting for a certificate authority of your own. **Home Assistant then does not check whom it gives the
+  token to**: somebody on your network who can redirect its connections could read it. So give it a viewer's token without single events. If that is not
+  acceptable, use the [MQTT states](#home-assistant), where the certificate is checked.
+- Tried on 2026-12-26 with Home Assistant 2026.12.3 and made-up data (`tests/homeassistant_smoke.py`). With `verify_ssl` left on it refused the server's certificate.
 
 - Only the header `Authorization: Bearer ...` is read. A token in an address or a body does nothing. Beside a token a cookie is ignored.
 - 401 `token not valid`: unknown, ended or revoked. The answer does not say which; the list on the Admin view does. 403: the token's view or choices
