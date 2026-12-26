@@ -232,6 +232,7 @@ TARGETS: dict[str, Target] = {
                           ("lines_json", "coverage_json")),
     "offline_bundle": Target("scripts/offline_bundle.py",
                              ("tests/test_offline_bundle.py", "tests/test_offline_server.py")),
+    "fetch_model": Target("scripts/fetch_model.py", ("tests/test_fetch_model.py",)),
     "offline_pi": Target("scripts/pi_install.py", ("tests/test_offline_pi.py", "tests/test_node_switch_install.py"),
                          ("names", "packages", "processor", "glibc", "fits", "honest", "select", "from_folder",
                           "shut_off", "fill", "child", "environment", "unusable", "ours", "discard", "alone",

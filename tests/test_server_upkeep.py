@@ -2,7 +2,6 @@
 temporary directories, so the snapshot tool, the copies and the way back are the real ones. The real stack is in
 tests/server_upkeep_smoke.sh."""
 import fcntl
-import importlib.util
 import io
 import json
 import os
@@ -27,10 +26,8 @@ from signalweave_core import CoreService
 from signalweave_events import make_event
 
 ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("server_upkeep", ROOT / "scripts/server_upkeep.py")
-su = importlib.util.module_from_spec(spec)
-sys.modules["server_upkeep"] = su
-spec.loader.exec_module(su)
+sys.path.insert(0, str(ROOT / "scripts"))
+import server_upkeep as su  # noqa: E402 - as the scripts import each other, so that there is one of it, whichever test comes first
 
 pytestmark = [pytest.mark.sqlite_only(reason="SQLite file operations; the command refuses PostgreSQL"),
               pytest.mark.skipif(not shutil.which("openssl"), reason="needs openssl")]

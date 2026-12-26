@@ -22,7 +22,21 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "sqlite_only(reason): depends on SQLite itself; skipped when SW_TEST_DB is set")
 
 
+def in_part(names, part):
+    """Those of the tests that belong to a part, written "0/4" to "3/4". By single tests, as a few files take most of
+    the time; by the order of the names, as that is the same in every run, so that each test is in exactly one part."""
+    number, _, of = part.partition("/")
+    number, of = int(number), int(of)
+    if not 0 <= number < of:
+        raise ValueError(f"SW_TEST_PART={part}: the first part is 0/{of}, the last {of - 1}/{of}")
+    return set(sorted(names)[number::of])
+
+
 def pytest_collection_modifyitems(config, items):
+    if part := os.environ.get("SW_TEST_PART"):
+        mine = in_part([item.nodeid for item in items], part)
+        config.hook.pytest_deselected(items=[item for item in items if item.nodeid not in mine])
+        items[:] = [item for item in items if item.nodeid in mine]
     if not SW_TEST_DB:
         return
     for item in items:
