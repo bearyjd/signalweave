@@ -74,32 +74,36 @@ def test_containers_are_removed_with_their_anonymous_volumes():
 
 
 def test_the_command_of_the_guide_removes_only_empty_anonymous_unused_volumes(tmp_path):
+    """Whether one is empty is for `rmdir` to say, in one step with the removal: a look before it can be too old, and a
+    listing in the shell cannot tell a file whose name is a line break from none."""
     guide = (ROOT / "docs/INSTALL.md").read_text()
-    script = re.search(r"```sh\n(podman volume ls [^`]+?)```", guide)[1]
+    script = re.search(r"```sh\n(list=\$\(podman volume ls [^`]+?)```", guide)[1]
     volumes = tmp_path / "volumes"
-    for name in ("empty1", "full", "locked", "gone", "busy", "empty2"):
-        (volumes / name).mkdir(parents=True)
-    (volumes / "full/.hidden").write_text("x")
-    (volumes / "gone").rmdir()
+    names = ("empty1", "full", "newline", "late", "locked", "busy", "empty2")
     fake = tmp_path / "podman"
     wanted = "{{if .Anonymous}}{{.Name}}{{end}}"
     fake.write_text(f"""#!/bin/bash
 echo "$*" >> {tmp_path}/calls
 case "$1 $2" in
-  "volume ls") [[ "$*" == *"--filter dangling=true"* && "$*" == *"{wanted}"* ]] || exit 9
-    printf '%s\\n' empty1 '' full locked gone busy empty2 ;;
-  "volume inspect") echo "{volumes}/${{@: -1}}" ;;
-  "unshare ls") [[ "$*" != *locked* ]] || exit 2; shift; exec "$@" ;;
-  "volume rm") [[ "$*" != *-f* && "$*" != *busy* ]] || exit 2; rmdir "{volumes}/$3" ;;
+  "volume ls") [[ "$*" == *"--filter dangling=true"* && "$*" == *"{wanted}"* && -z "$DOWN" ]] || exit 125
+    printf '%s\\n' empty1 '' full newline late locked busy empty2 ;;
+  "volume inspect") [[ "$*" != *late* ]] || echo x > "{volumes}/late/_data/file"; echo "{volumes}/${{@: -1}}/_data" ;;
+  "unshare rmdir") [ $# = 3 ] && [[ "$3" != *locked* ]] || exit 2; rmdir "$3" ;;
+  "volume rm") [ $# = 3 ] && [ "$3" != busy ] || exit 2; rm -r "{volumes}/$3" ;;
   *) exit 9 ;;
 esac
 """)
     fake.chmod(0o755)
     env = {"PATH": f"{tmp_path}:{os.environ['PATH']}"}
     for shell in ("bash", "sh"):
+        for name in names:
+            (volumes / name / "_data").mkdir(parents=True, exist_ok=True)
+        (volumes / "full/_data/.hidden").write_text("x")
+        (volumes / "newline/_data/\n").write_text("x")
+        out = subprocess.run([shell, "-c", script], env=env | {"DOWN": "1"}, capture_output=True, text=True, timeout=30)
+        assert "podman does not answer" in out.stdout and len(list(volumes.iterdir())) == len(names)
         subprocess.run([shell, "-c", script], env=env, capture_output=True, timeout=30)
-        assert sorted(p.name for p in volumes.iterdir()) == ["busy", "full", "locked"]
-        assert "volume rm full" not in (tmp_path / "calls").read_text()
-        assert "volume rm locked" not in (tmp_path / "calls").read_text()
-        (volumes / "empty1").mkdir()
-        (volumes / "empty2").mkdir()
+        assert sorted(p.name for p in volumes.iterdir()) == ["busy", "full", "late", "locked", "newline"]
+        assert (volumes / "late/_data/file").exists() and (volumes / "newline/_data/\n").exists()
+    removed = {c.split()[-1] for c in (tmp_path / "calls").read_text().splitlines() if c.startswith("volume rm")}
+    assert removed == {"empty1", "empty2", "busy"}

@@ -344,13 +344,12 @@ podman info --format '{{.Host.FreeLocks}}'
 podman volume ls --filter dangling=true --format '{{if .Anonymous}}{{.Name}}{{end}}' | grep -c .
 ```
 
-The next command removes only volumes without a name that no container uses and that have nothing in them, of all programs of this user. To see first what it would remove, write `echo` before `podman volume rm`.
+The next command removes only volumes without a name that no container uses and that have nothing in them, of all programs of this user. `rmdir` refuses a folder with anything in it, also if that was written a moment ago, and says "Directory not empty": that volume stays.
 
 ```sh
-podman volume ls --filter dangling=true --format '{{if .Anonymous}}{{.Name}}{{end}}' | grep . |
-while read -r v; do
-  inside=$(podman unshare ls -A "$(podman volume inspect --format '{{.Mountpoint}}' "$v")" < /dev/null) &&
-  [ -z "$inside" ] && podman volume rm "$v" < /dev/null
+list=$(podman volume ls --filter dangling=true --format '{{if .Anonymous}}{{.Name}}{{end}}') || echo "podman does not answer"
+for v in $list; do
+  podman unshare rmdir "$(podman volume inspect --format '{{.Mountpoint}}' "$v")" && podman volume rm "$v"
 done
 ```
 
