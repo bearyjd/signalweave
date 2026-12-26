@@ -1348,6 +1348,7 @@ async function admin() {
   const [commands, pushes, forgotten] = await Promise.all([api("/api/commands"), api("/api/pushes"),
     api("/api/nodes/forgotten")]);
   const options = await api("/api/sensor-options");  // after the commands: an answered one is then in this list
+  const versions = await api("/api/nodes/software");
   if (n !== adminGen) throw new Superseded();
   const nodeData = (id) => {  // simulated if any of the node's sensors is; "real" only when all are known and real
     const mine = adapters.filter((a) => a.node_id === id), sim = mine.filter((a) => a.synthetic).length;
@@ -1400,10 +1401,12 @@ async function admin() {
   }), nodes.length ? "No sensor's description is stored: none was sent yet, or it was deleted or has expired. A running node describes its sensors again within an hour, and when it starts."
     : "No node has reported yet, so no sensor is known.");
   drawOptions(options);
+  drawVersions(versions);
   drawCommandTables(nodes, commands, pushes);
   clearTimeout(poll);
   pendingShown = pendingKey(commands);
-  if (pendingShown) poll = setTimeout(pollPending, 3000);
+  switchShown = switchKey(versions);
+  if (pendingShown || switchShown) poll = setTimeout(pollPending, 3000);
   const mb = (n) => `${(n / 1e6).toFixed(1)} MB`;
   const low = storage.free_disk_bytes !== null && storage.free_disk_bytes < storage.free_warn_bytes;
   table($("#storage"), ["Stored", "Amount"], [["Software version", storage.version ?? "unknown"], ["Database, in use", mb(storage.used_bytes)],
@@ -1492,7 +1495,8 @@ function drawCommandTables(nodes, commands, pushes) {
   const change = (s) => [...Object.entries(s.adapters || {}).map(([k, v]) => `${k}: ${v.enabled ? "on" : "off"}`),
     ...Object.entries(s.zones || {}).map(([k, v]) => `${k}: zones ${v.map((z) => z.name).join(", ")}`),
     ...Object.entries(s.lines || {}).map(([k, v]) => `${k}: ${v.length ? `lines ${v.map((l) => l.name).join(", ")}` : "no lines"}`),
-    ...Object.entries(s.options || {}).map(([k, v]) => `${k}: use ${v}`)].join("; ");
+    ...Object.entries(s.options || {}).map(([k, v]) => `${k}: use ${v}`),
+    ...(s.release ? [`version ${s.release.from} to ${s.release.to}`] : [])].join("; ");
   const resultClass = (r) => (r === "applied" ? "good" : ["no_answer", "replaced"].includes(r) ? "muted" : "bad");
   const detail = (c) => pendingText(c) || (c.reason ? `${c.result_text} (${c.reason.replaceAll("_", " ")})` : c.result_text);
   table($("#pushresults"), ["Node", "Last settings change", "Result"], pushes.map((p) => [p.node_id, when(p.issued),
@@ -1506,7 +1510,8 @@ function drawCommandTables(nodes, commands, pushes) {
       const td = el("td");
       if (c.revertable) {
         const b = el("button", "Revert", "quiet"); b.type = "button"; b.onclick = () => revertPush(c); td.append(b);
-      } else if (c.result === "applied" && c.no_previous) td.append(el("span", "No Revert: it was not known what this replaced.", "muted"));
+      } else if (c.result === "applied" && c.settings.release) td.append(el("span", "The switch began. How it ended, and the way back, is under Versions.", "muted"));
+      else if (c.result === "applied" && c.no_previous) td.append(el("span", "No Revert: it was not known what this replaced.", "muted"));
       row.push(td);
     }
     return row;
@@ -1515,17 +1520,20 @@ function drawCommandTables(nodes, commands, pushes) {
 
 // While a command waits for its node, ask only for the commands, pushes and nodes (not the storage, adapters, privacy
 // and audit that admin() reads). When none is pending any more, the whole view is loaded again.
-let pendingShown = "";
+// The same while a node switches its version: "applied" only says that it began.
+let pendingShown = "", switchShown = "";
+const switchKey = (v) => v.nodes.filter((x) => x.last_switch === "trying").map((x) => x.node_id).join();
 const pendingKey = (commands) => commands.filter((c) => c.state === "pending").map((c) => `${c.node_id} ${c.seq}`).sort().join();
 async function pollPending() {
   if (tab !== "Admin" || !me) return;
   const mine = session, n = adminGen;
   try {
-    const [commands, pushes, nodes] = await Promise.all([api("/api/commands"), api("/api/pushes"), api("/api/nodes")]);
+    const [commands, pushes, nodes, versions] = await Promise.all([api("/api/commands"), api("/api/pushes"), api("/api/nodes"),
+      switchShown ? api("/api/nodes/software") : null]);
     // a tab click, a sign-out or a newer load of the view came while the requests ran
     if (tab !== "Admin" || !me || mine !== session || n !== adminGen) return;
     // one was answered: the rest of the view shows what it changed
-    if (pendingKey(commands) !== pendingShown) { await load("Admin"); return; }
+    if (pendingKey(commands) !== pendingShown || versions && switchKey(versions) !== switchShown) { await load("Admin"); return; }
     drawCommandTables(nodes, commands, pushes);
     clearTimeout(poll);
     poll = setTimeout(pollPending, 3000);
@@ -1893,7 +1901,7 @@ function forget(keepAddress) {
   $("#placesnote").hidden = true;
   ["#placesnote", "#whoname", "#stats", "#presence", "#zones-map", "#linesnoroom", "#zonecam", "#zonecamsaid", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#baseline", "#baselinenote", "#digest", "#digestunusual", "#digestrule", "#anomalies", "#coverage", "#rf",
-    "#storage", "#nodes", "#adapters", "#cmdmsg", "#commands", "#pushresults", "#retention", "#retentionmsg", "#datamsg",
+    "#storage", "#nodes", "#adapters", "#cmdmsg", "#versions", "#versionsmsg", "#commands", "#pushresults", "#retention", "#retentionmsg", "#datamsg",
     "#watchday", "#watchgone", "#watchmsg", "#watchperiod", "#rfwatched", "#histwatched",
     "#chain", "#audit", "#lab", "#privacy", "#levelpick", "#levelmsg", "#consents", "#consentmsg", "#forgetmsg", "#attention", "#attentionstatus", "#maintnode", "#maintmsg",
     "#timeline", "#nodemsg", "#diagnostic", "#forgotten",

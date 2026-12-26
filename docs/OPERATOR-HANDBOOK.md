@@ -65,6 +65,7 @@ Experimental, tested with made-up data only. A line counts who passes over it, "
   with five it can be five hours. If there was no answer, the editor opens after the camera's next report, at most an hour later. If the node does not answer at all, look in Admin whether settings pushes are switched off for it, and switch them on or change its `edge.toml`.
 - Two cameras with a line of the same name are added up, as zones are. To take back a change, press **Revert** in the settings history (Admin), as with zones.
   If it was not known what the change replaced, for example because the camera was silent, there is no Revert, and the history says so.
+  A switch of a node's version has none either: go back under **Versions** (Admin).
   A switch-off that the server sent by itself because a consent ended has none either: renew the consent and switch the sensor on.
 - **Lines today** is on the Overview, and **Lines, last 90 days** in Activity. A dash means not known. It is not 0. Passages are not arrivals and are in no other figure.
 - **In minus out is not the number inside.** Every passage that was missed stays in that sum. SignalWeave does not show it.

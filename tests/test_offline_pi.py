@@ -1,5 +1,6 @@
 """A Pi without internet: what `pi_deploy.py --bundle` asks, sends and refuses, and what the installer does with the
 packages on the Pi. The bundle itself: tests/test_offline_bundle.py; all together: tests/test_offline_install.py."""
+import io
 import json
 import os
 import shutil
@@ -7,6 +8,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import venv
@@ -205,6 +207,35 @@ def test_deploy_sends_the_packages_of_the_bundle(bundled, monkeypatch, capsys):
     by_hand, _ = deploy(monkeypatch, *common, "--vision", "--wheels", "/w")
     assert by_hand[by_hand.index("--wheels") + 1] == "/w"
     assert len({words[words.index("--release") + 1] for words in (arguments, online, by_hand)}) == 1
+
+
+def test_a_bundle_prepares_a_version_on_several_nodes(bundled, monkeypatch, tmp_path):
+    """Each Pi is asked for itself, and gets the packages; the version has the name that it has online."""
+    import pi_deploy
+    state, folder, common = bundled
+    keys, sent, real = tmp_path / "keys", [], pi_deploy.ask_the_pi
+    (keys / "garden.password").write_text("test-only")
+    asked = []
+    monkeypatch.setattr(pi_deploy, "ask_the_pi", lambda host, node: asked.append((host, node)) or real(host, "sample"))
+    monkeypatch.setattr(pi_deploy, "on_the_pi", lambda host, data, given, on_disk=None: sent.append(
+        (host, given, tarfile.open(fileobj=io.BytesIO(data)).getnames())) or 0)
+
+    def run(*words):
+        sent.clear()
+        return pi_deploy.run(pi_deploy.parser().parse_intermixed_args([*common, "--host", "u@pi", *words]))
+    also = ("--stage-only", "--also", "garden=u@garden")
+    assert run(*also) == 0
+    online = {given[given.index("--release") + 1] for _, given, _ in sent if given[0] == "install"}
+    assert run(*also, "--bundle", str(folder)) == 0 and asked == [("u@pi", "sample"), ("u@garden", "garden")]
+    assert [(host, given[0]) for host, given, _ in sent] == [
+        ("u@pi", "clear"), ("u@pi", "install"), ("u@garden", "clear"), ("u@garden", "install")]
+    for _, given, names in sent[1::2]:
+        assert "--stage-only" in given and "--wheels" in given and "wheels/a-1-py3-none-any.whl" in names
+        assert {given[given.index("--release") + 1]} == online
+    asked.clear()
+    with pytest.raises(ValueError, match="leave out"):  # once, not for each node
+        run(*also, "--bundle", str(folder), "--python", "/p")
+    assert not asked and not sent
 
 
 def test_check_with_a_bundle_sends_no_packages_and_tells_both(bundled, monkeypatch, capsys):
@@ -486,7 +517,7 @@ def test_what_an_older_installer_left_goes_only_if_it_is_the_wanted_version(inst
         else:
             shutil.copytree(tmp_path / "checkout", root / "releases" / name / "scripts")
     (root / "releases/v2/large").rename(root / "releases/v2/requirements.txt")
-    assert pi.unfinished(root) == []
+    assert pi.half_made(root) == []
     pi.clear(root)
     assert sorted(os.listdir(root / "releases")) == ["backup", "v1", "v2"]
     args.release = "v2"
@@ -798,7 +829,9 @@ def test_pip_is_given_what_was_looked_at_and_nothing_beside_it(installer, monkey
     monkeypatch.setattr(pi, "processor", lambda: "aarch64")
     monkeypatch.setattr(pi, "glibc", lambda: 41)
     monkeypatch.setattr(pi.sys, "version_info", (3, 13, 0))
-    monkeypatch.setattr(pi, "source_files", lambda: [])
+    monkeypatch.setattr(pi, "source_files", lambda base=None: [])
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts/pi_install.py").touch()
     monkeypatch.setattr(pi, "unusable", lambda *a: "")
     monkeypatch.setattr(pi, "environment", lambda *a, **k: None)
     given = []
@@ -1226,8 +1259,7 @@ def test_a_kill_before_any_change_is_repaired_by_repeating(installer, monkeypatc
         (source / file).write_text(file)
     files = [source / "scripts/pi_install.py", source / "apps/edge/a.py", source / "apps/edge/b.py"]
     monkeypatch.setattr(pi, "SOURCE", source)
-    monkeypatch.setattr(pi, "source_files", lambda *a: files)
-    monkeypatch.setattr(pi, "source_digest", lambda *a: "the same")
+    monkeypatch.setattr(pi, "source_files", lambda base=source: [base / path.relative_to(source) for path in files])
     monkeypatch.setattr(pi, "packages", lambda args: "")
     monkeypatch.setattr(pi, "fill", lambda python, dest, *a: (dest / "venv/filled").touch())
     monkeypatch.setattr(pi, "environment", lambda python, where: where.mkdir())

@@ -33,10 +33,10 @@ HEARD_S = 900  # heard this recently, a camera is still there (as `Thresholds.st
 ZONES_DAYS = 7  # what a sensor last said of its zones counts for this long, or as long as short-term data is kept
 # what is said of a sensor or a node, and is no reading (which of these outlive a consent: `service.OPERATING_TYPES`)
 OPERATING = ("sensor.health", "sensor.adapter", "sensor.zones", "sensor.lines", "sensor.option", "sensor.view",
-             "node.status", "node.command")
+             "node.status", "node.command", "node.software")
 # never for a viewer
 OPERATOR_TYPES = ("presence.", "sensor.zones", "sensor.lines", "sensor.adapter", "sensor.option", "sensor.view",
-                  "node.command", "node.status")
+                  "node.command", "node.status", "node.software")
 SAYS = ("adapter", "version", "vision_events", "vehicle_events", "zones")
 CHOICE = "choice"  # the prepared one that is chosen (ADR-0031); without it, what is installed
 LINES = "lines"  # as `zones`, for the lines that it counts at (ADR-0038); without it, there is none

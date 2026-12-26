@@ -22,6 +22,7 @@ from .options import FALLBACK_STARTS, FORGIVEN_S, TRIED_S, SensorOptions
 from .privacy import PrivacyFilter
 from .remote import RemoteControl
 from .restart_guard import RestartGuard
+from .software import Software
 from .spool import Spool
 from .transport import Backpressure, Transport
 
@@ -71,7 +72,8 @@ class EdgeNode:
                  retry_after: float = 30.0, heartbeat_s: float = 300.0, settle_s: float = 120.0,
                  remote: RemoteControl | None = None, command_clock: Callable[[], datetime] | None = None,
                  status_s: float = 0.0, instance: int = 0, salt_ids: bool = True,
-                 guard: RestartGuard | None = None, options: SensorOptions | None = None):
+                 guard: RestartGuard | None = None, options: SensorOptions | None = None,
+                 software: Software | None = None):
         if not require_ack and not transport.confirms_delivery:
             raise ValueError("this transport does not confirm delivery: require_ack must be on, "
                              "or events would be delivered at most once")
@@ -85,6 +87,10 @@ class EdgeNode:
             a.protected_zones = privacy.policy.masked_zones
         self.remote = remote  # None: this node takes no settings from the server
         self.options = options if remote else None  # prepared settings, chosen by name (ADR-0031)
+        self.software = software if remote else None  # versions that the dashboard may switch between (ADR-0037)
+        self._software_said: dict | None = None
+        self._software_at: datetime | None = None
+        self._software_count = 0
         self._offered: dict[str, datetime] = {}  # when the choices of a sensor were last reported
         self._works_since: dict[str, float] = {}  # a choice on trial: since when it has worked without a break
         self._began = self.options.monotonic() if self.options else 0.0
@@ -129,18 +135,25 @@ class EdgeNode:
                     log.warning("adapter %s did not start: %s", a.sensor_id, type(exc).__name__)
 
     def stop(self, now: datetime) -> None:
-        for a in self.adapters:
-            try:
-                a.stop()
-            except Exception as exc:  # noqa: BLE001 - the others must still stop, and the acks still be kept
-                log.warning("adapter %s did not stop cleanly: %s", a.sensor_id, type(exc).__name__)
-        if self._counted:
-            for sensor, choice in self.remote.state.options.items():  # type: ignore[union-attr]
-                if sensor in self._counted and choice["state"] == "trying":
-                    choice["runs"] -= 1  # this run has ended cleanly
-            self._save_state()
-        self._settle()  # keep what is already acknowledged; hand nothing more over on the way out
-        self.spool.finish()
+        """What a sensor has still to tell goes into the spool, for the next run to send."""
+        try:
+            for a in self.adapters:
+                for last in self._stop(a):
+                    if a.sensor_id in self.disabled:
+                        break
+                    try:
+                        for e in self.privacy.apply([last], now):
+                            self.spool.enqueue(e)
+                    except Exception as exc:  # noqa: BLE001 - the other sensors have to be stopped as well
+                        log.warning("adapter %s: its last event is not kept: %s", a.sensor_id, type(exc).__name__)
+            if self._counted:
+                for sensor, choice in self.remote.state.options.items():  # type: ignore[union-attr]
+                    if sensor in self._counted and choice["state"] == "trying":
+                        choice["runs"] -= 1  # this run has ended cleanly
+                self._save_state()
+            self._settle()  # keep what is already acknowledged; hand nothing more over on the way out
+        finally:
+            self.spool.finish()
 
     def tick(self, now: datetime) -> None:
         collected: list[Event] = []
@@ -193,6 +206,7 @@ class EdgeNode:
                 collected.append(self._health_event(a, now, "ok", started=first))
         for sensor in self._known_sensors() - {a.sensor_id for a in self.adapters}:  # chosen to be absent
             collected.extend(self._offers(sensor, now, True))
+        collected.extend(self._versions(now))
         collected.extend(answers)
         report = self.status_s and seconds_since(now, self._status_at) >= self.status_s
         if report:  # the backlog before this tick's events are added: they have had no chance to leave yet
@@ -332,14 +346,14 @@ class EdgeNode:
         self.adapters = self.options.in_order(others + ([new] if new else []))  # type: ignore[union-attr]
 
     def _stop(self, a: SensorAdapter) -> list[Event]:
-        """Stop a sensor that is switched off or replaced, whatever it does. Returns what it had still to tell."""
+        """Stop a sensor, whatever it does. Returns what it had still to tell."""
         try:
             a.stop()
             last = list(a.last_events())
             if not all(isinstance(e, Event) for e in last):
                 raise TypeError
             return last
-        except Exception as exc:  # noqa: BLE001 - it is switched off or replaced either way
+        except Exception as exc:  # noqa: BLE001 - it is stopped either way, and the others must stop too
             log.warning("adapter %s did not stop cleanly: %s", a.sensor_id, type(exc).__name__)
             return []
 
@@ -414,6 +428,27 @@ class EdgeNode:
                       "chosen": c.name == state.running(sensor), "fallback": c.name == given_up})
             for c in choices.values()]
 
+    def _versions(self, now: datetime) -> list[Event]:
+        """The versions on this node (ADR-0037), at the start, when something changed and once an hour."""
+        if not self.software:
+            return []
+        try:
+            self.software.nudge()
+            said = self.software.report()
+        except Exception as exc:  # noqa: BLE001 - never at the cost of the sensors
+            log.debug("the versions on this node cannot be read: %s", type(exc).__name__)
+            return []
+        if said == self._software_said and seconds_since(now, not_after(self._software_at, now)) < 3600:
+            return []
+        self._software_said, self._software_at = said, now
+        self._software_count += 1
+        return [make_event(
+            sensor_id=f"{self.node_id}-supervisor", node_id=self.node_id, event_type="node.software", when=now,
+            adapter="edge-supervisor", stage="normalized", retention_category="standard", privacy_class="operational",
+            synthetic=all(a.synthetic for a in self.adapters),
+            event_id=self._event_id(f"{self.node_id}:software:{self._boot}:{self._software_count}"),
+            metadata={**said, "boot": self._boot, "seq": self._software_count})]
+
     def _refused(self, why: str) -> None:
         """Count a refused command and say so at the first one and at every power of ten after it, so that a
         stale key or a replaying attacker is visible in the log without filling it."""
@@ -467,6 +502,9 @@ class EdgeNode:
         """All or nothing: every change is checked first, so a bad one leaves the node untouched."""
         if validate_settings(settings):
             return "rejected", "invalid_setting"
+        if wanted := settings.get("release"):  # "applied" says that it begins: `node.software` says how it ended
+            why = self.software.ask(wanted, seq) if self.software else "unsupported"
+            return ("rejected", why) if why else ("applied", None)
         by_id = {a.sensor_id: a for a in self.adapters}
         adapters, zones, lines = (settings.get(key, {}) for key in ("adapters", "zones", "lines"))
         places = [(key, sensor, listed) for key, given in (("zones", zones), ("lines", lines))

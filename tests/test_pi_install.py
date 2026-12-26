@@ -24,7 +24,7 @@ def installer(tmp_path, monkeypatch):
     calls = []
     home = tmp_path / ".local/share/signalweave/sample"
 
-    def systemctl(*args):
+    def systemctl(*args, timeout=60):
         calls.append(args)
         if args[0] in ("restart", "start", "enable") and (home / "current").exists():
             pi.replace(home / pi.STARTED, pi.fingerprint(home).encode())  # as `run` does
@@ -309,7 +309,7 @@ def test_remove_keeps_unconfirmed_events_unless_told(installer):
         db.execute("UPDATE spool SET sent=1")
     db.close()
     stop = pi.systemctl
-    pi.systemctl = lambda *a: (stop(*a), queue(root, 0) if a[0] == "stop" else None)  # its last event
+    pi.systemctl = lambda *a, **k: (stop(*a), queue(root, 0) if a[0] == "stop" else None)  # its last event
     calls.append("runs")
     with pytest.raises(pi.Undelivered, match="1 events"):
         pi.install(args)
@@ -591,6 +591,95 @@ def test_a_sensor_command_repairs_a_file_that_does_not_load(installer):
     assert "nonsense" not in policy.read_text() and [c[0] for c in calls].count("restart") == 2  # install, this
 
 
+@pytest.mark.parametrize("stops", [1, 2, 3])
+def test_remove_lets_a_node_send_what_it_told_while_it_stopped(installer, stops):
+    pi, args, root, calls = installer
+    active(pi, args)
+    queue(root, 1)
+    args.action, real, told = "remove", pi.systemctl, []
+
+    def systemctl(*a, **k):
+        real(*a)
+        if a[0] == "stop" and len(told) < stops:
+            told.append(1)
+            queue(root, 0)
+    waited = []
+
+    def sleep(seconds):  # the server is there: the node sends it after a while
+        waited.append(seconds)
+        if len(waited) % 8 == 0:
+            with sqlite3.connect(root / "spool.db") as db:
+                db.execute("UPDATE spool SET sent=1")
+            db.close()
+    pi.systemctl, pi.time.sleep = systemctl, sleep
+    calls.clear()
+    if stops == 3:  # always something: it is not deleted, and the node runs
+        with pytest.raises(pi.Undelivered, match="1 events .* in a minute"):
+            pi.install(args)
+        assert calls[-1][0] == "start" and root.is_dir()
+    else:
+        pi.install(args)
+        assert not root.exists() and [c[0] for c in calls if c[0] in ("stop", "start")] == ["stop", "start"] * stops + [
+            "stop"]
+
+
+@pytest.mark.parametrize("discard", [False, True])
+@pytest.mark.parametrize("cut", ["slow", "ctrl-c", "closed", "disable", "disable-edge", "reload", "full"])
+def test_a_node_that_could_not_be_removed_runs_again(installer, monkeypatch, cut, discard):
+    import signal
+    pi, args, root, calls = installer
+    active(pi, args)
+    queue(root, 1)
+    pi.switch_unit_path("sample").write_text(pi.switch_unit("sample"))
+    args.action, args.discard, real, limits = "remove", discard, pi.systemctl, []
+    monkeypatch.setattr(pi, "quiet", lambda *a, **k: (0, "active"))
+
+    def systemctl(*a, timeout=60):
+        real(*a)
+        if a[0] == "stop":
+            limits.append(timeout)
+            if cut == "slow":
+                raise subprocess.TimeoutExpired("systemctl", timeout)
+            if cut in ("ctrl-c", "closed"):
+                signal.raise_signal(signal.SIGINT if cut == "ctrl-c" else signal.SIGHUP)
+        # the second unit first, then the node's own, and after each systemd reads the units again
+        if (cut, len([c for c in calls if c[0] == a[0]])) in {
+                ("disable", 1), ("disable-edge", 2), ("reload", 2), ("full", 2)} and (
+                a[0] == ("daemon-reload" if cut in ("reload", "full") else "disable")):
+            if cut == "full":  # so the unit cannot be written again
+                monkeypatch.setattr(pi, "replace", lambda *a: (_ for _ in ()).throw(OSError(28, "full")))
+            raise subprocess.CalledProcessError(1, "systemctl")
+    monkeypatch.setattr(pi, "systemctl", systemctl)
+    unit = Path.home() / ".config/systemd/user/signalweave-edge-sample.service"
+    before = signal.getsignal(signal.SIGINT)
+    calls.clear()
+    with pytest.raises(pi.Stopped if cut in ("ctrl-c", "closed") else subprocess.SubprocessError):
+        pi.install(args)
+    assert calls[-2:] == [("enable", unit.name), ("--no-block", "start", unit.name)] and root.is_dir()
+    assert cut == "full" or unit.read_text() == pi.unit("sample")
+    assert limits == [pi.STOP_S] and pi.STOP_S > 90 and signal.getsignal(signal.SIGINT) is before
+
+
+@pytest.mark.parametrize("discard", [False, True])
+def test_a_node_that_was_stopped_is_not_started_by_a_removal_that_failed(installer, monkeypatch, discard):
+    pi, args, root, calls = installer
+    active(pi, args)
+    queue(root, 0 if discard else 1)  # what waits is to be deleted, so it is no reason to start it
+    args.action, args.discard = "remove", discard
+    monkeypatch.setattr(pi, "quiet", lambda *a, **k: (3, "inactive"))
+    real = pi.systemctl
+
+    def systemctl(*a, timeout=60):
+        real(*a)
+        if a[0] == "stop":
+            raise subprocess.TimeoutExpired("systemctl", timeout)
+    monkeypatch.setattr(pi, "systemctl", systemctl)
+    calls.clear()
+    with pytest.raises(subprocess.TimeoutExpired):
+        pi.install(args)
+    assert [c[0] for c in calls] == ["stop"] and root.is_dir()
+
+
 def test_remove_does_not_start_a_node_in_vain(installer):
     pi, args, root, calls = installer
     active(pi, args)
@@ -624,7 +713,7 @@ def test_a_queue_that_a_start_sets_aside_is_not_removed(installer):
     calls.clear()  # it is stopped
     real = pi.systemctl
 
-    def systemctl(*a):
+    def systemctl(*a, **k):
         real(*a)
         if a[0] == "start" and not (root / "spool.db.damaged-1").exists():
             (root / "spool.db").rename(root / "spool.db.damaged-1")
@@ -878,6 +967,46 @@ def test_offer_and_withdraw_later_and_what_status_and_rollback_say(installer):
     args.action, args.words = "sensor", ["offer", "gps", "gpsd"]
     with pytest.raises(ValueError, match="Update the node first"):
         pi.install(args)
+
+
+@pytest.mark.parametrize("remote, named", [
+    ({"lines": {"sample-cam": [{"name": "Gate"}], "Yard.2": []}}, ["Yard.2", "sample-cam"]),
+    ({"option_lines": {"sample-cam": {"front": {}}}, "lines": {"sample-cam": []}}, ["sample-cam"]),
+    ({"option_lines": {"sample-cam": {"front": {}}}}, ["sample-cam"]),
+    ({"lines": {}, "zones": {"sample-cam": []}}, []), ({"lines": {"\x1b[2J": [], "ok": []}}, ["ok"]),
+    (None, []), ("{", []), ([], []), ({"lines": ["sample-cam"]}, []), ({"lines": 5}, []), ("[" * 200_000, []),
+    ("a directory", [])])
+def test_a_rollback_to_a_version_from_before_the_lines_says_which_it_loses(installer, monkeypatch, remote, named):
+    pi, args, root, calls = installer
+    args.stage_only = False
+    pi.install(args)
+    args.release = "v2"
+    pi.install(args)
+    v1, file = root / "releases/v1", root / "remote.json"
+    (v1 / pi.LINES).unlink()
+    # the rest of this one asks for that module, so only its files are checked
+    monkeypatch.setattr(pi, "validate", lambda root, release, node, **k: pi.runtime(root, release, node))
+    (v1 / "runtime.json").write_text(json.dumps({**json.loads((v1 / "runtime.json").read_text()),
+                                                "source": pi.source_digest(v1, pi.source_files(v1))}))
+    if remote == "a directory":
+        file.mkdir()
+    elif remote is not None:
+        file.write_text(remote if isinstance(remote, str) else json.dumps(remote))
+    real = pi.restart
+
+    def restart(service):  # the old version writes the file without what it does not know, as soon as it runs
+        if file.is_file():
+            file.write_text("{}")
+        real(service)
+    monkeypatch.setattr(pi, "restart", restart)
+    args.action = "rollback"
+    got = pi.install(args)
+    assert got["release"] == "v1" and got.get("ignored_lines", []) == named
+    said = pi.said("rollback", got)
+    assert ("does not know lines" in said) is bool(named) and all(name in said for name in named)
+    if isinstance(remote, dict):  # and back to one that knows them: nothing to say
+        file.write_text(json.dumps(remote))
+        assert "ignored_lines" not in pi.install(args) and pi.selected(root, "current") == "v2"
 
 
 def test_deploy_passes_offers_on(installer, monkeypatch, tmp_path):

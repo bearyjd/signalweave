@@ -199,6 +199,17 @@ TARGETS: dict[str, Target] = {
                       ("_gone", "_new", "_in_boxes", "ahead", "see", "brisk", "goes_on", "_pairs", "_settle",
                        "settle", "_replay", "_look", "_note", "update", "_update", "_guarded",
                        "_settled_zone")),
+    "software": Target("apps/edge/signalweave_edge/software.py", ("tests/test_node_switch.py",)),
+    "software_switch": Target("scripts/pi_install.py", ("tests/test_node_switch.py",),
+                              ("journal", "last_switch", "unfinished", "can_switch", "on_trial", "newest_event",
+                               "queue_file", "confirmed_after", "version_of", "look", "known", "number", "commanded",
+                               "switched_off", "on_and_off", "watch_settings", "settings_before", "undo_settings",
+                               "to_undo", "forget_crashes", "try_version", "end_trial", "why_ended", "arrived",
+                               "keep_version", "go_back", "unknown_files", "refuse_switch", "stop_now", "hand_over",
+                               "finished", "carry_out", "switch_version", "settle")),
+    "software_core": Target("apps/core/signalweave_core/service.py", ("tests/test_node_switch.py",),
+                            ("node_software", "_software_said")),
+    "software_node": Target("apps/edge/signalweave_edge/node.py", ("tests/test_node_switch.py",), ("_versions",)),
     "lines": Target("adapters/vision/signalweave_adapter_vision/lines.py",
                     ("tests/test_lines_rule.py", "tests/test_lines.py")),
     "lines_camera": Target("adapters/vision/signalweave_adapter_vision/camera.py",
@@ -216,10 +227,11 @@ TARGETS: dict[str, Target] = {
                           ("lines_json", "coverage_json")),
     "offline_bundle": Target("scripts/offline_bundle.py",
                              ("tests/test_offline_bundle.py", "tests/test_offline_server.py")),
-    "offline_pi": Target("scripts/pi_install.py", ("tests/test_offline_pi.py",),
+    "offline_pi": Target("scripts/pi_install.py", ("tests/test_offline_pi.py", "tests/test_node_switch_install.py"),
                          ("names", "packages", "processor", "glibc", "fits", "honest", "select", "from_folder",
                           "shut_off", "fill", "child", "environment", "unusable", "ours", "discard", "alone",
-                          "unfinished", "leftovers", "own", "clear", "room", "enrolled", "working", "or_gone",
+                          "half_made", "in_use", "intact", "withdraw", "leftovers", "own",
+                          "clear", "room", "enrolled", "working", "or_gone",
                           "record", "make_way", "stage")),
     "offline_deploy": Target("scripts/pi_deploy.py", ("tests/test_offline_pi.py",),
                              ("remote", "ask_the_pi", "from_bundle", "detector_model", "bundle")),
@@ -300,6 +312,34 @@ EQUIVALENT: dict[str, str] = {
         "it cannot end at the look at which it is first told, because that takes 120 looks",
     "view_camera:CameraAdapter._view_report:swap:tell.append((0.0, view, clock - since, learned))#1":
         "what is told was already copied out of the faults that are cleared here",
+    "software:<module>:const:60.0#1": "how often it is tried again, not a promise",
+    "software:start_unit:const:10#1": "how long systemd may take, not a promise",
+    "software:Software._usable:ret:return False#1": "None is as false for the caller",
+    **{f"{name}:CoreService.commanded_settings:swap:out['lines'].pop(sensor, None)#1":
+        "the two take from different lists, so their order changes nothing"
+       for name in ("push_results", "options_core")},
+    "software_switch:journal:const:0#1":
+        "a journal without a count is one that was only asked, and its count is set then",
+    "software_switch:can_switch:ret:return False#1": "None is as false for the caller",
+    "software_switch:confirmed_after:ret:return False#1": "None is as false for the caller",
+    "software_switch:newest_event:const:10#1": "how long to wait for a locked file, not a promise",
+    "software_switch:confirmed_after:const:10#1": "how long to wait for a locked file, not a promise",
+    "software_switch:to_undo:ret:return False#1": "None is as false for the caller",
+    "software_switch:look:const:0#1": "without a number no process is looked at: neither 0 nor 1 has a version",
+    "software_switch:try_version:const:2#1": "how long it waits for systemd to answer again, not a promise",
+    "software_switch:try_version:const:2#2": "how often it looks; a crash shows for five seconds",
+    **{f"software_switch:try_version:cmp:{what}#1": "the two differ in one instant"
+       for what in ("now >= due", "now >= due + 2 * STEADY_S", "now - since >= STEADY_S")},
+    "software_switch:try_version:swap:forget_crashes(root)#1":
+        "the order of two steps while the node is stopped; after a cut between them both are done again",
+    "software_switch:hand_over:swap:with contextlib.suppress(OSError):     end_trial(root, why)#1":
+        "the order of two notes before the node is started; each of them ends the trial",
+    "software_switch:go_back:swap:with contextlib.suppress(OSError):     end_trial(root, why)#1":
+        "the order of two notes before the node is touched; each of them ends the trial",
+    "software_core:CoreService._software_said:cmp:first.fetchone()[0] > then.fetchone()[0]#1":
+        "two events never have the same number",
+    "software_node:EdgeNode._versions:guard:if not self.software:     return []#1":
+        "without it the fault that follows is caught, and the answer is the same",
     "options_core:CoreService.due_commands:drop:self.storage.begin_write('commands')#1":
         "a second lock of one write transaction: only two writers at once on PostgreSQL could tell",
     "options_core:CoreService.due_commands:swap:self.storage.begin_write('commands')#1":
@@ -855,6 +895,9 @@ EQUIVALENT: dict[str, str] = {
         "the message is on its way before the first download either way",
     "offline_pi:ours:ret:return False#1": "None counts as no for every caller",
     "offline_pi:room:const:0#1": "a byte does not show in MiB",
+    "offline_pi:intact:ret:return False#1": "None is as false for the caller",
+    "offline_pi:stage:swap:withdraw(root, args.release)#1":
+        "an empty directory in between is no version that could be started",
     "offline_pi:stage:swap:replace(dest / 'runtime.json', json.dumps(cfg).encode())#1":
         "a cut between the two leaves the installer's copy, by which the version is known too",
     "offline_pi:processor:const:2#1": "sys.maxsize is 2**31 - 1 or 2**63 - 1: any limit between tells them apart",

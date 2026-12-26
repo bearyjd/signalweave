@@ -91,4 +91,6 @@
 - Stock Raspberry Pi OS has no Landlock, so isolated plugins refuse to start there with the default backend.
   `backend = "container"` (ADR-0014, experimental) is the alternative: tested on amd64 podman only, never on arm64, a Pi or a
   kernel without Landlock.
+- Switching a node's version from the dashboard (ADR-0037, experimental) was tested with a stand-in for systemd only. Raise `STATE_FORMAT` in
+  `scripts/pi_install.py` when a file of the node changes its meaning, or an older version would ignore a setting that limits collection.
 - Quality flags are a closed list (docs/EVENT-SCHEMA.md): an event with any other flag is dropped.
