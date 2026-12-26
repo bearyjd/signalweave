@@ -175,12 +175,15 @@ def fill(s, seed, others, given=GIVEN[0]):
             does(m + 0.1, lambda m=m: cameras.update(s.core, s.ago(minutes=m)))
     first, last = turns.randrange(200, 2880), turns.choice([-1, 0, turns.randrange(100, 200)])
     swaps = turns.sample(range(60, first), turns.choice([0, 1, 1, 2]))
+    # one of the two has it masked from the start, or from before what is still stored, to some time before it turns
+    hidden_to = extra.randrange(lo, first) if first > (lo := max([last, *swaps]) + 120) else first
     for m in range(first // 5 * 5, -1, -5):
         store(m + 0.53, "sensor.health", sensor="eye", state="ok")
         if m % 60 == 0:
             line = sum(m > at for at in swaps) % 2 == 1
-            store(m + 0.54, "sensor.lines" if line else "sensor.zones", sensor="eye",
-                  zone="Kerb" if m > last else "Other", **({"points": DIAGONAL} if line else {"polygon": SQUARE}))
+            if not others or m <= hidden_to:
+                store(m + 0.54, "sensor.lines" if line else "sensor.zones", sensor="eye",
+                      zone="Kerb" if m > last else "Other", **({"points": DIAGONAL} if line else {"polygon": SQUARE}))
             if others:  # one more name in the same description, that turns at another time
                 store(m + 0.54, "sensor.lines" if m > hides["Kerb"] else "sensor.zones", sensor="eye", zone="zz-Eye",
                       **({"points": DIAGONAL} if m > hides["Kerb"] else {"polygon": SQUARE}))
@@ -246,7 +249,9 @@ def fill(s, seed, others, given=GIVEN[0]):
     # what may take something of theirs is the same in both
     deletes(pick, pick.choice(["vision.", "vision.vehicle.", ""] if GATE in given else ["contact.", "sensor.", ""]))
     deletes(pick, "sensor.view")
-    does(50, lambda: s.core.set_retention({"standard": 60, "short": 5}, s.now, "admin"))
+    does(50, lambda: s.core.set_retention({"standard": 60, "short": 1 if seed % 8 == 6 else 5}, s.now, "admin"))
+    if seed % 8 == 6:
+        does(49, lambda: s.core.apply_retention(s.now))
     if seed % 4 == 3:
         does(40, lambda: s.core.audit(s.now, "restore.carried", {"events": 3, "refused": 0, "since": format_ts(
             s.ago(minutes=700)), "until": format_ts(s.ago(minutes=600))}))
@@ -1307,17 +1312,80 @@ def test_a_sensor_that_never_said_what_it_is_has_a_name_that_turns(site):
         assert (rows[was_line]["vehicles"], rows[was_line]["some_s"], rows[was_line]["state"]) == ("", "0", "unknown")
 
 
-def test_before_the_first_report_that_is_left_nothing_tells_what_a_name_was(site):
-    """The reports of an eye are kept for some days only, and its visits for longer."""
+@pytest.mark.parametrize("swept", [False, True])
+def test_before_the_reports_that_are_kept_nothing_tells_what_a_name_was(site, swept):
+    """The reports of an eye are kept for two days, and its visits for longer. It was a line until 4000 minutes ago."""
+    site.core.set_retention({"short": 2}, site.ago(days=20), "admin")
     for m in range(6 * 1440, -1, -10):
         site.ok(m, sensor="eye")
-        if m % 60 == 0 and m <= 3000:
-            site.store("sensor.zones", m + 0.2, sensor="eye", zone="Kerb", polygon=SQUARE)
+        if m % 60 == 0:
+            line = m > 4000
+            site.store("sensor.lines" if line else "sensor.zones", m + 0.2, sensor="eye", zone="Kerb",
+                       **({"points": DIAGONAL} if line else {"polygon": SQUARE}))
+    if swept:
+        site.core.apply_retention(site.now)
     cameras.update(site.core, site.now + timedelta(seconds=90))
-    r = _Reader(site.core, site.ago(days=6), site.now, site.now, Scope(COUNTED, viewer_zones=Places((EYE,))), {})
-    [(first, last)] = r._surely(EYE).spans
-    assert abs(first - site.ago(minutes=3000)) < timedelta(minutes=1) and last.year == 9999
+
+    def reader(days):
+        return _Reader(site.core, site.ago(days=days), site.now, site.now,
+                       Scope(COUNTED, viewer_zones=Places((EYE,))), {})
+    [(first, last)] = reader(6)._surely(EYE).spans
+    # up to the next full hour
+    assert timedelta(0) <= first - site.ago(days=2) <= timedelta(hours=1) and last.year == 9999
+    r = reader(6)
     assert r._never(EYE, "line").spans == [(first, last)] and r._never(EYE, "zone").spans == []
+
+
+def test_a_sensor_heard_only_since_then_was_always_what_it_says_first(site):
+    for m in range(3000, -1, -10):
+        site.ok(m, sensor="eye")
+        if m % 60 == 0 and m <= 2000:
+            site.store("sensor.lines" if m > 900 else "sensor.zones", m + 0.2, sensor="eye", zone="Kerb",
+                       **({"points": DIAGONAL} if m > 900 else {"polygon": SQUARE}))
+    r = _Reader(site.core, site.ago(days=6), site.now, site.now, Scope(COUNTED, viewer_zones=Places((EYE,))), {})
+    assert [was for _, was in r._turns(EYE)] == ["line", "zone"] and r._turns(EYE)[0][0].year == 1
+
+
+@pytest.mark.parametrize("kind", ["zone", "line"])
+@pytest.mark.parametrize("edge", ["the start", "what is kept"])
+def test_a_mask_over_the_first_reports_of_an_eye_does_not_show(tmp_path, monkeypatch, edge, kind):
+    """What a sensor that never said what it is reported of a place goes back to a time that is the same for all."""
+    now = datetime.now(UTC).replace(microsecond=0)
+    stop_clock(monkeypatch, now + timedelta(seconds=10))
+
+    def answers(masked):
+        (tmp_path / str(masked)).mkdir()
+        s = Site(tmp_path / str(masked), now)
+        try:
+            if edge == "what is kept":
+                s.core.set_retention({"short": 2}, s.ago(days=20), "admin")
+            for m in range(5000, -1, -10):
+                s.ok(m)
+                s.ok(m, sensor="eye")
+                if m % 60 == 0:
+                    s.report(m + 0.2, "Gate")
+                    if not masked or not (3000 < m if edge == "the start" else 2400 < m < 3400):
+                        s.store("sensor.zones" if kind == "zone" else "sensor.lines", m + 0.2, sensor="eye",
+                                zone="Kerb", **({"polygon": SQUARE} if kind == "zone" else {"points": DIAGONAL}))
+                    cameras.update(s.core, s.ago(minutes=m))
+            for m in (4990, 100):
+                s.visit(m, "Kerb", f"t{m}", sensor="eye") if kind == "zone" else s.store(
+                    "vision.vehicle.crossed_in", m, sensor="eye", zone="Kerb")
+            s.core.apply_retention(s.now)
+            cameras.update(s.core, s.now + timedelta(seconds=90))
+            limit(s, GATE, EYE)
+            c = s.client("viewer")
+            urls = [address(s, url, f) for asked in ASKED.values() for url, f in asked]
+            urls += ["/api/history?" + query(s, **{"since": format_ts(s.ago(minutes=a)),
+                                                   "until": format_ts(s.ago(minutes=b)), **f})
+                     for a, b in ((4600, 3500), (4600, 0), (2800, 2500)) for f in (
+                         {}, {"type": "vision.vehicle.entered"}, {"type": "vision.vehicle.entered", "zone": "Kerb"},
+                         {"type": "vision.vehicle.crossed_in"}, {"sensor": "eye"})]
+            return {url: said(c.get(url)) for url in urls}
+        finally:
+            s.core.close()
+    with_, without = answers(True), answers(False)
+    assert [url for url in with_ if with_[url] != without[url]] == []
 
 
 def test_a_line_tells_nothing_of_the_detector_that_a_zone_needs(site):

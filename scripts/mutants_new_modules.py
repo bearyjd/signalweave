@@ -782,8 +782,10 @@ EQUIVALENT: dict[str, str] = {
         "the name of what is remembered: with the zone in it, it is only looked up once more",
     "coverage:_Reader._never.find:cmp:at < end#1":
         "it adds a moment, and a moment has no length",
-    "coverage:_Reader._turns_reported:cmp:parse_ts(heard) < turns[0][0]#1":
-        "first heard at the moment of the first report: it was expected at no time before that",
+    "coverage:_Reader._turns_reported:cmp:parse_ts(heard) >= kept#1":
+        "first heard at the moment from which the reports are kept: it was expected at no time before that",
+    "coverage:_Reader._turns_reported:cmp:at <= kept#1":
+        "a turn at the very moment from which the reports are kept: what came before it lasts no time",
     **{f"coverage:_Reader._seen_within:{what}#1":
        "it only saves the query, which finds the same" for what in (
            "cmp:first >= start", "cmp:first < end", "bool:first < end and last >= start")},

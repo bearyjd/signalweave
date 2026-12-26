@@ -615,6 +615,7 @@ class _Reader:
         self.names: dict[Key, Key] = {named(*pair): pair for pair in self._once(("sensors",), core._sensors)
                                       if not (self.viewer and pair[0] in self.forgotten)}
         self.listed = cameras.load(core)
+        self.kept_from = self._once(("kept", self.viewer), lambda: _kept_from(self.core, self.now, self.viewer))
         # before `_only_those_of`: a place that cannot be shown now may be of a sensor that has no other
         # Whether one that never said what it is stands on the list goes by all that it sent, so it is none of these
         self.entries = {key: e for e in (self.listed or {"cameras": []})["cameras"]
@@ -694,8 +695,9 @@ class _Reader:
 
     def _turns_reported(self, place: Place, now: str) -> list[tuple[datetime, str | None]]:
         """Of a sensor that never said what it is, core has no record. What it reported of this place tells it, and
-        nothing else that it sent. If it was heard before the first of these that is still stored, nothing tells what
-        the place was then: None."""
+        nothing else that it sent. The first of these also speaks for the time before, back to where they are kept from:
+        that goes by the settings, so it is the same if the place was masked at first. If the sensor was heard earlier
+        than that, nothing tells what the place was then: None."""
         def find() -> dict[Place, list[tuple[datetime, str]]]:
             only, names = _in_zones(tuple(p for p in (*self.scope.viewer_zones, *self.scope.viewer_zones.missing)
                                           if named(*p[:2]) not in self.entries))
@@ -713,8 +715,11 @@ class _Reader:
             return [(FIRST, now)]
         (heard,) = self.core.db.execute("SELECT MIN(ts) FROM events WHERE event_type='sensor.health' AND node_id=? AND "
                                         "sensor_id=?", place[:2]).fetchone()
-        before = heard and parse_ts(heard) < turns[0][0]
-        return [(FIRST, None), *turns] if before else [(FIRST, turns[0][1]), *turns[1:]]
+        kept, _ = self._stored_from(("sensor.lines", "sensor.zones"))
+        if not heard or parse_ts(heard) >= kept:
+            return [(FIRST, turns[0][1]), *turns[1:]]
+        old = sum(at <= kept for at, _ in turns) or 1  # some may wait for the next sweep
+        return [(FIRST, None), (kept, turns[old - 1][1]), *turns[old:]]
 
     def _doubtful_from(self, place: Place, at: datetime) -> datetime:
         """From when on it may have been what a description at this time says: for as long as one takes, and for as long
@@ -1249,7 +1254,6 @@ class _Reader:
 
     # -- all of it ------------------------------------------------------------------------------------------
     def read(self) -> Coverage:
-        self.kept_from = self._once(("kept", self.viewer), lambda: _kept_from(self.core, self.now, self.viewer))
         self.health_from, _ = self._stored_from(("sensor.health",))
         self.known_from, exact = self._stored_from(LISTED if self.whole else self.scope.types)
         self.log = self._log_of(self.scope.types)
