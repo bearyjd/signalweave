@@ -4439,12 +4439,13 @@ def redrawn(page, tab, node: str, sensor: str, zone: str) -> None:
     page.unroute("**/api/preview/detections")
     page.route("**/api/preview/detections", late.append)
     refresh()
-    check("places: a new picture does not wear the boxes of the one before", len(late) == 1 and box.count() == 0
+    check("places: a new picture does not wear the boxes of the one before", late and box.count() == 0
           and picture.count() == 1, (len(late), box.count()))
-    boxes(late[0])
-    expect(box).to_have_count(1)
     page.unroute("**/api/preview/detections")
     page.route("**/api/preview/detections", boxes)
+    for held in late:  # the page may have asked by itself too, and only the newest answer counts
+        boxes(held)
+    expect(box).to_have_count(1)
     page.evaluate("document.querySelector('#zones-map').scrollIntoView({block: 'center'})")
     at = page.locator("#zones-map svg").bounding_box()  # the pointer goes down on its edge, and it goes meanwhile
     page.mouse.move(at["x"] + at["width"] * 0.6, at["y"] + at["height"] * 0.4)
