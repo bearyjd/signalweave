@@ -452,6 +452,7 @@ def test_the_id_of_a_message_does_not_change_with_what_was_watched(site):
     first = sent.look(6)
     assert first["alerts"][0]["coverage"] == "unknown"
     site.beats(5 + 1 / 12, 6.2, came=6.1)  # the reports of that time arrive
+    assert sent.look(6.16) is first  # it takes connections again: nothing is sent for 2 minutes
     again = sent.look(6.2)
     assert len(sent.bodies) == 2 and again["alerts"][0]["coverage"] == "watched" and again["id"] == first["id"]
 

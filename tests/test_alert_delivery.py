@@ -429,7 +429,8 @@ def test_a_repeat_has_the_same_id_and_the_next_message_another(site):
     site.answer = ("timeout", None)
     [first] = site.after(seconds=15)
     site.answer = (None, 200)
-    [again] = site.after(minutes=1)
+    assert site.after(minutes=1) == []  # it takes connections again; see the test of BACK_S
+    [again] = site.after(minutes=2)
     assert again == first
     site.store(**CAR)
     [other] = site.after(hours=1)
@@ -475,6 +476,52 @@ def test_failures_wait_longer_each_time_and_operators_are_told(site):
     assert message["alerts"][0]["count"] == 1 and delivery.failing(site.core) is None
 
 
+@pytest.mark.parametrize("restarted", [False, True])
+def test_a_receiver_that_was_away_gets_the_message_two_minutes_after_it_is_back(site, restarted):
+    """Seen with Home Assistant 2026.12.3: until it has started it answers 200 and drops the message."""
+    there, looks = [False], []
+
+    def send(conf, make):
+        if not there[0]:
+            return "connection", None
+        if (body := make()) is None:
+            looks.append(site.now)
+            return "nothing", None
+        site.sent.append(json.loads(body))
+        return None, 200
+    site.send = send
+    site.sender._send = send
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    assert site.after(seconds=15) == [] and site.after(seconds=30) == [] and not looks
+    assert site.settings.report(site.now)["failures"] == 2
+    if restarted:
+        site.sender._drop()
+        site.restart()
+    there[0] = True
+    assert site.after(seconds=59) == [] and not looks
+    assert site.after(seconds=1) == [] and len(looks) == 1  # a connection, with nothing sent
+    assert site.after(seconds=119) == [] and len(looks) == 1
+    assert site.settings.report(site.now)["failures"] == 2  # nothing was accepted yet
+    [message] = site.after(seconds=1)
+    assert message["alerts"][0]["count"] == 1 and len(looks) == 1
+    assert site.settings.report(site.now)["failures"] == 0
+    site.store(**CAR)
+    assert len(site.after(minutes=31)) == 1 and len(looks) == 1  # and from then on at once
+
+
+def test_a_receiver_that_goes_away_again_is_looked_for_again(site):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    site.answer = ("timeout", None)
+    assert len(site.after(seconds=15)) == 1
+    assert site.after(seconds=30) == [] and len(site.after(seconds=120)) == 1  # looked, then failed once more
+    site.answer = (None, 200)
+    assert site.after(seconds=60) == [] and len(site.after(seconds=120)) == 1
+
+
 def test_a_problem_is_told_once_while_it_stands(site):
     site.problem("old")
     site.use(SYSTEM)
@@ -507,7 +554,8 @@ def test_another_problem_is_another_message_though_it_looks_the_same(site):
     site.answer = ("timeout", None)
     [first] = site.after(minutes=1)
     site.problem("two")
-    [second] = site.after(minutes=1)
+    assert site.after(minutes=1) == []
+    [second] = site.after(minutes=2)
     assert first["alerts"] == second["alerts"] and first["id"] != second["id"]
 
 

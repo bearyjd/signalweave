@@ -265,7 +265,8 @@ def test_what_was_not_sent_for_a_day_is_left_out(site):  # noqa: F811
     site.store(**CAR)
     site.answer = ("connection", None)
     assert len(site.after(seconds=15)) == 1
-    assert len(site.after(hours=24, seconds=-5)) == 1
+    assert site.after(hours=24, seconds=-5 - delivery.BACK_S) == []  # it takes connections again
+    assert len(site.after(seconds=delivery.BACK_S)) == 1
     assert site.after(minutes=11) == []
 
 

@@ -45,6 +45,9 @@ DEADLINE_S = 10.0  # for everything, however slowly the receiver answers
 TICK_S = 5.0
 GAP_S = 30.0  # between two messages
 RETRY_MAX_S = 600.0
+# Between the moment a receiver that did not answer takes connections again and the message. Home Assistant answers "OK"
+# from its first second on and drops what it is sent until it has started: 13 s with nothing in it, longer in a house.
+BACK_S = 120.0
 FAILING_AT = 3  # failures in a row until operators are told
 TEST_WAITS = timedelta(minutes=2)  # a test that core did not get to by then is dropped
 SETTLE = timedelta(seconds=12)  # an event is stored up to this long after its receipt was stamped (the lock waits 10 s)
@@ -459,6 +462,7 @@ class Sender:
         # rule id -> {"of", "at", "sent", "told"}. What is stored is for a restart: this counts, also if storing fails
         self._marks: dict[str, dict[str, Any]] = {}
         self._failures = 0
+        self._away = False  # the last try got no answer at all: see BACK_S
         self._next = 0.0
         self._last: tuple[dict, bool, list | None] | None = None  # (settings, whether problems are sent, quiet hours)
         self._fault_told = False
@@ -503,6 +507,7 @@ class Sender:
             if conf and self._on != conf["on"]:
                 self._on, self._next = conf["on"], 0.0
                 self._marks, self._failures = stored.get("rules", {}), stored.get("failures", 0)
+                self._away = self._failures > 0 and (stored.get("result") or {}).get("status") is None
                 if stored.get("result"):  # core was restarted
                     ago = (self._wall() - parse_ts(stored["result"]["at"])).total_seconds()
                     self._next = self._clock() + self._pause() - ago if 0 <= ago < self._pause() else 0.0
@@ -537,6 +542,12 @@ class Sender:
         if marks != stored.get("rules", {}):
             self._record(conf, marks, None)
         if alerts and self._clock() >= self._next:
+            if self._away:  # only a connection, nothing is sent
+                if (result := self._attempt(conf, lambda: None)) is None:
+                    self._away, self._next = False, self._clock() + BACK_S
+                else:
+                    self._record(conf, marks, result)
+                return
             held: dict[str, Any] = {}
 
             def make() -> bytes | None:
@@ -646,6 +657,7 @@ class Sender:
         if reason == "nothing":
             return None
         self._failures = 0 if reason is None else self._failures + 1
+        self._away = reason is not None and status is None
         self._next = self._clock() + self._pause()
         if reason:
             log.warning("an alert was not delivered: %s", REASONS[reason])
