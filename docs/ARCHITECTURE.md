@@ -1214,13 +1214,14 @@ can be made to connect to other things.
 10. *Failure.* Tried again after 30 seconds, then with growing pauses up to 10 minutes, each time with what is true then.
     After three failures operators and admins see it under "Worth a look", with a fixed reason (name not found, address
     not allowed, no connection, certificate, refused with status). A lost answer can cause a repeat.
-    *Changed on 2026-12-26:* after a try without any answer the next one only connects, and the message follows 2 minutes after that worked.
+    *Changed on 2026-12-26:* an alert goes only to a receiver that core has reached for 2 minutes, with no try unanswered since. To any other core first only connects.
     Home Assistant answers 200 from its first second on and drops what comes until it has started (seen with 2026.12.3), so a retry in those seconds
-    lost the message. The price is 2 minutes after each outage. The receiver is *open*, *away* (the last
-    try had no answer) or *back* (it took a connection after that, until 2 minutes later). Between an unanswered try and the next alert there is always a whole
-    wait, whatever is tested, saved or restarted meanwhile. The 24 hours of a message count from when the receiver was back, at most a day longer (quiet hours can begin in the wait).
-    The state is stored with the result, and belongs to a host and port. `Sender` in `delivery.py` lists what holds. Not covered: a first try that falls into
-    the start, a receiver that was off only between two tries, and one behind a proxy that answers in its place.
+    lost the message. Since when it has been reached is kept in memory only, by the steady clock,
+    for each host and port. So no save, clock jump or full disk can shorten the wait, and after a start of core every receiver is unknown (after a power cut both start at once). A
+    stored state was tried first and dropped: each way to lose or misread it was a way to send too early. The price is 2 minutes for the first alert after each outage,
+    each start of core and each new address. The 24 hours of a message count from when the receiver was there again, at most a day longer (quiet hours can begin in the wait);
+    this moment is stored. `Sender` in `delivery.py` lists what holds, and `tests/test_alert_delivery_model.py` tries random sequences against it. Not covered: a receiver
+    that was off only between two tries, and one behind a proxy that answers in its place.
 11. *After a restore delivery is paused* until an admin turns it on again, because a copy of a server must not send as if
     it were the server (`server_upkeep.py restore`; by hand `core_snapshot.py restore --pause-alerts`). Upgrade and rollback leave it as it was.
 

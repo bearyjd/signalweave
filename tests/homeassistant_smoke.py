@@ -371,11 +371,11 @@ class Trial:
         return self.states()["automation.signalweave_alert"]["attributes"]["last_triggered"]
 
     def came_back(self) -> float | None:
-        """When core found the receiver taking connections again, from what it stores of the wait."""
+        """When core found the receiver taking connections again, from what it stores of what was due then."""
         with closing(sqlite3.connect(f"file:{self.db}?mode=ro", uri=True, timeout=5)) as db:
             row = db.execute("SELECT value FROM settings WHERE key='alert_delivery_state'").fetchone()
-        back = row and json.loads(row[0]).get("back")
-        return datetime.fromisoformat(back["at"]).timestamp() if back else None
+        held = row and json.loads(row[0]).get("held")
+        return datetime.fromisoformat(held).timestamp() if held else None
 
     def next_push(self, seconds: float) -> str | None:
         """The message that comes within this time, else None."""
@@ -572,6 +572,7 @@ def webhook(t: Trial) -> None:
         "manufacturer": "none", "model": "none", "os_name": "none", "os_version": "1", "supports_encryption": False,
         "app_data": {"push_token": "none", "push_url": f"http://{HERE}:{PUSH_PORT}/push"}})
     check(until(lambda: "mobile_app_phone" in str(t.ha_ask("/api/services")), 20), "a phone is registered")
+    pressed = time.monotonic()
     t.test_button()
     message = t.next_push(20)
     check(message == "This is a test.", "the test button reaches the phone's service", message)
@@ -589,7 +590,9 @@ def webhook(t: Trial) -> None:
     t.stop("dashboard"), t.stop("token-api")
     t.say("porch", "porch-cam", "vision.vehicle.entered", {"track_id": "a1", "category": "car"}, zone="Porch")
     said = time.monotonic()
-    message = t.next_push(60)
+    message = t.next_push(180)
+    check(time.monotonic() - pressed >= 119, "the first alert waits until core has reached it for 2 minutes",
+          f"{time.monotonic() - pressed:.0f} s after the test")
     check(message is not None and "in Porch: 1 (simulated)." in message and "more" not in message,
           f"an arrival reaches the phone's service ({time.monotonic() - said:.0f} s)", message)
     t.dashboard()

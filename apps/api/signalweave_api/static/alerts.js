@@ -338,7 +338,7 @@ function deliveryText(d) {
   const r = d.result;
   if (!r) return `${state} Nothing was sent yet.`;
   const what = r.test ? "test" : "message";
-  return `${state} ${r.reason === null ? `The last ${what} was accepted at ${when(r.at)}.${r.fresh ? " The receiver had only just come back and may still be starting: look whether the test arrived. Alerts wait 2 minutes." : ""}`
+  return `${state} ${r.reason === null ? `The last ${what} was accepted at ${when(r.at)}.${r.fresh ? " Core has reached the receiver for less than 2 minutes. If it is still starting, it may have dropped the test: look whether it arrived. Alerts wait 2 minutes." : ""}`
     : `The last ${what} failed at ${when(r.at)}: ${DELIVERY_REASONS[r.reason] ?? r.reason}${r.reason === "status" ? ` (status ${r.status})` : ""}.`}`;
 }
 async function loadDelivery() {

@@ -52,8 +52,9 @@ Address: `http://<home-assistant>:8123/api/webhook/a-long-random-id`, format **J
   `notify.mobile_app_<its name>`. As long as there is no phone, the automation runs, sends nothing and reports no error.
 - **A wrong webhook id looks like success here**, because Home Assistant answers "OK" also for an id that does not exist. To check it, open the address in a browser
   on your network: error 405 means that the id exists, an empty page without an error that it does not.
-- **While Home Assistant starts** it also answers "OK" and drops the message, until all of it has started (13 seconds with nothing in it, longer in a house). If core found it off, it therefore
-  waits 2 minutes from when it is back before it sends. A message that core first tries in those seconds is lost: it is in the alert history only.
+- **While Home Assistant starts** it also answers "OK" and drops the message, until all of it has started (13 seconds with nothing in it, longer in a house). Core therefore
+  sends only once it has reached it for 2 minutes. If Home Assistant restarts without core noticing, because nothing was to be sent while it was off, a message that falls into
+  its start is lost: it is in the alert history only.
 - Nothing is sent when a problem is over. The [MQTT states](DEPLOYMENT.md#home-assistant) show that.
 
 ### ntfy
@@ -98,8 +99,8 @@ deleting events, ending a consent or masking a zone does not reach a message tha
 - Activity in a new or renamed zone is not sent until the camera has reported the zone for about 2 hours, because until then it could
   be masked. What happened in that time may never be sent; it is in the alert history.
 - If the receiver fails, core tries again after 30 seconds and then with longer pauses, up to 10 minutes. If it did not answer at all, core first only
-  connects, and sends 2 minutes after that worked. A test in between goes at once and does not shorten this; the page then says that the receiver may still be starting. What was
-  due when the receiver came back is sent, also if a day has passed meanwhile. After 3 failures operators see it under **Worth a look**.
+  connects, and sends 2 minutes after that worked. The first alert after a start of core, or to a new address, waits in the same way. A test goes at once and does not shorten this; for these 2 minutes
+  the page says that it may have been dropped. What was due when the receiver was there again is sent, also if a day has passed meanwhile. After 3 failures operators see it under **Worth a look**.
 
 **A server that is off sends nothing. Silence does not mean that all is well.** Nor does it if a camera is off: only a message that is sent says
 whether anybody was watching, so send a rule about system problems too. Let something else watch the server, for example a

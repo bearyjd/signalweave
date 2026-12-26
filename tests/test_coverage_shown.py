@@ -398,6 +398,7 @@ class Sent:
         settings.choose(rule, True, self.now, "ann")
         self.sender = delivery.Sender(lambda: site.core, ZoneInfo("Europe/Berlin"), send=self.send,
                                       wall=lambda: self.now, clock=lambda: (self.now - at(0)).total_seconds())
+        self.sender._reached[("192.168.1.20", 80)] = float("-inf")  # it has been there for long
 
     def send(self, conf, make):
         body = make()

@@ -1016,7 +1016,7 @@
 - [x] Alert delivery and the MQTT states tried with a real Home Assistant 2026.12.3 (2026-12-26, `tests/homeassistant_smoke.py`, made-up data). Found and fixed: a retry that fell into
   its start was lost (`BACK_S`); a Home Assistant started while core was off showed old states as new (`KEPT_S`); the example said "system : 1"; the MQTT settings had moved.
 - [ ] Alert delivery: a real phone; mail through a server on the network.
-- [ ] Alert delivery: a first try that falls into the start of Home Assistant is lost. A GET on the webhook would tell (405 if the id exists, 200 if not), and also a wrong id, but only for Home Assistant,
+- [ ] Alert delivery: a try that falls into the start of Home Assistant is lost if core did not notice that it was off. A GET on the webhook would tell (405 if the id exists, 200 if not), and also a wrong id, but only for Home Assistant,
   and it writes a warning into its log each time. Owner decision, because ADR-0028 lets core send nothing but the messages.
 - [ ] Alert delivery, rare cases left from the last review: if core's clock ran ahead when a rule was chosen and is corrected later, a late event of those
   minutes may not be sent; after a save whose follow-up request fails, the next save can be refused once; a save that hangs keeps the button
