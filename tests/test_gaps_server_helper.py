@@ -385,7 +385,10 @@ def test_refusals_have_a_limit_on_every_day(server):  # noqa: F811
     ("upgrade", {"by": ONE, "stage": "ended"}, OLD, ("not_done", "interrupted")),
     ("upgrade", {"by": None, "stage": "ended", "backup": "/b"}, OLD, ("not_done", "interrupted")),
     ("back", {"by": ONE, "stage": "ended", "backup": "/b"}, OLD, ("not_done", "interrupted")),
-    ("back", {"by": ONE, "stage": "ended", "backup": "/b"}, NEW, ("done", None)),
+    ("back", {"by": ONE, "stage": "ended", "backup": "/b"}, NEW, ("not_done", "interrupted")),
+    ("back", {"by": ONE, "stage": "ended", "backup": "/b", "status": 0, "action": "rollback"}, NEW, ("done", None)),
+    ("upgrade", {"by": ONE, "stage": "ended", "backup": "/b", "status": 0, "action": "rollback"}, OLD,
+     ("went_back", "interrupted")),
     ("upgrade", {"by": ONE, "stage": "person", "backup": "/b"}, OLD, ("needs_person", "interrupted")),
     ("upgrade", {"by": ONE, "stage": "switching", "backup": "/b"}, NEW, (None, None))])
 def test_how_a_request_ended_that_was_cut_off(server, action, note, runs, expected):  # noqa: F811

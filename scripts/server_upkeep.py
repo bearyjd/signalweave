@@ -71,7 +71,9 @@ FROM_COMMIT = re.compile(r"([0-9A-Za-z.]{1,20}-([0-9a-f]{12,40}))(?:-\w+)?")  # 
 NOT_RUN = 125                  # podman's exit status when the container did not start
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 # For a server with a helper (server_helper.py, ADR-0043), in `state_dir`: that there is one, and how far a command got
-HELPER, JOURNAL, PREPARED = "helper.json", "upkeep.json", "prepared.json"
+HELPER, JOURNAL, PREPARED, RUNNING = "helper.json", "upkeep.json", "prepared.json", "running.json"
+STAMP = "%Y-%m-%dT%H:%M:%SZ"
+LOST, LOST_TOLD = "lost.txt", "lost-told.txt"  # beside the data that a way back replaced: what it does not have
 WRITTEN = (si.IMAGE_KEY, si.BROKER_KEY, si.PULL_KEY)  # the settings that these commands themselves write
 # What an upgrade or a way back takes from this folder beside the image. The helper refuses if it is not as it was
 GOES_ALONG = ("compose.secure.yml", "infrastructure/docker/mosquitto.secure.conf", "infrastructure/docker/edge.toml",
@@ -169,6 +171,14 @@ BUNDLED = "This server was installed from a bundle, so nothing is downloaded for
 
 class Stop(Exception):
     """An expected end; the message is for the person."""
+
+
+class Missing(Stop):
+    """podman does not list a container that has to exist. `rows`: those that it lists."""
+
+    def __init__(self, services: set[str], rows: list[dict]):
+        super().__init__(f"podman lists no container of {' and '.join(sorted(services))}, which this server has.")
+        self.services, self.rows = services, rows
 
 
 class NeedsPerson(Exception):
@@ -366,10 +376,25 @@ def along(root: Path, env: dict[str, str], but: tuple[str, ...] = (si.IMAGE_KEY,
 
 
 class Upkeep:
+    """One command on one server. Four rules, each kept in one place (ADR-0043), because two reviews found the same kind
+    of fault in several:
+
+    1. Nothing ends as done, and no journal is ended, before the services that ran before were all seen running and
+       healthy in one list of podman's that is not empty, with the version that the result names (`unseen`). Otherwise
+       a person is needed, and hears why. An end is on the disk before anybody is told (`commit`).
+    2. Only `listing` asks podman which containers there are. It knows which have to exist: one that is missing is "not
+       known". That is asked again, and is then an error (`Missing`).
+    3. Without a person, a snapshot takes the place of the data only in the upgrade that made it, within an hour, and
+       not if the server was in use since (`Helper.fresh` and `Mending.prepare` in server_helper.py). Else the helper
+       starts what is there, if that is one version, and says which command ends it.
+    4. What a snapshot does not have is written down before it takes the place of the data (`note_lost`), and is told
+       when the way back ends, whoever ends it (`tell_lost`).
+
+    An exception to 1: `server_helper.py install` is a person's word that the server is in order. It wants core and the
+    dashboard healthy, and names what else ran before."""
     by = ""        # for whom: "" is a person at a terminal, else the helper's word for it
     task = ""      # what an admin asked for in the dashboard, if this is that
     held = False   # whether the caller holds the lock of the settings file
-    sound = False  # whether the server was found healthy, as one version: what was cut off before that is settled
 
     def __init__(self, host: Host, out, *, project: str, env_file: Path, root: Path = ROOT, wait_s: float = 180,
                  dry: bool = False):
@@ -405,9 +430,12 @@ class Upkeep:
         self.logs_kept = False                # those of core and of the dashboard, before going back
         self.notes = state_dir(host, project)       # where a helper looks, if this server has one
         self.left: dict = {}                  # the journal of the command before
+        self.known: set[str] = set()          # the services whose containers have to exist now
+        self.action = ""                      # which command this is
         self.noted: dict = {}                 # what this command wrote there
         self.unsaved: dict = {}               # what it had to write there at the end and could not
-        self.finished = False                 # an upgrade: the new version runs, and it was looked at
+        self.finished = False                 # it is done: the version that it names runs, and that was looked at
+        self.lost: list[Path] = []            # lists of what a snapshot did not have, that were told now
 
     # -- talking ---------------------------------------------------------------------------------------
     def say(self, text: str) -> None:
@@ -434,22 +462,36 @@ class Upkeep:
         return got[1].strip() if got and got[0] == 0 else None
 
     def containers(self, *services: str) -> list[dict]:
+        found = self.listing(f"label=com.docker.compose.project={self.project}", self.known)
+        return [c for c in found if not services or c["service"] in services]
+
+    def listing(self, which: str, known: set[str]) -> list[dict]:
+        """Rule 2. The only place that asks podman which containers there are, those that do not run too. `known`: the
+        services that have to be among them. podman can give an empty list, or a part of it, and call that fine."""
+        rows, missing = None, set()
         for again in (True, True, False):
-            text = self.ask("ps", "-a", "--filter", f"label=com.docker.compose.project={self.project}", "--format",
-                            "json")
-            try:
-                rows = None if text is None else json.loads(text or "null") or []
-            except ValueError:
-                rows = None
-            if rows is not None:
-                break
-            if not again:
-                raise Stop("podman did not say which containers there are (podman ps -a).")
-            self.host.sleep(2)
-        out = [{"id": r["Id"], "service": (r.get("Labels") or {}).get("com.docker.compose.service"),
-                "running": r.get("State") == "running", "image_id": r.get("ImageID", ""), "image": r.get("Image", "")}
-               for r in rows]
-        return [c for c in out if not services or c["service"] in services]
+            rows = self.rows(self.ask("ps", "-a", "--filter", which, "--format", "json"))
+            missing = known - {c["service"] for c in rows or []}
+            if rows is not None and not missing:
+                return rows
+            if again:
+                self.host.sleep(2)
+        if rows is None:
+            raise Stop("podman did not say which containers there are (podman ps -a).")
+        raise Missing(missing, rows)
+
+    @staticmethod
+    def rows(text: str | None) -> list[dict] | None:
+        """None if that is no answer. A warning can stand before it: the two outputs of a command come as one."""
+        if text is None:
+            return None
+        try:
+            got = json.loads(text[max(text.find("\n[") + 1, 0):] or "null") or []
+            return [{"id": r["Id"], "service": (r.get("Labels") or {}).get("com.docker.compose.service"),
+                     "running": r.get("State") == "running", "image_id": r.get("ImageID", ""),
+                     "image": r.get("Image", "")} for r in got]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return None
 
     def image_id(self, name: str) -> str | None:
         return self.ask("image", "inspect", "--format", "{{.Id}}", name)
@@ -486,6 +528,33 @@ class Upkeep:
             if self.host.monotonic() >= end:
                 return False
             self.host.sleep(2)
+
+    def unseen(self, services: set[str], ident: str | None = None, sick: set[str] = frozenset(),
+               seconds: float = 0) -> str:
+        """Rule 1: why these services cannot be taken for running and healthy, "" if they were all seen so in one list.
+        `ident`: the image that core, the dashboard and an edge beside them have to run. `sick`: what was not healthy
+        before either, so it only has to run."""
+        end = self.host.monotonic() + seconds
+        while why := self.unseen_now(services, ident, sick):
+            if self.host.monotonic() >= end:
+                return why
+            self.host.sleep(2)
+        return ""
+
+    def unseen_now(self, services: set[str], ident: str | None, sick: set[str]) -> str:
+        try:
+            found = {c["service"]: c for c in self.containers()}
+        except Stop as exc:
+            return str(exc).rstrip(".")
+        if services and not found:
+            return "podman lists no container of this server"
+        if idle := sorted(s for s in services if not found.get(s, {}).get("running")):
+            return f"{' and '.join(idle)} ran before or belongs to it, and does not run now"
+        if ident and any(found[s]["image_id"] != ident for s in {*USING, "edge"} & set(found)):
+            return "the containers do not all run that version"
+        if ill := sorted(s for s in services - sick if self.health(found[s]["id"]) != "healthy"):
+            return f"{' and '.join(ill)} is not healthy"
+        return ""
 
     def running_version(self) -> str | None:
         """What the running API says it is; '-' if it is older than that question, None if it does not answer."""
@@ -655,6 +724,7 @@ class Upkeep:
         self.need_podman()
         env = self.settings(backup, source)
         self.image_line = env.get("SW_IMAGE", "")
+        self.expect()
         self.refuse_postgres(env)
         secrets = self.secrets_dir(env)
         if self.ask("volume", "inspect", self.volume) is None:
@@ -664,6 +734,39 @@ class Upkeep:
             cid) == "healthy")
         self.name_not_used(env)
         return env, secrets
+
+    def expect(self) -> None:
+        """For rule 2: what has to be there, as the helper's notes have it. What is still missing then can have been
+        taken away on purpose, or be what a cut-off command left. A person is told, and goes on without."""
+        if (self.notes / HELPER).exists():
+            self.left = journal(self.notes)
+            ran = kept(self.notes / RUNNING).get("wanted")
+            self.known = self.left_running() | {s for s in ran if isinstance(s, str)} if isinstance(
+                ran, list) else self.left_running()
+        try:
+            self.containers()
+        except Missing as exc:
+            self.missing(exc)
+        self.known = {c["service"] for c in self.containers()} - {None}
+
+    def missing(self, exc: Missing) -> None:
+        if self.action in ("backup", "upgrade", "prepare") and exc.services & set(USING):
+            raise Stop(f"{exc} Nothing was changed. If it was taken away on purpose: python3 scripts/server_helper.py "
+                       f"install{self.same_flags()}, then repeat this.")
+        self.say(f"  ATTENTION: {exc} It ran before.")
+        self.known = {c["service"] for c in exc.rows} - {None}
+
+    def left_running(self) -> set[str]:
+        """What ran before the command before this one, if that did not end."""
+        ran = self.left.get("ran") if unfinished(self.left) else None
+        return {s for s in ran if isinstance(s, str)} if isinstance(ran, list) else set()
+
+    def ran(self) -> set[str]:
+        """What has to run in the end, whatever else does: what ran before."""
+        return {row[0] for row in (self.before or ([],))[0] if row[3] and row[0]} | self.left_running()
+
+    def sick(self) -> set[str]:
+        return {row[0] for row in self.before[0] if row[3] and row[0] in USING} - set(self.well)
 
     def name_not_used(self, env: dict[str, str]) -> None:
         if line := si.not_used(self.root, env, self.env_file):
@@ -800,6 +903,8 @@ class Upkeep:
             try:
                 if init_secrets.look(path) == made:
                     path.unlink() if was is None else init_secrets.replace(path, *was)
+                    with contextlib.suppress(OSError):  # it is back, only not for sure after a power cut
+                        sync_dir(path.parent)
                 del self.wrote[path]
             except OSError as exc:
                 name = SETTINGS if path == self.env_file else f"{SECRETS}/{path.relative_to(self.secrets)}"
@@ -813,18 +918,19 @@ class Upkeep:
     # -- for the helper, if this server has one ----------------------------------------------------------
     def begun(self, stage: str, **more) -> None:
         """Written before the step: after a power cut the helper has to know whether the containers of before can simply
-        be started, or this server has to go back first."""
-        if self.dry or not (self.notes / HELPER).exists() or self.noted.get("stage") == "switching":
+        be started, or this server has to go back first. What a way back goes on with from the command before it stays
+        in it: `at` and `own` (rule 3), `replacing` (rule 4), and how often it was tried."""
+        if self.dry or not (self.notes / HELPER).exists() or self.noted.get("stage") == "switching" and all(
+                self.noted.get(k) == v for k, v in more.items()):
             return
-        if not self.noted:
-            self.left = {} if self.sound else journal(self.notes)
-            if stage == "stopped" and unfinished(self.left):
-                return  # a backup does not end what an upgrade before it left
-        again = unfinished(self.left) and self.left.get("backup") == more.get("backup")
-        ran = {row[0] for row in self.before[0] if row[3] and row[0]} | set(self.left.get("ran", ()) if again else ())
-        note = {"stage": stage, "by": self.by, "asked": self.task, "boot": self.host.boot(), "ran": sorted(ran),
-                "tries": self.left.get("tries", 0) if again else 0, "along": along(self.root, self.env, WRITTEN),
-                **more}
+        if not self.noted and stage == "stopped" and unfinished(self.left):
+            return  # a backup does not end what an upgrade before it left
+        again = self.noted if self.noted.get("stage") == "switching" else self.left if unfinished(
+            self.left) and self.left.get("backup") == more.get("backup") else {}
+        note = {"stage": stage, "by": self.by, "asked": self.task, "action": self.action, "boot": self.host.boot(),
+                "at": self.host.now().strftime(STAMP), "ran": sorted(self.ran()), "sick": sorted(self.sick()),
+                "tries": 0, "along": along(self.root, self.env, WRITTEN),
+                **{k: again[k] for k in ("at", "own", "served", "replacing", "tries") if k in again}, **more}
         before, self.noted = self.noted, note
         try:
             keep(self.notes / JOURNAL, note)
@@ -848,21 +954,67 @@ class Upkeep:
         except OSError:
             return False
 
-    def over(self, status: int) -> None:
-        """How the command ended. One that a signal cut off can go on after the next start of the machine, which can be
-        where the signal came from."""
-        if not self.noted:
-            return
+    def commit(self, what: str, otherwise: str) -> None:
+        """The end of rule 1. `what` was seen, and is said to anybody only after this. `otherwise`: what the helper
+        would do after the next start of the machine if that cannot be written."""
+        self.finished = True
+        note = self.noted | {"stage": "ended", "status": 0}
+        if self.noted and not self.save(note):
+            self.unsaved = note
+            raise NeedsPerson(
+                f"{what}, but that could not be written to {self.notes / JOURNAL}. AFTER THE NEXT START OF THIS "
+                f"MACHINE the helper would {otherwise}. Make room on that disk, then: python3 scripts/server_helper.py "
+                f"install{self.same_flags()}")
+        self.lost_was_told()
+
+    def over(self, status: int) -> int:
+        """How the command ended, for the helper; `commit` was before that if it is done. One that a signal cut off can
+        go on after the next start of the machine, which can be where the signal came from."""
+        if not self.noted and status == 1:
+            self.lost_was_told()
+        if not self.noted or self.finished:
+            return status
         note = self.noted | {"stage": "ended", "status": status}
-        if self.finished:
-            note["status"] = 0
-        elif status == 1 and unfinished(self.left):
+        if status == 1 and unfinished(self.left):
             note = self.left  # that is still to be done
-        elif status == 3:
+        elif status == 1 and (why := self.unseen(self.ran(), None, self.sick(), 10)):
+            self.say(f"\nTHE SERVER NEEDS ATTENTION. It is not as it was: {why}. Look at podman ps -a.")
+            status = 3
+        if status == 3:
             if self.signals.came or self.noted["stage"] == "stopped":  # the helper starts what ran, until it runs
-                return
-            note["stage"] = "person"
-        self.unsaved = {} if self.save(note) else note
+                return status
+            note |= {"stage": "person", "status": 3}
+        if not self.save(note):
+            self.unsaved = note
+            if status == 1:
+                self.say(f"\nTHE SERVER NEEDS ATTENTION. How this ended could not be written to {self.notes / JOURNAL}."
+                         " After the next start of this machine the helper would begin a way back. Make room on that "
+                         f"disk, then: python3 scripts/server_helper.py install{self.same_flags()}")
+                return 3
+        elif note["stage"] == "ended":
+            self.lost_was_told()
+        return status
+
+    # -- what a snapshot does not have (rule 4) ----------------------------------------------------------
+    def note_lost(self, aside: Path, lines: list[str]) -> None:
+        write_new(aside / LOST, ("\n".join(lines) + "\n").encode())
+        for d in (aside, aside.parent):
+            sync_dir(d)
+
+    def tell_lost(self, target: Path) -> None:
+        """Of each try of this way back, also one that was cut off."""
+        for path in sorted(target.glob(f"replaced-*/{LOST}")):
+            self.say("    THE DATA IS THAT OF THE SNAPSHOT. The data that it replaced, and this list, are in "
+                     f"{path.parent}:")
+            for line in path.read_text(errors="replace").splitlines():
+                self.say(f"    {line}")
+            self.lost.append(path)
+
+    def lost_was_told(self) -> None:
+        for path in self.lost:
+            with contextlib.suppress(OSError):  # then it is told once more
+                path.rename(path.with_name(LOST_TOLD))
+        self.lost = []
 
     # -- stop and start --------------------------------------------------------------------------------
     def stop(self) -> None:
@@ -870,13 +1022,17 @@ class Upkeep:
         self.touched = True
         if found:
             self.must("stop", "-t", "60", *found, timeout=240)
-        users = self.ask("ps", "-q", "--filter", f"volume={self.volume}")
-        if users is None or users:
+        if any(c["running"] for c in self.listing(f"volume={self.volume}", self.known & set(USING))):
             raise Stop("Something else still uses the data volume. Stop it first.")
 
     def active(self) -> dict[str, str]:
-        """service -> container id, of those that run now."""
-        return {c["service"]: c["id"] for s in USING for c in self.containers(s) if c["running"]}
+        """service -> container id, of those that ran before. They still have to be what podman says now."""
+        now, was = ({s: i for s, i, runs in rows if s in USING and runs} for rows in (
+            [(c["service"], c["id"], c["running"]) for c in self.containers()],
+            [(row[0], row[1], row[3]) for row in self.before[0]]))
+        if now != was:
+            raise Stop("Core or the dashboard was started or stopped while this ran. Nothing was changed. Repeat it.")
+        return was
 
     def start(self, active: dict[str, str]) -> bool:
         """Takes the ids from before the stop, so that nothing has to be asked first."""
@@ -889,12 +1045,16 @@ class Upkeep:
 
     def profile(self) -> str:
         """With an edge in the same stack or not, as it was before this command: a start that failed can have left the
-        edge out. The containers say it. If core and the dashboard have none (the stack was taken down), the backup
-        that is gone back to says it, or else the volume that only a stack with an edge has."""
+        edge out, and a cut-off compose the containers that it had not made yet. So the helper's notes say it first,
+        and in a rollback the backup (`rollback` sets it), then the containers. If core and the dashboard have none (the
+        stack was taken down), the newest backup says it, or else the volume that only a stack with an edge has."""
         if self.kind is None:
             there = {row[0] for row in (self.before or ([],))[0]}
-            self.kind = "full" if "edge" in there else "server" if there & set(USING) else self.recorded or (
-                "full" if self.ask("volume", "inspect", f"{self.project}_edge-data") is not None else "server")
+            if "edge" in there | self.ran():
+                self.kind = "full"
+            else:
+                self.kind = "server" if there & set(USING) else self.recorded or (
+                    "full" if self.ask("volume", "inspect", f"{self.project}_edge-data") is not None else "server")
         return self.kind
 
     def needed(self, profile: str | None = None) -> set[str]:
@@ -904,7 +1064,8 @@ class Upkeep:
         if profile or not {row[0] for row in rows} & set(USING):
             return {*USING, "mqtt", *(["edge"] if (profile or self.profile()) == "full" else [])}
         stopped = not any(row[3] for row in rows if row[0] in USING)
-        return {*USING, *({row[0] for row in rows if row[3] or stopped} & {"mqtt", "edge"})}
+        gone = {"mqtt", *(["edge"] if self.kind == "full" else [])} - {row[0] for row in rows}
+        return {*USING, *(({row[0] for row in rows if row[3] or stopped} | self.ran() | gone) & {"mqtt", "edge"})}
 
     def absent(self, services: set[str], *, running: bool = True) -> str:
         """Which of them have no container (that runs), as text. Compose starts what it can and goes on."""
@@ -991,6 +1152,7 @@ class Upkeep:
         healthy keeps it waiting, and containers that it could not replace may run on. So the caller has to look at
         the health, at the image (`other_image`) and for what is missing (`absent`)."""
         full = (env.get("_profile") or self.profile()) == "full"
+        self.known = set()  # compose takes them all away and makes new ones, one by one
         env = {k: v for k, v in env.items() if k != "_profile"} | {"SW_IMAGE": si.image_of(env)}
         got = self.run(["podman-compose", "--env-file", os.devnull, "-p", self.project, "-f",
                         str(self.root / "compose.secure.yml"), "--profile", "full" if full else "server",
@@ -1051,6 +1213,7 @@ class Upkeep:
 
     def new_backup_dir(self, parent: Path, need: int) -> Path:
         parent = parent.absolute()
+        above = si.nearest_existing(parent)
         target = parent / f"{self.project}-{self.stamp}"
         if re.search(r"[:\n]", str(target)):
             raise Stop("The path of the backup must not contain a colon or a line break. Nothing was changed.")
@@ -1072,6 +1235,14 @@ class Upkeep:
             except FileExistsError:
                 raise Stop(f"{target} exists already, and a backup is never overwritten. Nothing was "
                            "changed.") from None
+            try:
+                for d in target.parents:  # also those that were just made
+                    sync_dir(d)
+                    if d == above:
+                        break
+            except OSError:
+                target.rmdir()
+                raise
         self.change(f"make the private directory {target}", make)
         return target
 
@@ -1205,6 +1376,12 @@ class Upkeep:
         if self.dry:
             self.say("Dry run: nothing was changed.")
             return 0
+        with self.signals.held():  # the backup is there, and stays
+            why = self.unseen(self.ran(), None, self.sick(), 10)
+        if why:
+            raise NeedsPerson(f"The backup is complete: {target}\nBut the server does not run as before: {why}. Look "
+                              f"at podman ps -a. To start it, in the source tree: {self.start_line(self.profile())}")
+        self.commit(f"The backup is complete, in {target}", "take it for cut off, and start what ran before")
         self.say(f"\nBackup complete: {target}\n  {manifest['events']} events, {manifest['accounts']} accounts, "
                  f"{len(manifest['files']) - 3} secret files.\n  It holds personal data and every key of this server. "
                  "Keep it encrypted and on another disk, and remove old ones on schedule: deletions do not reach them.")
@@ -1354,8 +1531,8 @@ class Upkeep:
                     "seconds")
         if self.other_image(self.image_id(image)) or self.other_broker(broker):
             return "the containers do not run the new image"
-        if missing := self.absent(self.needed()):
-            return f"{missing} ran before or belongs to it, and does not run now"
+        if missing := self.unseen(self.needed(), self.image_id(image)):
+            return missing
         says, expected = self.running_version(), self.image_version(image)
         if says is None:
             return "the dashboard service does not answer the version question"
@@ -1435,7 +1612,7 @@ class Upkeep:
             if len({c["image_id"] for c in self.containers(*USING, "edge") if c["running"]}) > 1:
                 raise Stop("The containers of this server run different images, so there is no one version to go back "
                            "to. Nothing was changed. " + self.how_to_go_on(parent, env, bool(bundle)))
-            self.sound = True
+            self.left = {}  # one version, and healthy: what was cut off before is settled
             if not bundle:
                 self.nothing_to_download(env, self.go_online() + " Without internet: repeat this with --bundle and "
                                          "the folder of the bundle of this version.")
@@ -1560,7 +1737,7 @@ class Upkeep:
             if not self.moved_on(active):
                 raise Stop("podman-compose did not replace the containers")
         try:
-            self.begun("switching", backup=str(target))
+            self.begun("switching", backup=str(target), own=True)
             self.change("add the secret files and broker rules that the new version needs and that are missing (what "
                         "is there stays)", lambda: self.signals.whole(lambda: self.writing(
                             lambda: init_secrets.init(secrets, [], [], rotate=False))))
@@ -1579,13 +1756,10 @@ class Upkeep:
             self.say(f"  if it is not healthy: go back to {old}, with every event that was stored meanwhile")
             return 0
         if why is None:
-            self.finished = True
-            if self.noted and not self.save(self.noted | {"stage": "ended", "status": 0}):  # before anybody hears of it
-                raise NeedsPerson(
-                    f"The server runs {new} and is in order, but that could not be written to {self.notes / JOURNAL}. "
-                    f"AFTER THE NEXT START OF THIS MACHINE the helper would go back to {old}. Make room on that disk, "
-                    f"then: python3 scripts/server_helper.py install{self.same_flags()}\n"
-                    f"The backup from just before: {target}")
+            try:
+                self.commit(f"The server runs {new} and is in order", f"go back to {old}")
+            except NeedsPerson as exc:
+                raise NeedsPerson(f"{exc}\nThe backup from just before: {target}") from None
             self.say_if_edited()
             self.say(f"\nUpgrade complete. The server runs {new} and reports version "
                      f"{self.image_version(new) or 'unknown'}.\n  The backup from just before: {target}\n"
@@ -1751,6 +1925,7 @@ class Upkeep:
             try:
                 if not self.dry:
                     aside.mkdir(mode=0o700)
+                    sync_dir(target)
                 return aside
             except FileExistsError:
                 pass
@@ -1787,11 +1962,10 @@ class Upkeep:
                 data = self.data_files(old)
                 if data is None:
                     raise Stop("The database files could not be looked at.")
-                self.begun("switching", backup=str(target))
+                self.note_lost(aside, sum(ready.values(), []))
+                self.begun("switching", backup=str(target), replacing=True)
                 self.change("put the snapshot in place", lambda: self.step("Putting it in place", self.box(
                     old, "python", "-c", PUT_IN_PLACE, WORK, *ready, mounts=[(self.volume, "/data", "rw")])))
-                for line in sum(ready.values(), []):
-                    self.say(f"    {line}")
             if not self.dry:
                 self.say_steps_lost(old)
                 self.say_limits_lost(old)
@@ -1807,9 +1981,10 @@ class Upkeep:
             if not self.dry and (self.other_image(manifest["image_id"]) or self.other_broker(broker)):
                 raise Stop(f"podman-compose did not replace the containers: they are not all of {old}. Look at podman "
                            "ps -a.")
-            if not self.dry and (missing := self.absent(self.needed())):
-                raise Stop(f"{old} runs, but {missing} ran before or belongs to it, and does not run now. Look at "
-                           f"podman ps -a, then in the source tree: {self.start_line(self.profile())}")
+            if not self.dry and (why := self.unseen(self.needed(), manifest["image_id"])):
+                raise Stop(f"{old} runs, but {why}. Look at podman ps -a, then in the source tree: "
+                           f"{self.start_line(self.profile())}")
+            self.tell_lost(target)
         except Exception as exc:
             what = self.reason_of(exc)
             same_data = data is None or self.data_files(old) == data
@@ -1817,6 +1992,11 @@ class Upkeep:
                                                    mounts=[(self.volume, "/data", "rw")])[0]:
                 self.say(f"  A copy of the data could not be removed from the volume {self.volume}: {WORK}. The next "
                          "rollback removes it.")
+            if not same_data:
+                self.tell_lost(target)
+            elif aside:
+                with contextlib.suppress(OSError):
+                    (aside / LOST).unlink(missing_ok=True)  # nothing was replaced in this try
             if same_data and not self.moved_on(active):
                 self.say(f"  Failed: {what}\n  The data and the containers are those of before" + (
                     ", so the version that ran is started again." if active else "."))
@@ -1978,6 +2158,7 @@ class Upkeep:
             if manifest["project"] != self.project:
                 raise Stop("This backup is of another project (--project). Nothing was changed.")
             self.recorded = manifest.get("profile")
+            self.kind = "full" if self.recorded == "full" else None
             self.say(f"Rollback of the project {self.project}:")
             broker, before = self.broker_of(source, manifest, env.get(si.BROKER_KEY) or "")
             if broker:
@@ -2009,6 +2190,8 @@ class Upkeep:
             raise NeedsPerson(f"The server runs {old} again.")
         if not self.dry and (hint := self.not_running()):
             self.say(hint)
+        if not self.dry:
+            self.commit(f"The server runs {old} again and is in order", "go back to it once more, or start nothing")
         self.say("Dry run: nothing was changed." if self.dry else f"\nRollback complete. The server runs {old}. The "
                  "source tree is still the newer one; upgrade only from a version that works.")
         if not self.dry:
@@ -2427,17 +2610,14 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None, kind
     out = out or sys.stdout
     before = os.umask(0o077)
     work = (kind or Upkeep)(host or Host(), out, project=a.project, env_file=a.env_file, wait_s=a.wait, dry=a.dry_run)
+    work.action = a.action
     handlers = {s: signal.signal(s, work.signals.note) for s in SIGNALS}
     try:
         with work.alone(work.env_file):  # before it is read; the secrets directory is known only then
-            status = act(work, a)
-            work.over(status)
-            return status
+            return work.over(act(work, a))
     except (Exception, KeyboardInterrupt, Interrupted) as exc:
         work.signals.over = True
-        status = work.ended(exc, a.action == "restore")
-        work.over(status)
-        return status
+        return work.over(work.ended(exc, a.action == "restore"))
     finally:
         os.umask(before)
         for s, h in handlers.items():

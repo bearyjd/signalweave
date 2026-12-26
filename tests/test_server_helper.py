@@ -93,7 +93,7 @@ class Machine(Quick):
         for c in self.services.values():
             c["running"] = False
         self.boot_id += "+"
-        self.clock += 3600
+        self.clock += 900
         self.argv.clear()
 
 
@@ -471,15 +471,21 @@ def test_a_way_back_that_is_not_certain_is_left_to_a_person(server, monkeypatch,
     elif what == "nothing":
         path.write_text("{")
     server.power()
-    turns(server)
-    assert not up(server) and state(server, "upkeep.json").get("stage", "person") == "person"
-    assert not [a for a in server.argv if a[0] == "podman-compose" or a[1] == "start"]
+    turns(server, 6)
+    assert state(server, "upkeep.json").get("stage", "person") == "person"
+    assert not [a for a in server.argv if a[0] == "podman-compose"]
     said = log(server)
-    assert said.count("is not started or changed by itself") == 1
+    if what == "nothing":  # nobody knows what this was
+        assert not up(server) and said.count("is not started or changed by itself") == 1
+        code, text = cli(server, "install")  # not before the server runs
+        assert code == 1 and "did not end" in text
+    else:  # it is one version, and its data was not touched: better than no server
+        assert up(server) == {"mqtt", "core", "api"} | ({"edge"} - {"edge" if what == "stopped" else ""})
+        assert {c["image"] for s, c in server.services.items() if s != "mqtt"} == {NEW}
+        assert said.count("The server is started as it is") == 1
     assert ("server_upkeep.py rollback" in said) == (what != "nothing") and "server_helper.py install" in said
-    code, text = cli(server, "install")  # not before the server runs
-    assert code == 1 and "did not end" in text
-    assert cli(server, "status")[0] == 1
+    code, text = cli(server, "status")
+    assert code == 1 and "server_helper.py install" in text
 
 
 def test_after_a_person_has_mended_it_an_install_ends_the_wait(server):
@@ -520,7 +526,7 @@ def test_a_way_back_that_fails_is_tried_again_and_then_left(server):
     server.fail["recover"] = lambda h: (125, "Error: no")
     turns(server, 60)
     note = state(server, "upkeep.json")
-    assert note["stage"] == "person" and note["tries"] == sh.TRIES and not up(server), log(server)
+    assert note["stage"] == "person" and note["tries"] == sh.TRIES, log(server)
     assert log(server).count("Going back to the version before it") == sh.TRIES
 
 

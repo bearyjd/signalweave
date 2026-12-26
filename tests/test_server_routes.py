@@ -21,7 +21,8 @@ from signalweave_core.serverhelper import NotNow, ServerHelper  # noqa: E402
 HEADER, PW = {"x-signalweave": "1"}, "correct horse battery"
 ONE, TWO = "1" * 32, "2" * 32
 NOW = datetime(2026, 1, 6, 12, tzinfo=timezone.utc)
-REPORT = {"v": 1, "at": "2026-01-06T12:00:00Z", "project": "signalweave", "person": False, "doing": None,
+REPORT = {"v": 1, "at": "2026-01-06T12:00:00Z", "project": "signalweave", "person": False, "open": None,
+          "doing": None,
           "offer": {"id": ONE, "version": "1.2-ab", "why": None},
           "back": {"id": TWO, "version": "1.1", "until": "2026-01-10T00:00:00Z", "why": None},
           "free_from": {"backup": None, "change": None}, "backups": 1, "most": 8, "last": None}
@@ -62,7 +63,8 @@ def test_a_request_is_written_with_its_record(core):
         helper.ask("backup", "", NOW, "ann")
     tell(core, doing={"id": ident, "action": "upgrade"})
     assert helper.view(NOW)["request"]["state"] == "taken"
-    tell(core, last={"id": ident, "action": "upgrade", "result": "done", "reason": None, "at": REPORT["at"]})
+    tell(core, last={"id": ident, "action": "upgrade", "result": "done", "reason": None,
+                     "at": REPORT["at"], "lost": False})
     assert helper.view(NOW)["request"]["state"] == "answered"
     assert helper.ask("back", TWO, NOW, "ann") != ident
 
@@ -108,7 +110,8 @@ def test_a_request_that_nobody_took_up_ends(core):
     {"offer": {"id": ONE, "version": "<img>", "why": None}}, {"offer": {"id": ONE, "version": "1", "why": "because"}},
     {"offer": []}, {"doing": {"id": ONE, "action": "rm"}}, {"back": REPORT["back"] | {"until": "never"}},
     {"backups": -1}, {"backups": True}, {"most": "8"}, {"last": {"id": ONE}}, {"free_from": {}}, {"free_from": None},
-    {"last": {"id": ONE, "action": "backup", "result": "x", "reason": None, "at": REPORT["at"]}}])
+    {"last": {"id": ONE, "action": "backup", "result": "x", "reason": None, "at": REPORT["at"], "lost": False}},
+    {"open": "x"}, {"open": ["backup"]}])
 def test_a_report_in_another_form_is_none(core, change):
     tell(core, **change)
     assert ServerHelper(core).view(NOW) == nothing(core)

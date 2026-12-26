@@ -17,6 +17,7 @@ from typing import Any
 
 REQUEST_KEY, HELPER_KEY = "server_request", "server_helper"
 ACTIONS = ("backup", "upgrade", "back")
+COMMANDS = ("backup", "upgrade", "rollback")  # of scripts/server_upkeep.py, also typed at the server
 RESULTS = ("done", "refused", "not_done", "went_back", "needs_person")
 REASONS = ("limit", "full", "space", "target", "late", "changed", "other_version", "image_gone", "broker_gone",
            "stopped", "data", "unfinished", "failed", "unhealthy", "interrupted", "unwritten")
@@ -64,6 +65,7 @@ def _report(raw: Any) -> dict[str, Any]:
         raise ValueError
     return {
         "at": _stamp(got["at"]), "project": _is(got["project"], PROJECT), "person": got["person"] is True,
+        "open": _or_none(got["open"], lambda c: _is(c, COMMANDS)),
         "doing": _or_none(got["doing"], lambda d: {"id": _is(d["id"], IDENT), "action": _is(d["action"], ACTIONS)}),
         "offer": _or_none(got["offer"], lambda o: {
             "id": _is(o["id"], IDENT), "version": _is(o["version"], VERSION),
@@ -75,7 +77,8 @@ def _report(raw: Any) -> dict[str, Any]:
         "backups": _count(got["backups"]), "most": _count(got["most"]),
         "last": _or_none(got["last"], lambda r: {
             "id": _is(r["id"], IDENT), "action": _is(r["action"], ACTIONS), "result": _is(r["result"], RESULTS),
-            "reason": _or_none(r["reason"], lambda w: _is(w, REASONS)), "at": _stamp(r["at"])})}
+            "reason": _or_none(r["reason"], lambda w: _is(w, REASONS)), "at": _stamp(r["at"]),
+            "lost": r["lost"] is True})}
 
 
 class ServerHelper:

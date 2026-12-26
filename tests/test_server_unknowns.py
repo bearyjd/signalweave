@@ -236,8 +236,8 @@ def test_a_journal_that_was_written_although_the_disk_said_no_is_ended_too(serve
     """The new file was in its place already when the directory could not be written out. The command ended there and
     nothing was stopped, but the journal said for ever that somebody is at work, and the dashboard was refused."""
     def refused(path, real=su.sync_dir, times=[]):  # noqa: B006
-        times.append(path)
-        if len(times) == 1:
+        times += [path] if path.name == "signalweave" else []
+        if path.name == "signalweave" and len(times) == 1:
             raise OSError(5, "Input/output error")
         real(path)
     monkeypatch.setattr(su, "sync_dir", refused)

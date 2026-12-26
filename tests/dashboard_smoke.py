@@ -3773,8 +3773,8 @@ def set_up_second_step(page, who: str) -> tuple[Phone, list[str]]:
 def server_card(page, tab, bad_responses: list[tuple[int, str]]) -> None:
     """The server's own version and what its helper can do (ADR-0043), on a phone. The answers are made up here."""
     first, second, asked_id = "1" * 32, "2" * 32, "3" * 32
-    idle = {"at": "2026-12-01T12:00:00Z", "project": "signalweave", "person": False, "doing": None,
-            "offer": {"id": first, "version": "1.3", "why": None},
+    idle = {"at": "2026-12-01T12:00:00Z", "project": "signalweave", "person": False, "open": None,
+            "doing": None, "offer": {"id": first, "version": "1.3", "why": None},
             "back": {"id": second, "version": "1.1", "until": "2026-12-08T12:00:00Z", "why": None},
             "free_from": {"backup": "2099-01-01T00:00:00Z", "change": None}, "backups": 2, "most": 8, "last": None}
     says = {"version": "1.2", "possible": True, "runs": False, "helper": None, "request": None}
@@ -3822,6 +3822,11 @@ def server_card(page, tab, bad_responses: list[tuple[int, str]]) -> None:
     again()
     check("server card: after an upgrade that ended badly it offers nothing", not buttons.count()
           and "server_helper.py status" in card.inner_text(), card.inner_text())
+    says["helper"] = idle | {"open": "upgrade", "person": True}
+    again()
+    check("server card: a command that did not end at the server is named, with the command that says how to end it",
+          not buttons.count() and "An upgrade was begun on the server and did not end" in card.inner_text()
+          and "server_helper.py status" in card.inner_text(), card.inner_text())
     says["helper"] = idle | {"offer": idle["offer"] | {"why": "changed"}, "back": None}
     again()
     check("server card: a prepared version that does not fit any more is told and not offered", not buttons.count()
@@ -3868,7 +3873,8 @@ def server_card(page, tab, bad_responses: list[tuple[int, str]]) -> None:
     away[0] = False
     says["request"]["state"] = "answered"
     says.update(version="1.3", helper=idle | {"offer": None, "last": {
-        "id": asked_id, "action": "upgrade", "result": "done", "reason": None, "at": "2026-12-01T12:03:00Z"}})
+        "id": asked_id, "action": "upgrade", "result": "done", "reason": None, "at": "2026-12-01T12:03:00Z",
+        "lost": False}})
     expect(card).to_contain_text("The switch to the prepared version", timeout=8000)
     check("server card: when the server is back it shows the result and the new version",
           "is done." in card.inner_text() and "Runs version 1.3" in card.inner_text() and not said.inner_text(),
@@ -3926,8 +3932,8 @@ def server_requests(page, tab, bad_responses: list[tuple[int, str]]) -> None:
 
     def helper_says(**change) -> None:
         said = {"v": 1, "at": f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}", "project": "porch", "person": False,
-                "doing": None, "offer": offer, "back": None, "free_from": {"backup": None, "change": None},
-                "backups": 0, "most": 8, "last": None} | change
+                "open": None, "doing": None, "offer": offer, "back": None,
+                "free_from": {"backup": None, "change": None}, "backups": 0, "most": 8, "last": None} | change
         with contextlib.closing(sqlite3.connect(db, timeout=20)) as c, c:
             c.execute("INSERT OR REPLACE INTO settings VALUES ('server_helper', ?)", (json.dumps(said),))
 
@@ -3947,11 +3953,14 @@ def server_requests(page, tab, bad_responses: list[tuple[int, str]]) -> None:
           and first["target"] == offer["id"], first)
     helper_says(doing={"id": first["id"], "action": "upgrade"})
     expect(said).to_contain_text("at work", timeout=8000)
-    last = {"id": first["id"], "action": "upgrade", "result": "went_back", "reason": "unhealthy", "at": first["asked"]}
+    last = {"id": first["id"], "action": "upgrade", "result": "went_back", "reason": "unhealthy", "at": first["asked"],
+            "lost": True}
     helper_says(last=last)
     expect(card).to_contain_text("the version before runs again: the new version did not work", timeout=8000)
     check("server requests: then it offers again what is possible", card.locator("button").count() == 2
           and not said.inner_text(), card.inner_text())
+    check("server requests: and it is told that the data is that of the snapshot, and what has to be repeated",
+          "have to be repeated" in card.inner_text(), card.inner_text())
 
     def answer_lost(route) -> None:
         route.fetch()
@@ -3962,7 +3971,8 @@ def server_requests(page, tab, bad_responses: list[tuple[int, str]]) -> None:
     second = row("server_request")
     check("server requests: an answer that was lost does not hide that the request arrived",
           second["action"] == "backup" and second["id"] != first["id"], second)
-    helper_says(last={"id": second["id"], "action": "backup", "result": "done", "reason": None, "at": second["asked"]})
+    helper_says(last={"id": second["id"], "action": "backup", "result": "done", "reason": None, "at": second["asked"],
+                      "lost": False})
     expect(card).to_contain_text("The backup", timeout=8000)
     check("server requests: and its result is shown", "is done." in card.inner_text(), card.inner_text())
     page.unroute("**/api/server/requests")

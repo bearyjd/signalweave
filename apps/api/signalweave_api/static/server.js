@@ -23,6 +23,7 @@ const SERVER_WHY = {
 };
 const SERVER_BACK_WHY = { ...SERVER_WHY, changed: "the folder or the settings on the server were changed since the switch", image_gone: "that version is not on the server any more" };
 const SERVER_DID = { backup: "The backup", upgrade: "The switch to the prepared version", back: "The way back" };
+const SERVER_OPEN = { backup: "A backup", upgrade: "An upgrade", rollback: "A way back" };
 const SERVER_ENDED = {
   done: ["is done.", "good"], refused: ["was refused", "bad"], not_done: ["was not done, and the server runs as before", "bad"],
   went_back: ["did not work, and the version before runs again", "bad"], needs_person: ["did not end well. Somebody has to look at the server", "bad"],
@@ -78,6 +79,7 @@ function drawServer(s) {
   $("#servermsg").textContent = !busy ? "" : s.request.state === "waiting" ? "Asked for. The helper on the server looks every 15 seconds."
     : "The helper on the server is at work. The dashboard can be away for some minutes; this page waits for it.";
   if (h && h.last) box.append(serverResult(h.last));
+  if (h && h.last && h.last.lost) box.append(el("p", "The version before could not use the data of the new one, so the data is that of just before the switch, with the events since added. Deletions, consent, settings and accounts changed since then have to be repeated: helper.log on the server lists them.", "bad"));
   if (s.request && s.request.state === "expired") box.append(el("p", `${SERVER_DID[s.request.action]} was asked for (${when(s.request.asked)}), and there is no answer to it here. The helper does nothing about it any more.`, "bad"));
   if (!s.possible) {
     box.append(el("p", "This server keeps its data in PostgreSQL. The helper that starts, backs up and upgrades a server does not work with that.", "muted"));
@@ -90,6 +92,11 @@ function drawServer(s) {
   }
   if (!s.runs) {
     if (!busy) box.append(serverCommand(`The helper on the server was last heard of at ${when(h.at)}. On the server:`, `python3 scripts/server_helper.py status${serverFlags(h)}`));
+    return;
+  }
+  if (h.open) {
+    box.append(el("p", `${SERVER_OPEN[h.open]} was begun on the server and did not end, and it needs a person. Nothing can be done here before that.`, "bad"),
+      serverCommand("On the server, this names the commands that end it:", `python3 scripts/server_helper.py status${serverFlags(h)}`));
     return;
   }
   if (h.person) {

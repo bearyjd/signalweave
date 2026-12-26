@@ -43,13 +43,15 @@ import server_upkeep as up  # noqa: E402  (same directory)
 import signalweave_init as si  # noqa: E402
 
 ROOT = si.ROOT
-RUNNING, ASKED, LOG = "running.json", "requests.json", "helper.log"  # beside those of server_upkeep.py
+RUNNING, STAMP = up.RUNNING, up.STAMP
+ASKED, LOG = "requests.json", "helper.log"  # beside those of server_upkeep.py
 EVERY_S = 15             # between two looks
 STOPPED_S = 60           # so long it has to be stopped to count as stopped by somebody: a shutdown is over sooner
 OFTEN_S, SELDOM_S = 600, 300  # a start that fails is tried again at each look for this long, then at this distance
 GIVE_UP_S = 3600         # and no longer than this
 ADDRESS_S = 1800         # so long the machine may take to get its address, before a way back is tried without it
-TRIES = 3                # so often a way back may end without a result
+TRIES = 3                # so often a way back may end with an error. One that was cut off too is none
+FRESH_S = 3600           # so long after its beginning a cut-off upgrade or way back may be undone by itself
 AGAIN_S = 60             # between two of them
 LOG_BYTES = 1_000_000    # then the log begins anew, and the one before is kept
 FIRST = ("mqtt", "core", "api", "edge")  # the order of the start
@@ -58,6 +60,7 @@ NO_INSTALL = 78          # exit status: nothing to do until somebody runs `insta
 
 # What the dashboard can ask for, and the answers: the same lists as in signalweave_core/serverhelper.py
 ACTIONS = ("backup", "upgrade", "back")
+COMMANDS = ("backup", "upgrade", "rollback")
 RESULTS = ("done", "refused", "not_done", "went_back", "needs_person")
 REASONS = ("limit", "full", "space", "target", "late", "changed", "other_version", "image_gone", "broker_gone",
            "stopped", "data", "unfinished", "failed", "unhealthy", "interrupted", "unwritten")
@@ -69,7 +72,6 @@ FLOOR = 2 * 1024 ** 3    # what has to stay free on the disk beside a backup
 TELL_S = 60              # the dashboard hears from the helper at least this often
 REFUSALS = 20            # a day are logged and cost nothing else; each one after that begins the pause of its kind
 VERSION = re.compile(r"[0-9A-Za-z._-]{1,64}")
-STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
 # Run inside core's container. Fixed text; what it gets is JSON from here, by its standard input. It ends itself, also
 # while SQLite works: ending `podman exec` from outside would leave it running.
@@ -176,7 +178,7 @@ class Mending(up.Upkeep):
     """The way back that this program begins by itself, because a command was cut off. It downloads nothing. `asked`:
     what was cut off is a way back that somebody asked for in the dashboard, and then its rules hold here too."""
     want, cause, went_back, made = {}, None, False, None
-    asked = ""
+    asked, own = "", False  # `own`: the backup was made by the very upgrade that was cut off
 
     def refuse(self, cause: str, text: str):
         self.cause = cause
@@ -188,8 +190,8 @@ class Mending(up.Upkeep):
 
     def prepare(self, target, aside, old, name):
         """The snapshot would take the place of the data. That brings back what was deleted since and undoes withdrawn
-        consent: right after an upgrade that failed it is the only way, days later it is a person's decision."""
-        if self.asked == "back":
+        consent: right after the upgrade that made it, it is the only way, else it is a person's decision (rule 3)."""
+        if self.asked == "back" or not self.own:
             self.refuse("data", "The version before cannot use the data as it is now.")
         return super().prepare(target, aside, old, name)
 
@@ -210,9 +212,16 @@ class Careful(Mending):
     """A command of server_upkeep.py that nobody watches, and that an attacker may have asked for. Whatever would make a
     person at a terminal stop and think ends it. `want`: what has to be so, looked at under the command's own lock."""
 
+    own = True  # an upgrade that fails goes back at once, with the backup that it just made
+
     @property
     def asked(self):
         return self.task
+
+    def missing(self, exc):
+        if self.task != "backup" or exc.services & set(up.USING):
+            self.refuse("stopped", str(exc))
+        super().missing(exc)
 
     def an_install(self, backup=False, source=None):
         env, secrets = super().an_install(backup, source)
@@ -301,6 +310,8 @@ class Helper:
         self.held = False                        # whether this program has the lock of the server now
         self.mending = False                     # whether `starting` is because a command had stopped the server
         self.unsaved: dict = {}                  # what the journal has to say and could not be written yet
+        self.unsaved_over: dict = {}             # and what stands there instead
+        self.open: dict = {}                     # the journal of a command that did not end, and nobody works on it
         self.empty: float | None = None          # since when podman knows no container at all
         self.updates = self.conf.get("updates") is True
         self.to = Path(self.conf.get("to", ROOT / "backups"))
@@ -365,10 +376,12 @@ class Helper:
 
     def look(self) -> list[dict] | None:
         """The containers, or None if that is not known: podman does not say, or it says that there is none at all where
-        some ran. That counts only when it has said so for ten minutes."""
+        some ran. That counts only when it has said so for ten minutes. Of a part of them each is known to be there;
+        `start` waits for the others."""
         try:
             found = self.eyes.containers()
-        except up.Stop:
+        except up.Stop as exc:
+            self.say(f"{exc} It is asked again.", once=True)
             return None
         if found or not self.wanted:
             self.empty = None
@@ -387,16 +400,23 @@ class Helper:
             with self.alone() as free:
                 if free:
                     settled = self.settled()
-                    if settled and self.starting and (found := self.look()) is not None:
+                    note = up.journal(self.dir)
+                    self.open = note if up.unfinished(note) and self.left_to_a_person(note) else {}
+                    if (settled or self.open.get("serve")) and self.starting and (found := self.look()) is not None:
                         self.start(found)
             self.write()
+        else:
+            self.open = {}
         if (found := self.look()) is None:
             return
-        if settled and not self.starting:
+        if (settled or self.open.get("serve")) and not self.starting:
             self.watch(found)
         self.write()
         if self.updates and not self.stop:
             self.serve(found, settled)
+
+    def left_to_a_person(self, note: dict) -> bool:
+        return note["stage"] == "person" or not note.get("by") and note.get("boot") == self.host.boot()
 
     def watch(self, found: list[dict]) -> None:
         """Keep in mind what runs, and what somebody stopped. A command of server_upkeep.py stops things too, and so
@@ -409,7 +429,7 @@ class Helper:
         if not any(now - since >= STOPPED_S for since in self.quiet.values()):
             return
         with self.alone() as free:
-            if not free or not self.is_settled():
+            if not free or not self.is_settled() and not up.journal(self.dir).get("serve"):
                 self.quiet.clear()
                 return
             idle = {c["service"] for c in self.look() or [] if not c["running"]}
@@ -477,20 +497,34 @@ class Helper:
 
     def settled(self) -> bool:
         """Whether no command of server_upkeep.py was cut off, or that is mended now. Under the lock."""
+        if self.unsaved and up.kept(self.dir / up.JOURNAL) != self.unsaved_over:
+            self.unsaved = {}  # another command has written there since
         if self.unsaved and not self.close(self.unsaved):
             return False
         self.unsaved = {}
         note = up.journal(self.dir)
         if not up.unfinished(note):
+            self.mending = False
             return True
         if note["stage"] == "person":
             self.for_a_person(note)
             return False
-        if not note.get("by") and note.get("boot") == self.host.boot():
-            self.say("A command at the terminal was cut off. It is mended after the next start of this machine, or by "
-                     "running it again.", once=True)  # they are there
+        if not note.get("by") and note.get("boot") == self.host.boot():  # they are there
+            if note["stage"] == "switching" and not note.get("served") and any(
+                    c["running"] and c["service"] in up.USING for c in self.look() or []):
+                self.close(note | {"served": True})
+            self.say(f"The {note.get('action', 'command')} that somebody began at the terminal was cut off. "
+                     + self.ways_on(note), once=True)
             return False
         return self.start_as_before(note) if note["stage"] == "stopped" else self.go_back(note)
+
+    def ways_on(self, note: dict) -> str:
+        """The commands that end what was not finished."""
+        backup = note.get("backup")
+        return (f"In {ROOT}: " + (f"to go back, {self.eyes.rollback_line(Path(backup))}\n" if isinstance(backup, str)
+                                  else "look at podman ps -a.\n")
+                + "If the server is in order as it runs, or when it is again: python3 scripts/server_helper.py install"
+                + self.eyes.same_flags())
 
     def start_as_before(self, note: dict) -> bool:
         """Nothing else was done than to stop the server, so the containers are those of before. The journal says so
@@ -502,7 +536,13 @@ class Helper:
             self.seen, self.began, self.next = set(), self.host.monotonic(), self.host.monotonic()
         if self.starting and (found := self.look()) is not None:
             self.start(found)
-        if self.starting or not self.close(note | {"stage": "ended"}):
+        if self.starting:
+            return False
+        if why := self.eyes.unseen(names(note.get("ran")), None, names(note.get("sick"))):  # rule 1
+            if self.host.monotonic() - self.began >= OFTEN_S:
+                self.leave(note, f"It was started, but {why}.")
+            return False
+        if not self.close(note | {"stage": "ended"}):
             return False
         self.mending = False
         return True
@@ -515,15 +555,43 @@ class Helper:
         return False
 
     def for_a_person(self, note: dict) -> None:
-        backup = note.get("backup")
-        self.say("This server is not started or changed by itself, because an upgrade or a way back did not end well. "
-                 + (f"In {ROOT}: {self.eyes.rollback_line(Path(backup))}" if isinstance(backup, str) else
-                    "Look at podman ps -a.") + "\nWhen the server is in order again: "
-                 "python3 scripts/server_helper.py install" + self.eyes.same_flags(), once=True)
+        what = {"upgrade": "An upgrade", "rollback": "A way back", "backup": "A backup"}.get(
+            note.get("action"), "An upgrade or a way back")
+        self.say(f"{what} did not end. " + ("The server is started as it is" if note.get("serve") else
+                                            "This server is not started or changed by itself")
+                 + ", and a person has to end it. " + self.ways_on(note), once=True)
+
+    def leave(self, note: dict, why: str) -> None:
+        """To a person. What is there is started if it is one version, the one in the settings, with nothing missing,
+        and its data was not touched: that server is better than none."""
+        self.say(why)
+        try:
+            ident = self.eyes.image_id(si.image_of(self.eyes.settings()))
+            found = {c["service"]: c["image_id"] for c in self.look() or []}
+        except up.Stop:
+            ident, found = None, {}
+        serve = bool(ident) and names(note.get("ran")) | set(up.USING) <= set(found) and not note.get(
+            "replacing") and {found[s] for s in {*up.USING, "edge"} & set(found)} == {ident}
+        if self.close(note | {"stage": "person", "serve": serve}):
+            self.mending = False
+            if serve:
+                self.wanted |= names(note.get("ran"))
+                self.starting, self.seen = True, set()
+                self.began = self.next = self.host.monotonic()
+            self.for_a_person(note | {"serve": serve})
+
+    def fresh(self, note: dict) -> bool:
+        """Rule 3: whether what was cut off may be undone with nobody there. `served`: the helper saw the server in use
+        after the command had ended."""
+        try:
+            age = self.host.now() - datetime.strptime(note["at"], STAMP).replace(tzinfo=timezone.utc)
+        except (ValueError, KeyError, TypeError):
+            return False
+        return not note.get("served") and timedelta(minutes=-1) <= age <= timedelta(seconds=FRESH_S)
 
     def go_back(self, note: dict) -> bool:
         """The upgrade, or the way back, was cut off after the first change: only a rollback makes one version of it."""
-        now, tries = self.host.monotonic(), note.get("tries", 0)
+        now = self.host.monotonic()
         if now < self.next:
             return False
         try:
@@ -533,45 +601,43 @@ class Helper:
             return False
         if (found := self.look()) is None:
             return False
-        self.wanted |= names(note.get("ran"))
-        if up.along(ROOT, env, up.WRITTEN) != note.get("along"):
-            self.say("The folder or the settings were changed since, so the way back is not begun by itself.")
+        ran, backup = names(note.get("ran")), note.get("backup")
+        self.wanted |= ran
+        if not self.fresh(note):
+            self.leave(note, "It was cut off too long ago, or the server was in use since, so the way back is not "
+                             "begun by itself.")
+        elif up.along(ROOT, env, up.WRITTEN) != note.get("along"):
+            self.leave(note, "The folder or the settings were changed since, so the way back is not begun by itself.")
         elif stopped := {c["service"] for c in found} - {None} - self.wanted:  # the way back starts everything
-            self.say(f"The way back would also start what was stopped: {', '.join(sorted(stopped))}.")
-        elif tries >= TRIES or not isinstance(note.get("backup"), str):
-            self.say("The way back was tried and did not end.")
+            self.leave(note, f"The way back would also start what was stopped: {', '.join(sorted(stopped))}.")
+        elif note.get("tries", 0) >= TRIES or not isinstance(backup, str):
+            self.leave(note, "The way back was tried and did not end.")
         else:
             if away := [a for a in si.binds_of(env) if a not in (si.LOOPBACK, "0.0.0.0", "localhost")
                         and not self.host.own_address(a)]:
                 self.say(f"Waiting for this machine to have the address {away[0]}.", once=True)
                 if now - self.began < ADDRESS_S:
                     return False
-            if not self.close(note | {"tries": tries + 1}):  # nor could the rollback write to it
-                return False
             self.say("An upgrade or a way back was cut off. Going back to the version before it.")
-            work = self.upkeep("rollback", note["backup"], by=note.get("by") or "start", kind=Mending,
-                               task=note.get("asked", ""), asked=note.get("asked", ""))
-            if work.status == 1 and self.runs(note["backup"]):  # it had ended, only the journal did not say so
-                self.unsaved = note | {"stage": "ended"}
-                if self.close(self.unsaved):
-                    self.unsaved = {}
+            work = self.upkeep("rollback", backup, by=note.get("by") or "start", kind=Mending,
+                               task=note.get("asked", ""), asked=note.get("asked", ""), own=note.get("own") is True)
+            ident = up.kept(Path(backup) / up.MANIFEST).get("image_id")
+            if work.status == 1 and ident and not work.cause and not self.eyes.unseen(
+                    ran | set(up.USING), ident, names(note.get("sick"))):
+                # it had ended, only the journal did not say so
+                self.close(note | {"stage": "ended", "status": 0, "action": "rollback"})
             if self.is_settled():
                 self.say("The version before the upgrade runs again.")
                 self.starting, self.seen = False, set(self.wanted)
                 return True
-            self.next = self.host.monotonic() + AGAIN_S
-            return False
-        self.close(note | {"stage": "person"})
+            self.next, note = self.host.monotonic() + AGAIN_S, up.journal(self.dir)
+            if note.get("stage") == "switching" and not self.stop:
+                if work.cause:
+                    self.leave(note, "The way back needs a person: it would put the data of the backup in the place of "
+                                     "what is there." if work.cause == "data" else "The way back needs a person.")
+                else:
+                    self.close(note | {"tries": note.get("tries", 0) + 1})
         return False
-
-    def runs(self, backup: str) -> bool:
-        """Whether the server runs the version of this backup, whole and healthy."""
-        ident = up.kept(Path(backup) / up.MANIFEST).get("image_id")
-        try:
-            return bool(ident) and self.eyes.wait_healthy(up.USING, 0) and not self.eyes.other_image(
-                ident) and self.eyes.image_id(si.image_of(self.eyes.settings())) == ident
-        except up.Stop:
-            return False
 
     def upkeep(self, action: str, *more: str, by: str, kind, **about) -> up.Upkeep:
         """Run a command of server_upkeep.py under the lock that is held here, with its own checks and way back. A
@@ -587,7 +653,7 @@ class Helper:
                          self.log, make)
         made[0].status = status
         self.stop |= made[0].signals.came
-        self.unsaved = made[0].unsaved
+        self.unsaved, self.unsaved_over = made[0].unsaved, up.kept(self.dir / up.JOURNAL)
         self.look_again()
         return made[0]
 
@@ -603,7 +669,7 @@ class Helper:
                 if not free or not self.resumed():
                     return
         note, now = "", self.host.monotonic()
-        depends = (settled, self.mem.get("last"), self.when_prepared())
+        depends = (settled, self.open, self.mem.get("last"), self.when_prepared())
         if not self.told or now - self.told[0] >= TELL_S or self.told[1] != depends:
             if self.newer_code():
                 self.say("The scripts in this folder are those of the prepared version. The helper starts anew with "
@@ -705,7 +771,8 @@ class Helper:
         ready, back, doing = self.offered(found), self.way_back(found), self.mem.get("doing")
         free = {k: self.free_from(k) for k in APART_S}
         return {"v": 1, "at": self.host.now().strftime(STAMP), "project": self.project,
-                "person": bool(self.unsaved) or up.journal(self.dir).get("stage") == "person",
+                "person": bool(self.unsaved or self.open) or up.journal(self.dir).get("stage") == "person",
+                "open": self.open.get("action") if self.open.get("action") in COMMANDS else None,
                 "doing": {k: doing[k] for k in ("id", "action")} if doing else None,
                 "offer": {"id": ready["offer"], "version": ready["version"], "why": ready["why"]} if ready else None,
                 "back": {k: back[k] for k in ("id", "version", "until", "why")} if back else None,
@@ -795,7 +862,9 @@ class Helper:
                touched: bool = False) -> None:
         action, now = doing["action"], self.host.now().strftime(STAMP)
         self.mem.pop("doing", None)
-        self.mem["last"] = {"id": doing["id"], "action": action, "result": result, "reason": reason, "at": now}
+        note = up.journal(self.dir)
+        self.mem["last"] = {"id": doing["id"], "action": action, "result": result, "reason": reason, "at": now,
+                            "lost": note.get("replacing") is True and note.get("by") == doing["id"]}
         if result == "done" and action == "upgrade":
             if not (Path(backup) / up.MANIFEST).is_file():
                 backup = backup_of(self.to, self.project, doing)
@@ -813,19 +882,20 @@ class Helper:
         self.save()
 
     def resumed(self) -> bool:
-        """This program ended while it did something, and `settled` has mended what that left. How did it end?"""
+        """This program ended while it did something, and `settled` has mended what that left. How did it end? The
+        journal knows (rule 1). Only if it could not be written, what runs has to say it."""
         doing, note = self.mem["doing"], up.journal(self.dir)
         begun = note.get("by") == doing["id"]
         if note.get("stage") == "person":  # or a journal that cannot be read
             self.finish(doing, "needs_person", "interrupted")
             return True
-        if not self.is_settled() or (found := self.look()) is None:
+        if not self.is_settled() or self.starting:
             return False
-        runs = {c["image_id"] for c in found if c["service"] in up.USING}
-        if doing["action"] == "backup":
-            fine = begun and note.get("status") == 0
+        if begun or doing["action"] == "backup":  # an upgrade that was cut off ends with a rollback that is done
+            fine = begun and note.get("status") == 0 and (note.get("action") == "rollback") == (
+                doing["action"] == "back")
         else:
-            fine = runs == {doing["image_id"]}
+            fine = not self.eyes.unseen(self.wanted | set(up.USING), doing["image_id"])
         back = doing["action"] == "upgrade" and begun and "backup" in note
         self.finish(doing, "done" if fine else "went_back" if back else "not_done", None if fine else "interrupted",
                     str(note.get("backup", "")))
@@ -867,7 +937,8 @@ def quoted(text: str, command: bool = False) -> str:
 def unit(project: str, path: str) -> str:
     """KillMode: what podman starts for a container and leaves running, such as the process that holds its port, can be
     in the group of this service, and must not end with it. No NoNewPrivileges: rootless podman needs newuidmap.
-    TimeoutStopSec: an upgrade that is told to stop goes back first."""
+    TimeoutStopSec: an upgrade that is told to stop goes back first. At a shutdown the service manager of the account
+    has less time than that; then the journal says how to go on."""
     line = " ".join(quoted(w, True) for w in (sys.executable, "-I", str(ROOT / "scripts/server_helper.py"), "run",
                                               "--project", project))
     return MARK + f"""[Unit]
@@ -928,7 +999,9 @@ def install(host: Host, out, project: str, env_file: Path, updates: bool | None 
                 raise up.Stop("An upgrade or a way back did not end, and the server is not healthy. "
                               + (f"Go back first: {work.rollback_line(Path(note['backup']))}" if isinstance(
                                   note.get("backup"), str) else "Look at podman ps -a.") + " Nothing was changed.")
-            work.say("The server is healthy, so what was left of an upgrade is settled.")
+            idle = sorted(names(note.get("ran")) - {c["service"] for c in work.containers() if c["running"]})
+            work.say("Core and the dashboard are healthy, so what was left of an upgrade is settled."
+                     + f" ATTENTION: {', '.join(idle)} ran before it and does not run now." * bool(idle))
         text = unit(project, search_path())
         notes.mkdir(mode=0o700, parents=True, exist_ok=True)
         notes.chmod(0o700)
@@ -1004,6 +1077,14 @@ def status(host: Host, out, project: str) -> int:
         return 1
     got = host.run(["systemctl", "--user", "is-active", path.name], timeout=60)
     active = bool(got) and got[0] == 0
+    open_ = up.unfinished(note)
+    if open_:
+        with contextlib.suppress(si.NoLock):
+            try:
+                with si.alone(Path(conf["env_file"])):
+                    pass
+            except si.Busy:
+                open_ = False  # somebody works on it now
     rows = [("helper", "runs" if active else f"does not run. Look at: systemctl --user status {path.name}"),
             ("without a sign-in", "yes" if host.linger() else
              f"no. An administrator has to run: sudo loginctl enable-linger {account()}"),
@@ -1011,12 +1092,14 @@ def status(host: Host, out, project: str) -> int:
             ("the dashboard", "can ask for a backup, an upgrade and the way back" if conf.get("updates") is True else
              "cannot ask for anything (install --updates)"),
             ("prepared", str(up.kept(notes / up.PREPARED).get("version", "nothing"))),
-            ("last command", {"ended": "ended", "person": "DID NOT END WELL, somebody has to look",
-                              "stopped": "runs, or was cut off", "switching": "runs, or was cut off"}.get(
-                                  note.get("stage"), "none yet")),
+            ("last command", ("" if note.get("action") not in COMMANDS else f"{note['action']}, ") + (
+                "NOT FINISHED, see below" if open_ else "runs now" if up.unfinished(note) else "ended") if note else
+             "none yet"),
             ("log", str(notes / LOG))]
     out.write("".join(f"  {what + ':':<23}{said}\n" for what, said in rows))
-    return 0 if active and host.linger() and note.get("stage") != "person" else 1
+    if open_:
+        out.write(Helper(host, project).ways_on(note) + "\n")
+    return 0 if active and host.linger() and not open_ else 1
 
 
 def run(host: Host, out, project: str) -> int:

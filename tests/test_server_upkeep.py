@@ -158,12 +158,12 @@ class Podman(su.Host):
         verb = cmd[1] if cmd[1] not in ("image", "volume") else " ".join(cmd[1:3])
         last = cmd[-1]
         if verb == "ps":
-            if "-q" in cmd:
-                return 0, self.busy_volume
-            return 0, json.dumps([{"Id": c.get("id", s), "State": "running" if c["running"] else "exited",
-                                   "Image": c["image"],
-                                   "ImageID": self.images[c["image"]][0],
-                                   "Labels": {"com.docker.compose.service": s}} for s, c in self.services.items()])
+            busy = [{"Id": self.busy_volume, "State": "running"}] if self.busy_volume else []
+            only = su.USING if "volume=" in cmd[4] else tuple(self.services)
+            found = [{"Id": c.get("id", s), "State": "running" if c["running"] else "exited", "Image": c["image"],
+                      "ImageID": self.images[c["image"]][0], "Labels": {"com.docker.compose.service": s}}
+                     for s, c in self.services.items() if s in only]
+            return 0, json.dumps(found + (busy if only == su.USING else []))
         if verb == "image exists":
             return (0 if self.ident(last) else 1), ""
         if verb == "image inspect":
@@ -674,7 +674,7 @@ def test_a_failed_upgrade_to_a_newer_schema_goes_back_without_losing_a_confirmed
     assert core.verify_audit() and core.verify_rollups()
     core.close()
     (aside,) = backups(server)[0].glob("replaced-*")
-    assert {p.name for p in aside.iterdir()} == {"core.db", "core.log", "api.log"}
+    assert {p.name for p in aside.iterdir()} == {"core.db", "core.log", "api.log", "lost-told.txt"}
     assert all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in aside.iterdir())
     assert sorted(p.name for p in server.volume.iterdir()) == ["auth.db", "core.db"]
 
@@ -775,7 +775,7 @@ FULL = (1, "OSError: [Errno 28] No space left on device")
 
 
 @pytest.mark.parametrize("what", ["/check-core.db", "/check-auth.db", "import os, shutil, sys\nname, to", " carry ",
-                                  "who = pwd.getpwnam", "restore /backup/auth.db", "podman stop", "podman ps -q"])
+                                  "who = pwd.getpwnam", "restore /backup/auth.db", "podman stop", "filter volume="])
 def test_a_rollback_that_fails_before_it_changed_data_starts_the_running_version_again(server, what):
     cli(server, "upgrade", "--image", NEW)
     with closing(sqlite3.connect(server.volume / "core.db")) as db:  # so that the snapshot is needed
@@ -1874,7 +1874,8 @@ def test_every_combination_for_the_edge_in_a_rollback(tmp_path, ready, before, r
         h.fail["podman-compose"] = no_edge
     code, text = do(h, "rollback", backups(h)[0])
     taken_down = before in ("down", "only the broker")
-    full = "edge" in BEFORE[before] or taken_down and (recorded == "full" or recorded is None and volume)
+    # a power cut in the middle of compose leaves a server without its edge, and only the backup says that it had one
+    full = "edge" in BEFORE[before] or recorded == "full" or taken_down and recorded is None and volume
     compose = next(a for a in h.argv[::-1] if a[0] == "podman-compose")
     assert ("full" in compose) == full
     if edge != "starts" and full and before != "edge stopped":
@@ -1966,7 +1967,7 @@ FIRST = {
     "check of the copy": ("verify /backup/core.db", lambda _: (1, "Refused: x.")),
     "other contents": ("verify /backup/core.db", lambda _: (0, "4 events, audit tail abc")),
     "stop": ("podman stop", lambda _: (125, "Error: no")),
-    "volume in use": ("podman ps -q", lambda _: (0, "someone")),
+    "volume in use": ("filter volume=", lambda h: setattr(h, "busy_volume", "someone")),
     "disk full": ("verify /backup/auth.db", lambda _: (_ for _ in ()).throw(OSError(28, "No space left on device"))),
     "a bug": ("verify /backup/auth.db", lambda _: (_ for _ in ()).throw(KeyError("a name"))),
     "signal": ("recover /data/auth.db /backup/auth.db", lambda _: os.kill(os.getpid(), signal.SIGTERM)),
@@ -2004,17 +2005,19 @@ def test_two_failures_in_a_backup_are_both_said(tmp_path, ready, monkeypatch, ac
 @pytest.mark.parametrize("second", ["nothing", "the server is not healthy after the restart",
                                     "podman does not start it", "podman does not say what runs"])
 @pytest.mark.parametrize("before", ["full", "server", "all stopped", "down"])
-@pytest.mark.parametrize("first", ["/check-core.db", "/check-auth.db", " carry ", "podman ps -q"])
+@pytest.mark.parametrize("first", ["/check-core.db", "/check-auth.db", " carry ", "filter volume="])
 def test_two_failures_in_a_rollback_are_both_said(tmp_path, ready, monkeypatch, first, before, second):
     h = quick(tmp_path / "x", ready, 0, True)
     assert do(h, "upgrade", "--image", NEW, "--to", h.tmp / "backups")[0] == 0
     with_containers(h, before, NEW)
     h.clock, h.refuses = h.clock + 5, first == " carry "
     h.fail[first] = lambda _: (1, "Snapshot failed (OSError). Check x.")
+    if "volume" in first:
+        h.busy_volume = h.fail.pop(first) and "someone"
     SECOND[second](h, monkeypatch)
     code, text = do(h, "rollback", backups(h)[0])
     end = text[text.rindex("\n\n"):]
-    assert "The rollback was not done" in end and ("Something else" if "ps -q" in first else "(OSError)") in end, text
+    assert "The rollback was not done" in end and ("Something else" if "volume" in first else "(OSError)") in end, text
     assert su.si.read_env(h.tmp / "signalweave.env")["SW_IMAGE"] == NEW
     if before in ("all stopped", "down"):
         assert code == 1 and "is stopped as before" in end and not any(c["running"] for c in h.services.values()), text
