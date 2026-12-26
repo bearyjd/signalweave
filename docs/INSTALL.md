@@ -469,6 +469,9 @@ with internet, in a folder: the *bundle*. From then on nothing is fetched from t
 **One question can still leave the server.** While the broker is stopped or restarts (also at an update, or when a node gets its account), podman asks the network's DNS server for the name `mqtt`, once or twice a second. It is only this name,
 or `mqtt.` with the network's own domain; no data goes with it, and an answer cannot take the broker's place, because its certificate is checked. A network that watches its DNS will see it. Without a DNS server in the network it goes nowhere.
 
+**git asks for the computer's own name** when it writes down who moved a folder, unless it has an e-mail address to write. If the name is not in `/etc/hosts`, that question goes to the DNS server too. So the
+`git clone` lines below give the folder an address that means nothing. For a folder that you got in another way: `git -C ~/signalweave config user.email signalweave@localhost`.
+
 | | |
 |---|---|
 | Tried, on one amd64 computer | `tests/offline_smoke.sh`: check, install, two nodes with simulated sensors, a version that fails, an update, a rollback, a backup, and a restore into an empty podman, with an older and a newer broker. It runs in a network that leads nowhere and counts what tries to leave: nothing but the one question named above. Every event that a node was told is stored was on the server |
@@ -578,7 +581,7 @@ Set the server's clock **before** you make certificates. `timedatectl` on a Pi s
 ### The server from a bundle
 
 ```sh
-git clone ~/signalweave-<version>/source.bundle ~/signalweave && cd ~/signalweave
+git clone -c user.email=signalweave@localhost ~/signalweave-<version>/source.bundle ~/signalweave && cd ~/signalweave
 python3 scripts/signalweave_init.py --check --bundle ~/signalweave-<version>
 python3 scripts/signalweave_init.py --node porch --timezone Europe/Berlin --bundle ~/signalweave-<version>
 ```
@@ -659,7 +662,7 @@ If git says that the folder is a *shallow clone* (made with `--depth`), the upgr
 as above, then:
 
 ```sh
-git clone ~/signalweave-<version>/source.bundle ~/signalweave && cd ~/signalweave
+git clone -c user.email=signalweave@localhost ~/signalweave-<version>/source.bundle ~/signalweave && cd ~/signalweave
 python3 scripts/server_upkeep.py restore <backup> --bundle ~/signalweave-<version>
 ```
 
