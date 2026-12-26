@@ -197,7 +197,7 @@ The edge does not stop when its spool cannot be written or is damaged. The dashb
    can arrive yet.
 4. Compare the account list with the people who should have access. A restored account database brings back deleted
    accounts, old roles and old passwords. What was changed since is in the audit log of the replaced core database as `account.*` (made,
-   deleted, new password, role, limited to places, which places), but only what this version recorded: the dashboard changes nothing without a record, and the command says each time whether there is one. Compare by hand all the same. It has no API tokens. Make new
+   deleted, new password, role, limited to places, which places), but only what this version recorded: the dashboard changes nothing without a record, and the command says each time whether there is one. The reverse can be: a change in the dashboard is recorded just before it is saved, so if the disk was full or the server stopped just then, the record is of a change that did not happen. The accounts file says what is so. Compare by hand all the same. It has no API tokens. Make new
    ones. A copy made by an older version can still have some: revoke them. Second steps at sign-in, recovery codes and the
    rule are those of the copy, and so is which accounts see only some places (one that was limited since sees everything again): recovery codes used since are good again, so everybody makes new ones, and somebody who changed
    the phone since needs the old one, or [Lost phone](DEPLOYMENT.md#lost-phone). A copy from before a second step was turned on has none.

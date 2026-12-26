@@ -1,5 +1,6 @@
 """The routes with which an admin says what a limited account sees (ADR-0041), and the words of their window."""
 import json
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -31,8 +32,9 @@ class Admin:
         return {a["name"]: a for a in r.json()["accounts"]}
 
     def ask(self, method, path, body, page=None, **more):
-        return (page or self.page).request(method, f"/api/accounts/{path}", headers=H,
-                                           json={"password": PW, **body, **more})
+        return (page or self.page).request(method, f"/api/accounts/{path}",  # json= cannot send a lone surrogate
+                                           headers={**H, "content-type": "application/json"},
+                                           content=json.dumps({"password": PW, **body, **more}))
 
     def change(self, add=(), remove=(), name="viewer", seen=None, **more):
         body = {"name": name, "seen": self.seen()[name]["seen"] if seen is None else seen, "add": listed(add),
@@ -154,6 +156,7 @@ def test_what_is_refused_changes_nothing(boss):
               boss.ask("PUT", "places", {"name": "viewer", "seen": "x", "add": [
                   {"node_id": "pi", "sensor_id": "a-cam", "places": "Gate"}]}),
               boss.make(""), boss.make(" guest"), boss.make("a" * 65), boss.make("a\nb"), boss.make(7),
+              boss.make("-guest"),
               boss.make(new_password="a" * 11), boss.make(new_password="a" * 257), boss.make(new_password=None)):
         assert r.status_code == 422, r.text
     assert boss.rows() == before and page.get("/api/me").status_code == 200 and boss.audited() == []
@@ -228,6 +231,32 @@ def test_of_two_new_accounts_with_one_name_one_is_made(boss):
     assert sign_in(boss.site, "new", f"{PW}{made.index(True)}")[1] == 200
 
 
+MEANWHILE = {"signed out everywhere": lambda boss: boss.store.logout_everywhere("admin"),
+             "demoted": lambda boss: boss.run("UPDATE users SET role='operator' WHERE name='admin'"),
+             "deleted": lambda boss: boss.store.delete_user("admin"),
+             "another password": lambda boss: boss.store.set_user("admin", PW + "2", "admin"),
+             "deleted and made anew": lambda boss: (boss.store.delete_user("admin"),
+                                                    boss.store.set_user("admin", PW, "admin"))}
+
+
+@pytest.mark.parametrize("what", ["change", "lift", "make"])
+@pytest.mark.parametrize("meanwhile", MEANWHILE)
+def test_who_is_no_admin_any_more_changes_nothing(boss, monkeypatch, what, meanwhile):
+    """It happens after the password was found right, so only a look within the change can see it."""
+    Limits(boss.store).change("viewer", [GATE], shown={GATE})
+    page, confirm, after = boss.site.client("viewer"), AuthStore.confirm, []
+
+    def right(self, *args):
+        assert confirm(self, *args)
+        MEANWHILE[meanwhile](boss)
+        after.append(boss.rows())
+        return True
+    monkeypatch.setattr(AuthStore, "confirm", right)
+    r = {"change": lambda: boss.change([YARD]), "lift": boss.lift, "make": boss.make}[what]()
+    assert (r.status_code, r.json()["detail"]) == (401, "not signed in"), r.text
+    assert [boss.rows()] == after and page.get("/api/me").status_code == 200 and boss.audited() == []
+
+
 @pytest.mark.parametrize("what", ["change", "lift", "make"])
 def test_without_the_audit_record_there_is_no_change(boss, monkeypatch, what):
     Limits(boss.store).change("viewer", [GATE], shown={GATE})
@@ -250,14 +279,42 @@ def test_a_shut_account_says_why_and_what_to_do(boss):
     assert "Nobody can sign in as viewer" in got["trouble"] and "`add viewer --role viewer`" in got["trouble"]
     assert "all that an operator sees" in got["trouble"] and (got["damaged"], got["role"]) == (False, "operator")
     assert Limits(boss.store).trouble("viewer") == got["trouble"] and Limits(boss.store).trouble("ann") is None
-    assert boss.change([YARD]).status_code == 409 and boss.lift().status_code == 200
-    assert "viewer" not in boss.seen()
+    before, r = boss.rows(), boss.lift()
+    assert boss.change([YARD]).status_code == r.status_code == 409 and boss.rows() == before
+    assert "viewer is operator" in r.json()["detail"], "the route lets nobody in with more than a viewer sees"
+    assert "`add viewer --role viewer`" in r.json()["detail"] and "`places viewer --unlimited`" in r.json()["detail"]
     boss.run("UPDATE users SET role='viewer' WHERE name='viewer'")
+    assert boss.lift().status_code == 200 and "places" not in boss.seen()["viewer"]
     boss.run("INSERT INTO places VALUES ('viewer', 'pi', 'a-cam', 'Gate')")
     got = boss.seen()["viewer"]
     assert "The accounts file is damaged" in got["trouble"] and got["damaged"] is True
     for r in (boss.change([YARD]), boss.lift()):
         assert r.status_code == 409 and "damaged" in r.json()["detail"]
+
+
+def test_the_advice_can_be_typed_as_it_is(boss):
+    limits = Limits(boss.store)
+    for name in ("Ann Lee", "O'Hara; ls"):
+        limits.make(name, PW, [GATE], shown={GATE})
+        words = {"add": ["add", name], "places": ["places", name, "--unlimited"]}
+        boss.run("UPDATE users SET salt=x'00'")
+        said = [shlex.split(x) for x in limits.trouble(name).split("`")[1::2]]
+        assert said == [words["add"], words["places"]]
+        boss.run("DELETE FROM limited")
+        assert [shlex.split(x) for x in limits.trouble(name).split("`")[1::2]] == [["add", name, "--role", "viewer"]]
+
+
+@pytest.mark.parametrize("where", ["name", "seen", "place", "node", "password", "new name", "new password"])
+def test_text_that_cannot_be_stored(boss, where):
+    bad, before = "x\ud800x" + "y" * 12, boss.rows()
+    seen = boss.seen()["viewer"]["seen"]
+    r = {"name": lambda: boss.change([GATE], name=bad, seen=seen),
+         "seen": lambda: boss.change([GATE], seen=bad),
+         "place": lambda: boss.change([("pi", "a-cam", bad)]), "node": lambda: boss.make(add=[(bad, "a-cam", "Gate")]),
+         "password": lambda: boss.change([GATE], password=bad),
+         "new name": lambda: boss.make(bad), "new password": lambda: boss.make(new_password=bad)}[where]()
+    assert r.status_code == (409 if where == "seen" else 422) and "codec" not in r.text, r.text
+    assert boss.rows() == before
 
 
 def test_the_rules_without_the_routes(boss):
@@ -344,6 +401,9 @@ assert.ok(say(true, [], [], 0).startsWith("ann will see nothing until you give i
 assert.equal(say(false, [p("A"), p("B")], [p("C")], 2), "ann will also see A (pi/cam) and B (pi/cam), with what " +
   "was seen there before. ann will no longer see C (pi/cam). It is signed out on all its devices.");
 assert.ok(say(false, [], [p("C")], 0).includes("Then it sees nothing."));
+assert.ok(sayPlacesChange("ann", false, {add: [], remove: [p("C")]}, 0, 1).includes(
+  "Then it sees nothing: what it keeps (1 place) is not there now."));
+assert.ok(!sayPlacesChange("ann", false, {add: [], remove: [p("C")]}, 1, 1).includes("nothing"));
 assert.equal(someOf([..."abcdefghij"]), "a, b, c, d, e, f, g, h and 2 more");
 assert.equal(someOf([..."abcdefghi"]), "a, b, c, d, e, f, g, h and i");
 assert.equal([0, 1, 3].map(counted).join(), "no places,1 place,3 places");

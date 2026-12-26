@@ -646,15 +646,21 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return {(x["node_id"], x["sensor_id"], place) for x in listed for place in x["places"]}
 
     def limits_changed(request: Request, who: dict, body: dict, c: CoreService, why: str, change) -> None:
-        """`change(rehearse=…, record=…)` is one of `Limits`. It is asked twice: a code is good once, so not for
-        something that is refused then. The audit records are written inside the change: without them there is none."""
+        """`change(rehearse=…, guard=…, record=…)` is one of `Limits`. It is asked twice: a code is good once, so not
+        for something that is refused then. The audit records are written inside the change: without them there is
+        none."""
         def record(kinds: list[tuple[str, dict]]) -> None:
             for kind, detail in kinds:
                 c.audit(now(), kind, {**detail, "by": who["name"], "from": address(request)})
+
+        def still(db: sqlite3.Connection) -> None:
+            still_admin(request, db)
         try:
-            change(rehearse=True)
+            change(rehearse=True, guard=still)
             confirm_person(request, who, body.get("password"), c, why, code_in(body))
-            change(record=record)
+            change(guard=still, record=record)
+        except UnicodeError:
+            raise  # not a refusal: text that cannot be stored, which has an answer of its own
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
 
@@ -698,11 +704,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.post("/api/accounts/unlimited")
     def account_unlimited(request: Request, body: dict = Body(...), who=Depends(admin),
                           c: CoreService = Depends(core)):
-        """`{name, seen, password, code}`: the account sees all that its role sees again, and is signed out."""
+        """`{name, seen, password, code}`: the account sees all that viewers see again, and is signed out. 409 if
+        it is no viewer: an older version may have made it an admin, and that is let in on the server only."""
         account = account_in(body)
 
         def change(**how) -> None:
-            if not limits.lift(account["name"], seen=account["seen"], **how):
+            if not limits.lift(account["name"], seen=account["seen"], only_viewer=True, **how):
                 raise ValueError(f"{account['name']} is not limited")
         limits_changed(request, who, body, c, "to let an account see everything", change)
         return {"unlimited": True}
@@ -713,8 +720,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         moment, none perhaps. Never a new password for an account that is there, nor another role."""
         name, new_password, add = body.get("name"), body.get("new_password"), places_in(body, "add")
         # the sign-in cuts both off, so a longer one would never fit
-        if not isinstance(name, str) or not 0 < len(name) <= 64 or name != name.strip() or not name.isprintable():
-            raise HTTPException(422, "name: up to 64 characters, without spaces at its ends")
+        if not isinstance(name, str) or not 0 < len(name) <= 64 or name != name.strip() \
+                or not name.isprintable() or name.startswith("-"):  # the command would take it for an option
+            raise HTTPException(422, "name: up to 64 characters, without spaces at its ends, and not beginning with -")
         if not isinstance(new_password, str) or not MIN_PASSWORD <= len(new_password) <= 256:
             raise HTTPException(422, f"the new password must have {MIN_PASSWORD} to 256 characters")
         shown = AlertRules(c).zones_shown(reference(c))
@@ -1172,9 +1180,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if wanted["from"] != said["active"] or wanted["to"] not in (said["previous"], said["staged"]):
             raise HTTPException(409, "This node has other versions now. Look again.")
 
-    def still_admin(request: Request) -> None:
-        """The session may have been ended while the request ran: "sign out everywhere" has to stop that one too."""
-        who = auth.session(request.cookies.get(COOKIE, ""))
+    def still_admin(request: Request, db: sqlite3.Connection | None = None) -> None:
+        """The session may have been ended while the request ran: "sign out everywhere" has to stop that one too. `db`:
+        to ask inside a transaction on the accounts, so that it cannot end before that is written."""
+        who = auth.session(request.cookies.get(COOKIE, ""), db)
         if not who or who[1] != "admin":
             raise HTTPException(401, "not signed in")
 
