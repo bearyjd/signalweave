@@ -490,6 +490,7 @@ class Sender:
         self._reached: dict[tuple[str, int], float] = {}
         self._kept: tuple[datetime, datetime] | None = None
         self._cut: datetime | None = None
+        self._unkept = False  # `_kept` could not be stored, and the log says so
         self._ahead = timedelta()  # the time base of the alerts, less the wall clock
         self._next = 0.0
         self._rest = 0.0  # the end of the pause that a start of core fell into: until then it only connects
@@ -569,11 +570,16 @@ class Sender:
         if not conf["enabled"]:
             return
         self._marks = marks
-        if marks != stored.get("rules", {}) or self._kept_json() != stored.get("kept"):
+        if marks != stored.get("rules", {}):
             self._record(conf, marks, None)
+        elif self._kept_json() != stored.get("kept"):
+            self._keep(conf, marks)
         if alerts and self._clock() >= self._next:
             if _receiver(conf) not in self._reached:
-                self._record(conf, marks, self._attempt(conf, lambda: None))  # only a connection
+                if result := self._attempt(conf, lambda: None):  # only a connection
+                    self._record(conf, marks, result)
+                else:
+                    self._keep(conf, marks)
             if not self._ready(conf) or self._clock() < self._rest:
                 return
             held: dict[str, Any] = {}
@@ -733,6 +739,16 @@ class Sender:
             log.warning("an alert was not delivered: %s", REASONS[reason])
         return {"at": format_ts(self._wall()), "reason": reason, "status": status, "test": test,
                 **({"fresh": True} if test and reason is None and not self._ready(conf) else {})}
+
+    def _keep(self, conf: dict, marks: dict) -> None:
+        """Store `_kept`. It is for a restart alone, so a store that takes nothing now does not hold up the alert."""
+        try:
+            self._record(conf, marks, None)
+            self._unkept = False
+        except self.core.storage.transient_errors as exc:
+            if not self._unkept:
+                log.warning("what is due could not be noted for a restart: %s", type(exc).__name__)
+            self._unkept = True
 
     def _record(self, conf: dict, marks: dict | None, result: dict | None, test: str | None = None) -> None:
         """Store it, unless the address or the switch was changed meanwhile."""

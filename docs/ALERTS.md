@@ -101,6 +101,8 @@ deleting events, ending a consent or masking a zone does not reach a message tha
 - If the receiver fails, core tries again after 30 seconds and then with longer pauses, up to 10 minutes. If it did not answer at all, core first only
   connects, and sends 2 minutes after that worked. The first alert after a start of core, or to a new address, waits in the same way. A test goes at once and does not shorten this; for these 2 minutes
   the page says that it may have been dropped. What was due when the receiver was there again is sent, also if a day has passed meanwhile. After 3 failures operators see it under **Worth a look**.
+- A version from before this wait sends as soon as the receiver takes a connection. While such a version runs, also after going back to it, an alert that is due while
+  Home Assistant starts can be lost, and core counts it as sent.
 
 **A server that is off sends nothing. Silence does not mean that all is well.** Nor does it if a camera is off: only a message that is sent says
 whether anybody was watching, so send a rule about system problems too. Let something else watch the server, for example a

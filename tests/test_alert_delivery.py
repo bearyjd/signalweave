@@ -1221,6 +1221,32 @@ def test_a_test_whose_result_could_not_be_stored_is_sent_once_and_told_later(sit
     assert len(site.sent) == 1 and not report["testing"] and report["result"]["test"]
 
 
+def test_a_store_that_takes_nothing_does_not_hold_up_an_alert_that_waited(site, monkeypatch, caplog):
+    """Locked by another program, for example: core can read, and no fault is known yet."""
+    due(site)
+    site.answer = ("connection", None)
+    site.after()
+    real, count, busy = delivery._store, len(site.sent), site.core.storage.transient_errors[0]
+
+    def locked(*_a):
+        raise busy("database is locked")
+    monkeypatch.setattr(delivery, "_store", locked)
+    site.answer = (None, 200)
+    for _ in range(30):  # it connects, and waits 2 minutes
+        site.after(seconds=5)
+        if site.sender._clock() - max(site.sender._reached.values(), default=site.sender._clock()) >= 115:
+            break
+    assert len(site.sent) == count and caplog.text.count("could not be noted") == 1
+    with pytest.raises(busy):  # what came of it could not be stored either
+        site.after(seconds=5)
+    assert len(site.sent) == count + 1
+    monkeypatch.setattr(delivery, "_store", real)
+    assert site.after(seconds=60) == [] and site.settings.report(site.now)["failures"] == 1
+    site.now += timedelta(hours=2)
+    site.store(**CAR)
+    assert len(site.after(seconds=15)) == 1 and site.settings.report(site.now)["failures"] == 0
+
+
 def test_quiet_hours_changed_meanwhile_do_not_cancel_a_test(site):
     site.use(RULE)
     site.settings.test(site.now, "root")

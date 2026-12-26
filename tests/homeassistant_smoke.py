@@ -591,7 +591,7 @@ def webhook(t: Trial) -> None:
     t.say("porch", "porch-cam", "vision.vehicle.entered", {"track_id": "a1", "category": "car"}, zone="Porch")
     said = time.monotonic()
     message = t.next_push(180)
-    waited = time.time() - reached
+    waited = (t.pushed()[t.read - 1]["at"] if message else time.time()) - reached
     check(waited >= 119, "the first alert waits until core has reached it for 2 minutes",
           f"{waited:.0f} s after Home Assistant ran it for the first test")
     check(message is not None and "in Porch: 1 (simulated)." in message and "more" not in message,
