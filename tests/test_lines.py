@@ -328,7 +328,8 @@ def test_the_note_about_a_hidden_place_is_only_written_for_one(caplog):
 def test_the_note_is_also_written_after_a_push(caplog, logged):
     rig = Rig(zones=[_private(0.7, 1), YARD])
     assert rig.push({"lines": {"cam": [GATE]}}, 5)[0] == ("applied", None) \
-        and sum("hidden place" in r.getMessage() for r in logged("signalweave.camera")) == 1
+        and sum("hidden place" in r.getMessage() for name in ("signalweave.camera", "signalweave.edge")
+                for r in logged(name)) == 1
     caplog.clear()
     cam = CameraAdapter("cam", "n", {"source": 0, "zones": [_private(0.7, 1), YARD]})
     cam.protected_zones = frozenset({"Private"})

@@ -89,7 +89,7 @@ def on_the_server(h, command, line, monkeypatch):
     code, text = cli(h, *args)
     if "written during" in command:
         assert line in env.read_text() and first != env.read_text(), "the test did not write it"
-    if code == 1 and "again" not in text:
+    if code == 1 and f"runs {OLD} again" not in text:
         assert tree(h.tmp) == before and running(h) == was, text
     return code, text
 
@@ -115,7 +115,7 @@ def test_upkeep(server, monkeypatch, command, kind, sort):  # noqa: F811
         wanted = "goes on and warns"  # of the line with the quote
     assert what_happened(command, code, text) == wanted, text
     assert "Unclear" not in text and "ValueError" not in text
-    if code == 0 or "again" in text:  # nothing is left stopped, whatever the file says
+    if code == 0 or f"runs {OLD} again" in text:  # nothing is left stopped, whatever the file says
         image = NEW if "upgrade" in command and code == 0 else OLD
         assert all(c == ("broker" if s == "mqtt" else image, True) for s, c in running(server).items()), text
 

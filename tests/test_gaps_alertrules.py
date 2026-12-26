@@ -6,12 +6,21 @@ from zoneinfo import ZoneInfo
 import pytest
 from coverage_site import Site as Watched
 from coverage_site import at, stamp
-from signalweave_core import delivery
+from signalweave_core import CoreService, delivery
 from signalweave_core.alertrules import COOLDOWNS, LATE_H, QUIET_KEPT, AlertRules
 from test_alert_delivery import CAR, NOW, RULE, site  # noqa: F401 - the fixture
 
 QUIET = {"start": 12 * 60, "end": 13 * 60}
 KOLKATA = ZoneInfo("Asia/Kolkata")  # its hours begin at half past
+
+
+def test_a_problem_that_stood_before_an_update_keeps_its_key():
+    """The keys are stored with the settings of the delivery: with another one a standing problem is told again."""
+    core = CoreService()
+    core.db.execute("INSERT INTO attention_issues VALUES ('0123456789abcdef', 'pi', 'pi-cam', 'sensor_failed', "
+                    "'error', '2026-03-11T12:00:00.000000Z', NULL)")
+    assert AlertRules(core).problems_stored() == {"0123456789abcdef": "af0128367cc13641"}
+    core.close()
 
 
 def test_what_was_in_quiet_hours_stays_there_through_several_changes(site):  # noqa: F811
