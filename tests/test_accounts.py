@@ -632,6 +632,50 @@ def test_what_only_admin_says_and_records(site, monkeypatch, capsys, tmp_path):
     assert "ada is an admin" in command(monkeypatch, capsys, site, "only-admin", "ada")
 
 
+@pytest.mark.sqlite_only("the command looks for the file of the events database")
+def test_only_admin_and_a_name_that_was_not_meant(site, monkeypatch, capsys, tmp_path):
+    def run(*args, **more):
+        return on_the_server(monkeypatch, capsys, site, "only-admin", *args, **more)
+    long = "x" * 65
+    site.auth.set_user(long, PW, "admin")  # as an older command did; the sign-in cuts it off
+    before = site.auth.password_of("ada")
+    assert "more than 64" in run(long) and "Nothing was changed" in run(long)
+    assert site.auth.password_of("ada") == before and works(site.login("ada").client)
+    empty = tmp_path / "wrong.db"
+    AuthStore(empty)
+    with monkeypatch.context() as wrong:
+        wrong.setattr(site, "file", str(empty))
+        assert "no accounts in this file" in run("ada")
+    assert not SecondStep(AuthStore(empty)).accounts()[1]
+
+    said = run("Ada")
+    assert said.startswith("ATTENTION: there was no account Ada") and "It looks like ada" in said
+    assert site.audited("account.only_admin")[-1][1]["new"] is True
+    said = run("zoe")
+    assert "ATTENTION" in said and "looks like" not in said
+    said = run("ada")  # the way out
+    assert "ATTENTION" not in said and "new" not in site.audited("account.only_admin")[-1][1]
+    assert works(site.login("ada", password=MINE).client)
+
+
+@pytest.mark.sqlite_only("the command looks for the file of the events database")
+def test_only_admin_says_that_it_is_done_before_it_waits_for_the_audit_log(site, monkeypatch, capsys):
+    def stopped(*_a, **_k):
+        assert "the only one who can sign in" in (seen := capsys.readouterr().out) and "have ended" in seen
+        raise KeyboardInterrupt
+    with monkeypatch.context() as only_now:
+        only_now.setattr("signalweave_core.CoreService.audit", stopped)
+        said = on_the_server(monkeypatch, capsys, site, "only-admin", "ada")
+    assert "perhaps it is not there. The change is made" in said and "Next: sign in as ada" in said
+    assert works(site.login("ada", password=MINE).client)
+
+    def locked(*_a, **_k):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(Accounts, "only_admin", locked)
+    said = on_the_server(monkeypatch, capsys, site, "only-admin", "ada")
+    assert "in use by something else" in said and "Nothing was changed. Do it again" in said
+
+
 def test_only_admin_leaves_nothing_that_an_older_version_would_take(site):
     """It knows no given passwords, so it would take a session of the others that is still there."""
     stepped, *_ = site.turn_on("bob")

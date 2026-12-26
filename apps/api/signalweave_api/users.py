@@ -40,6 +40,8 @@ def recorded(core: str, *records: tuple[str, dict]) -> str:
             c.audit(datetime.now(timezone.utc), *first, *more)
         finally:
             c.close()
+    except KeyboardInterrupt:  # it can wait 10 seconds for that database
+        return "Stopped before the audit log had it, so perhaps it is not there. The change is made."
     except Exception as exc:  # noqa: BLE001 - whatever is wrong with it, the change is made
         return f"This is not in the audit log ({type(exc).__name__})."
     return f"The audit log has {'a record' if len(records) == 1 else f'{len(records)} records'} of it."
@@ -139,12 +141,19 @@ def only_admin(store: AuthStore, a: argparse.Namespace) -> None:
         n = Accounts(store).only_admin(a.name, new_password(twice=True), record=done.extend)
     except ValueError as exc:
         sys.exit(f"{exc}. Nothing was changed.")
+    if n.get("new"):
+        with store._db() as db:
+            alike = names.like(db, a.name)
+        print(f"ATTENTION: there was no account {a.name}, so it was made now."
+              + (f" It looks like {alike}, which is shut out like all others." if alike else "")
+              + " If you meant another one, do this again with its name.")
     print(f"{a.name} is an admin with the new password, and the only one who can sign in. It sees everything and has "
           "no second step, and nobody has to have one now.",
           f"The other accounts ({n['accounts']}) keep their roles and places. Nobody can sign in to them until you "
           "give them new passwords.",
           f"All sessions ({n['sessions']}) and API tokens ({n['tokens']}) have ended.",
-          recorded(a.core_db, *done),
+          sep="\n", flush=True)  # it is done, and the record can take a while
+    print(recorded(a.core_db, *done),
           f"Next: sign in as {a.name}, delete the accounts that you do not know, compare the roles and places of the "
           "others, and give them new passwords. The same here: `second-steps` lists the accounts, `delete NAME`, "
           "`add NAME --given`.", sep="\n")
@@ -154,6 +163,9 @@ def main() -> None:
     try:
         run()
     except sqlite3.Error as exc:
+        if "locked" in str(exc):
+            sys.exit("The accounts are in use by something else and could not be written for some seconds. Nothing was "
+                     "changed. Do it again. If it goes on, restart the container of the dashboard and do it at once")
         sys.exit(f"The accounts could not be read or written ({exc}). Nothing was changed. Is the disk full or "
                  "read-only, and does this account of the system own the file?")
     except LookupError:  # another command deleted it just now
