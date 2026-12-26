@@ -38,7 +38,7 @@ class Machine(Quick):
     """One that can lose its power. A container needs others, and podman starts those with it."""
     needs = {"core": ("mqtt",), "api": ("mqtt", "core")}
     cut, address, linger_on, unit_runs = 0, True, True, False
-    systemd = ()
+    systemd, typed, said_at = (), "", (0, 0)  # `said_at`: how much was said when a snapshot was last put in place
 
     def tick(self):
         super().tick()
@@ -73,7 +73,14 @@ class Machine(Quick):
         return got
 
     def box(self, cmd):
+        if su.PUT_IN_PLACE in cmd:
+            self.said_at = len(self.typed), len(log(self))
         return (0, "0\n") if su.STEPS_LOST in cmd or su.LIMITS_LOST in cmd else super().box(cmd)
+
+    def write(self, text):
+        if not sys._getframe(1).f_code.co_filename.endswith("server_helper.py"):  # that is no terminal
+            self.typed += text
+        return super().write(text)
 
     def small(self, cmd, said, timeout=90, most=20_000):
         """`podman exec` in core's container: the script runs for real, on the database in the volume."""
@@ -88,12 +95,12 @@ class Machine(Quick):
         self.tick()
         return text if code == 0 else None
 
-    def power(self):
+    def power(self, seconds=900):
         """It goes, and comes back."""
         for c in self.services.values():
             c["running"] = False
         self.boot_id += "+"
-        self.clock += 900
+        self.clock += seconds
         self.argv.clear()
 
 

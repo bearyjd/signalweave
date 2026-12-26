@@ -34,7 +34,7 @@ pytestmark = [pytest.mark.sqlite_only(reason="SQLite file operations; the comman
 NOW = datetime(2026, 1, 6, tzinfo=timezone.utc)
 PW = "correct horse battery"
 OLD, NEW = "signalweave:local", "signalweave:new"
-READS = {"ps", "inspect", "image inspect", "image exists", "volume inspect", "exec", "logs", "run", "info"}
+READS = {"ps", "inspect", "image inspect", "image exists", "container exists", "volume inspect", "exec", "logs", "run", "info"}
 
 
 def event(n):
@@ -119,12 +119,21 @@ class Podman(su.Host):
             name = "broker"
         return next((n for n, v in self.images.items() if name in (n.removeprefix("localhost/"), v[0])), None)
 
+    def part(self, what):
+        """Between two containers of one command: podman and podman-compose do one after the other."""
+
     def make(self, image, full, running):
-        """New containers, with ids of their own."""
+        """New containers, with ids of their own: as podman-compose, the old ones go first, the last of them first."""
         self.made += 1
-        self.services = {s: {"id": f"{s}-{self.made}", "running": running,
-                             "image": "broker" if s == "mqtt" else image}
-                         for s in ("mqtt", "core", "api", *(["edge"] if full else []))}
+        for s in reversed([*self.services]):
+            self.part(f"remove {s}")
+            del self.services[s]
+        for s in ("mqtt", "core", "api", *(["edge"] if full else [])):
+            self.part(f"create {s}")
+            self.services[s] = {"id": f"{s}-{self.made}", "running": False, "image": "broker" if s == "mqtt" else image}
+        for s in self.services if running else ():
+            self.part(f"start {s}")
+            self.services[s]["running"] = True
 
     def container(self, ident):
         return next(c for s, c in self.services.items() if c.get("id", s) == ident)
@@ -155,7 +164,7 @@ class Podman(su.Host):
                 self.make(image, full, False)
             return 0, ""
         assert cmd[0] == "podman", cmd
-        verb = cmd[1] if cmd[1] not in ("image", "volume") else " ".join(cmd[1:3])
+        verb = cmd[1] if cmd[1] not in ("image", "volume", "container") else " ".join(cmd[1:3])
         last = cmd[-1]
         if verb == "ps":
             busy = [{"Id": self.busy_volume, "State": "running"}] if self.busy_volume else []
@@ -164,6 +173,8 @@ class Podman(su.Host):
                       "ImageID": self.images[c["image"]][0], "Labels": {"com.docker.compose.service": s}}
                      for s, c in self.services.items() if s in only]
             return 0, json.dumps(found + (busy if only == su.USING else []))
+        if verb == "container exists":
+            return (0 if last.split("_")[1] in self.services else 1), ""
         if verb == "image exists":
             return (0 if self.ident(last) else 1), ""
         if verb == "image inspect":
@@ -197,11 +208,13 @@ class Podman(su.Host):
             return 0, f"running {'healthy' if fine else 'unhealthy'}" if c["running"] else "exited "
         if verb == "stop":
             for s in cmd[4:]:
+                self.part(f"stop {s}")
                 self.container(s)["running"] = False
             return 0, ""
         if verb == "start":
             self.started += 1
             for s in cmd[2:]:
+                self.part(f"start {s}")
                 self.container(s)["running"] = True
             return 0, ""
         if verb == "exec":
@@ -319,7 +332,7 @@ def tree(root):
 
 
 def verbs(h):
-    return {" ".join(a[1:3]) if a[1] in ("image", "volume") else a[1] for a in h.argv if a[0] == "podman"} | {
+    return {" ".join(a[1:3]) if a[1] in ("image", "volume", "container") else a[1] for a in h.argv if a[0] == "podman"} | {
         a[0] for a in h.argv if a[0] not in ("podman", "git")}
 
 

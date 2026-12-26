@@ -451,3 +451,141 @@ def test_notes_that_cannot_be_read_are_not_taken_for_none(server):  # noqa: F811
     assert not up(server) and "it is not known what ran before" in log(server)
     (notes(server) / "helper.json").write_text(json.dumps([]))
     assert cli(server, "run")[0] == 1  # and not NO_INSTALL, after which systemd would not try again
+
+
+# ------------------------------------------------------- the four rules, with what broke each of them in a review
+
+def cut(h, word, act):
+    """The process of `act` is gone when it runs the command with `word` in it. What podman did until then is for the
+    caller to say."""
+    h.fail[word] = lambda h: os._exit(9)
+    pid = os.fork()
+    if not pid:
+        act(h)
+        os._exit(0)
+    assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 9
+    h.fail.clear()
+
+
+@pytest.mark.parametrize("asker", ["dashboard", "terminal"])
+@pytest.mark.parametrize("made", ["mqtt core", "core", "mqtt", "mqtt core api", ""])
+def test_the_edge_comes_back_after_a_cut_while_compose_makes_the_containers(server, asker, made):  # noqa: F811
+    """M1: with no container of the edge there, the way back took this for a server without one, and was "complete"."""
+    if asker == "dashboard":
+        ask(server, "upgrade", prepare(server)["offer"])
+        cut(server, "podman-compose", lambda h: turns(h, 1))
+    else:
+        cut(server, "podman-compose", lambda h: do(h, *upgrade(h)))
+    server.begin(BUILT if asker == "dashboard" else NEW, full=True)
+    server.services = {s: server.services[s] for s in made.split()}
+    server.power()
+    turns(server, 60)
+    assert up(server) == ALL and image_in_use(server) == OLD, log(server)
+    assert state(server, "upkeep.json")["stage"] == "ended"
+    assert asker == "terminal" or last(server) == ("went_back", "interrupted")
+    server.power()
+    turns(server)
+    assert up(server) == ALL
+
+
+@pytest.mark.parametrize("asker", ["dashboard", "terminal"])
+@pytest.mark.parametrize("empty", [(1, 9), (2, 1)])
+def test_an_empty_list_in_a_backup_does_not_leave_the_server_stopped(server, monkeypatch, asker, empty):  # noqa: F811
+    """M2: core and the dashboard "were not running before, and are left stopped", and that was "done"."""
+    active, asked = su.Upkeep.active, []
+
+    def nothing(h):
+        asked.append(1)
+        return (0, "[]") if empty[0] <= len(asked) < sum(empty) else None
+
+    def blind(self):
+        server.fail["podman ps"] = nothing
+        try:
+            return active(self)
+        finally:
+            server.fail.clear()
+    monkeypatch.setattr(su.Upkeep, "active", blind)
+    if asker == "dashboard":
+        ask(server, "backup")
+        turns(server, 8)
+        assert last(server)[0] in ("done", "not_done")
+    else:
+        code, text = do(server, "backup", "--to", server.tmp / "backups")
+        assert code in (0, 1) and "NEEDS ATTENTION" not in text
+    assert asked and up(server) == ALL, log(server)
+    server.power()
+    turns(server, 8)
+    assert up(server) == ALL and state(server, "upkeep.json").get("stage") in (None, "ended")
+
+
+@pytest.mark.parametrize("later", ["weeks", "in use", "at once"])
+def test_an_upgrade_killed_at_the_terminal_is_not_undone_weeks_later(server, later):  # noqa: F811
+    """M3: the helper put the snapshot of 21 days before in the place of the data, with nobody there."""
+    halfway(server)
+    server.refuses = True  # the older version cannot use the data
+    if later != "at once":
+        turns(server, 4)
+    early = cli(server, "status")[0]
+    server.clock += {"weeks": 21 * 86400, "in use": 1200, "at once": 60}[later]
+    server.power()
+    turns(server, 8)
+    said, note = log(server), state(server, "upkeep.json")
+    if later == "at once":
+        assert image_in_use(server) == OLD and server.data == 1 and "(repeat them now)" in said
+        return
+    assert server.data == 0 and image_in_use(server) == NEW and up(server) == ALL, said
+    assert note["stage"] == "person" and "server_upkeep.py rollback" in said and "server_helper.py install" in said
+    code, text = cli(server, "status")
+    assert code == early == 1 and "server_upkeep.py rollback" in text  # not only one line in a log
+    assert cli(server, "install")[0] == 0 and cli(server, "status")[0] == 0
+
+
+@pytest.mark.parametrize("what", ["rollback", "backup"])
+def test_nothing_at_the_terminal_is_complete_if_its_end_could_not_be_noted(server, monkeypatch, what):  # noqa: F811
+    """M4: "Rollback complete", exit status 0, and the server was down after the next start of the machine."""
+    assert do(server, *upgrade(server))[0] == 0
+    server.clock += 5
+    room = disk_full(monkeypatch, ended, unlink=True)
+    code, text = do(server, *(("rollback", backups(server)[0]) if what == "rollback" else (
+        "backup", "--to", server.tmp / "backups")))
+    assert code == 3 and "NEEDS ATTENTION" in text and "server_helper.py install" in text
+    assert f"{what.capitalize()} complete" not in text and up(server) == ALL
+    room()
+    monkeypatch.setattr(su, "GOES_ALONG", (*su.GOES_ALONG, "README.md"))  # the folder of the older version
+    server.power()
+    turns(server, 8)
+    assert up(server) == ALL and image_in_use(server) == (OLD if what == "rollback" else NEW), log(server)
+
+
+@pytest.mark.parametrize("ender", ["helper", "rollback", "install"])
+def test_what_was_lost_is_told_also_if_the_way_back_was_cut_off_after_it(server, ender):  # noqa: F811
+    """M5: the second try found the data usable and said that every event is still there. Nobody heard which deletions
+    and which consent had to be repeated."""
+    halfway(server)
+    server.refuses = True
+    server.power()
+    cut(server, su.STEPS_LOST, lambda h: turns(h, 1))
+    server.data, server.refuses, server.text = 1, False, ""
+    for s in su.USING:
+        server.services[s]["running"] = False
+    server.power(60)
+    start = len(log(server))
+    if ender == "helper":
+        turns(server, 8)
+        said = log(server)[start:]
+    elif ender == "rollback":
+        code, said = do(server, "rollback", backups(server)[0])
+        assert code == 0, said
+    else:
+        server.begin(OLD, full=True)
+        su.si.init_secrets.replace(server.tmp / "signalweave.env", (server.tmp / "signalweave.env").read_text().replace(
+            NEW, OLD).encode(), 0o600)
+        code, said = cli(server, "install")
+        assert code == 0, said
+    assert image_in_use(server) == OLD and up(server) == ALL
+    assert "(repeat them now)" in said and "The accounts are those of the snapshot" in said, said
+    (gone,) = [p for p in backups(server)[0].glob("replaced-*") if (p / su.LOST_TOLD).exists()]
+    assert str(gone) in said
+    again = len(log(server))
+    turns(server, 2)
+    assert "repeat them now" not in log(server)[again:]

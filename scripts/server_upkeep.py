@@ -467,11 +467,16 @@ class Upkeep:
 
     def listing(self, which: str, known: set[str]) -> list[dict]:
         """Rule 2. The only place that asks podman which containers there are, those that do not run too. `known`: the
-        services that have to be among them. podman can give an empty list, or a part of it, and call that fine."""
+        services that have to be among them. podman can give an empty list, or a part of it, and call that fine. After
+        compose it is not known what there has to be, so core and the dashboard are also asked for by name: the
+        database is touched only when they do not run."""
         rows, missing = None, set()
         for again in (True, True, False):
             rows = self.rows(self.ask("ps", "-a", "--filter", which, "--format", "json"))
-            missing = known - {c["service"] for c in rows or []}
+            there = {c["service"] for c in rows or []}
+            missing = known - there
+            if rows is not None and not missing:
+                missing = {s for s in USING if s not in there and self.exists(s)}
             if rows is not None and not missing:
                 return rows
             if again:
@@ -479,6 +484,11 @@ class Upkeep:
         if rows is None:
             raise Stop("podman did not say which containers there are (podman ps -a).")
         raise Missing(missing, rows)
+
+    def exists(self, service: str) -> bool:
+        """Also if podman does not say."""
+        got = self.run(["podman", "container", "exists", f"{self.project}_{service}_1"], timeout=60)
+        return not got or got[0] != 1
 
     @staticmethod
     def rows(text: str | None) -> list[dict] | None:
@@ -1004,11 +1014,13 @@ class Upkeep:
     def tell_lost(self, target: Path) -> None:
         """Of each try of this way back, also one that was cut off."""
         for path in sorted(target.glob(f"replaced-*/{LOST}")):
+            before = getattr(self.out, "failures", 0)  # of the helper's log, on a full disk
             self.say("    THE DATA IS THAT OF THE SNAPSHOT. The data that it replaced, and this list, are in "
                      f"{path.parent}:")
             for line in path.read_text(errors="replace").splitlines():
                 self.say(f"    {line}")
-            self.lost.append(path)
+            if getattr(self.out, "failures", 0) == before:
+                self.lost.append(path)
 
     def lost_was_told(self) -> None:
         for path in self.lost:
@@ -2170,6 +2182,7 @@ class Upkeep:
                     si.image_of(env)) == manifest["image_id"] and (
                     not broker or all(env.get(k) == v for k, v in before.items()) and not self.other_broker(broker)):
                 # all of it, healthy, and the settings: a rollback that failed can leave less, and this one goes on
+                self.tell_lost(source)  # one that was cut off at its very end did not come to that
                 raise Stop("The server already runs the version of this backup. To put its data back, use `restore` "
                            "with a new project. Nothing was changed." + self.not_running())
             if not broker and not env.get(si.BROKER_KEY):

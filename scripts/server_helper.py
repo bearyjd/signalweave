@@ -141,7 +141,7 @@ class Log:
     """For the journal of systemd and for a file that stays readable without it."""
 
     def __init__(self, path: Path, now, out=None):
-        self.path, self.now, self.out = path, now, out
+        self.path, self.now, self.out, self.failures = path, now, out, 0
 
     def write(self, text: str) -> None:
         lines = "".join(f"{self.now():%Y-%m-%dT%H:%M:%SZ} {line}\n" for line in text.splitlines() if line.strip())
@@ -149,11 +149,15 @@ class Log:
             if self.out:
                 self.out.write(lines)
                 self.out.flush()
-        with contextlib.suppress(OSError):  # a full disk must not stop the server from starting
+        try:
             if self.path.exists() and self.path.stat().st_size > LOG_BYTES:
                 os.replace(self.path, f"{self.path}.1")
             with open(os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as f:
                 f.write(lines)
+                f.flush()
+                os.fsync(f.fileno())  # what a snapshot does not have is told here, and then only here
+        except OSError:  # a full disk must not stop the server from starting
+            self.failures += 1
 
     def flush(self) -> None:
         pass
@@ -304,6 +308,7 @@ class Helper:
         self.log = Log(self.dir / LOG, host.now, out)
         self.env_file = Path(self.conf.get("env_file", ""))
         self.stop = False
+        self.heard = 0                           # the failures of the log when all that was lost had been told
         self.said: set[str] = set()              # what need not be said at each look
         self.quiet: dict[str, float] = {}        # service: since when it does not run
         self.began = self.next = host.monotonic()
@@ -348,6 +353,16 @@ class Helper:
                 "started. Start the server by hand; then it is known again."))
         self.written = None
         self.write()
+        self.tell_left()
+
+    def tell_left(self) -> None:
+        """Rule 4, if the way back ended while the disk was full: nobody could read there what was lost."""
+        before = self.log.failures
+        if not up.unfinished(up.journal(self.dir)):
+            for left in sorted({p.parents[1] for p in self.to.glob(f"{self.project}-*/replaced-*/{up.LOST}")}):
+                self.eyes.tell_lost(left)
+            self.eyes.lost_was_told()
+            self.heard = before
 
     def write(self) -> None:
         now = {"boot": self.host.boot(), "wanted": sorted(self.wanted), "seen": sorted(self.seen),
@@ -394,6 +409,8 @@ class Helper:
 
     def turn(self) -> None:
         """One look."""
+        if self.heard != self.log.failures:
+            self.tell_left()
         settled = self.is_settled()
         if not settled or self.starting:
             self.quiet.clear()
@@ -507,7 +524,10 @@ class Helper:
             self.mending = False
             return True
         if note["stage"] == "person":
-            self.for_a_person(note)
+            if "serve" not in note and note.get("ran") and note.get("boot") != self.host.boot():
+                self.leave(note, "The machine was started again after a command that ended badly.")
+            else:
+                self.for_a_person(note)
             return False
         if not note.get("by") and note.get("boot") == self.host.boot():  # they are there
             if note["stage"] == "switching" and not note.get("served") and any(
@@ -562,16 +582,14 @@ class Helper:
                  + ", and a person has to end it. " + self.ways_on(note), once=True)
 
     def leave(self, note: dict, why: str) -> None:
-        """To a person. What is there is started if it is one version, the one in the settings, with nothing missing,
-        and its data was not touched: that server is better than none."""
+        """To a person. What is there is started if it is one version, with nothing missing, and its data was not
+        replaced: that server is better than none."""
+        if (rows := self.look()) is None:
+            return
         self.say(why)
-        try:
-            ident = self.eyes.image_id(si.image_of(self.eyes.settings()))
-            found = {c["service"]: c["image_id"] for c in self.look() or []}
-        except up.Stop:
-            ident, found = None, {}
-        serve = bool(ident) and names(note.get("ran")) | set(up.USING) <= set(found) and not note.get(
-            "replacing") and {found[s] for s in {*up.USING, "edge"} & set(found)} == {ident}
+        found = {c["service"]: c["image_id"] for c in rows}
+        serve = names(note.get("ran")) | set(up.USING) <= set(found) and not note.get("replacing") and len(
+            {found[s] for s in {*up.USING, "edge"} & set(found)}) == 1
         if self.close(note | {"stage": "person", "serve": serve}):
             self.mending = False
             if serve:
@@ -625,7 +643,8 @@ class Helper:
             if work.status == 1 and ident and not work.cause and not self.eyes.unseen(
                     ran | set(up.USING), ident, names(note.get("sick"))):
                 # it had ended, only the journal did not say so
-                self.close(note | {"stage": "ended", "status": 0, "action": "rollback"})
+                if self.close(note | {"stage": "ended", "status": 0, "action": "rollback"}):
+                    work.lost_was_told()
             if self.is_settled():
                 self.say("The version before the upgrade runs again.")
                 self.starting, self.seen = False, set(self.wanted)
@@ -862,9 +881,10 @@ class Helper:
                touched: bool = False) -> None:
         action, now = doing["action"], self.host.now().strftime(STAMP)
         self.mem.pop("doing", None)
-        note = up.journal(self.dir)
+        made = Path((backup or backup_of(self.to, self.project, doing)) if "from" in doing and action == "upgrade" else
+                    os.devnull)
         self.mem["last"] = {"id": doing["id"], "action": action, "result": result, "reason": reason, "at": now,
-                            "lost": note.get("replacing") is True and note.get("by") == doing["id"]}
+                            "lost": any(made.glob("replaced-*/lost*.txt"))}  # `up.LOST`, and what it is called then
         if result == "done" and action == "upgrade":
             if not (Path(backup) / up.MANIFEST).is_file():
                 backup = backup_of(self.to, self.project, doing)
@@ -1002,6 +1022,8 @@ def install(host: Host, out, project: str, env_file: Path, updates: bool | None 
             idle = sorted(names(note.get("ran")) - {c["service"] for c in work.containers() if c["running"]})
             work.say("Core and the dashboard are healthy, so what was left of an upgrade is settled."
                      + f" ATTENTION: {', '.join(idle)} ran before it and does not run now." * bool(idle))
+            if isinstance(note.get("backup"), str):
+                work.tell_lost(Path(note["backup"]))
         text = unit(project, search_path())
         notes.mkdir(mode=0o700, parents=True, exist_ok=True)
         notes.chmod(0o700)
@@ -1009,6 +1031,7 @@ def install(host: Host, out, project: str, env_file: Path, updates: bool | None 
         up.keep(notes / RUNNING, {"boot": host.boot(), "wanted": running, "seen": running, "starting": False})
         if note:
             up.keep(notes / up.JOURNAL, note | {"stage": "ended"})
+            work.lost_was_told()
         up.keep(notes / up.HELPER, {"root": str(ROOT), "env_file": str(work.env_file), "updates": updates, "to": to})
         if not updates:
             tell(host, work, "null")  # or the dashboard would wait for it for some minutes
