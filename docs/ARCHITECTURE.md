@@ -1219,8 +1219,9 @@ can be made to connect to other things.
     lost the message. Since when it has been reached is kept in memory only, by the steady clock,
     for each host and port. So no save, clock jump or full disk can shorten the wait, and after a start of core every receiver is unknown (after a power cut both start at once). A
     stored state was tried first and dropped: each way to lose or misread it was a way to send too early. The price is 2 minutes for the first alert after each outage,
-    each start of core and each new address. The 24 hours of a message count from when the receiver was there again, at most a day longer (quiet hours can begin in the wait);
-    this moment is stored. `Sender` in `delivery.py` lists what holds, and `tests/test_alert_delivery_model.py` tries random sequences against it. Not covered: a receiver
+    each start of core and each new address. A message holds what arrived in the last 24 hours; what is due when core reaches the receiver is kept
+    for a day, so no limit ends in the wait or in quiet hours that begin in it, also if the receiver is there only for moments. Each try without an answer drops from it what is older than 2 days.
+    What is kept is stored, as a time of arrival and an end. `Sender` in `delivery.py` lists what holds, and `tests/test_alert_delivery_model.py` tries random sequences against it. Not covered: a receiver
     that was off only between two tries, and one behind a proxy that answers in its place.
 11. *After a restore delivery is paused* until an admin turns it on again, because a copy of a server must not send as if
     it were the server (`server_upkeep.py restore`; by hand `core_snapshot.py restore --pause-alerts`). Upgrade and rollback leave it as it was.

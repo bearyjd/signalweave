@@ -464,10 +464,12 @@ class Sender:
     and after a restart core knows of no receiver: it connects and waits, which costs 2 minutes with the first alert.
     A test goes at once, and its result says if the receiver has not been there for so long.
 
-    *What an alert may hold.* `_held` is when the receiver was there again (by the time base of the alerts). Until the
-    alert is delivered or nothing is due, the 24 hours count from then, a day longer at the most: what was due when it
-    was back is not lost by the wait, nor by quiet hours that begin in it. This is stored, and compared at every look,
-    so it is written as soon as the store takes it. A new address or switching on drops what is from before, as ever.
+    *What an alert may hold.* What arrived in the last 24 hours. When core reaches the receiver, what is due then is
+    kept: `_kept` is the time of arrival from which on it counts, and when that ends, a day later. So no limit can end
+    in the wait, however often the receiver was there before, nor in quiet hours that begin in it. What was kept before
+    and still is stays in it. Only a try without an answer takes from it: what arrived more than 2 days before. It ends
+    when an alert is delivered or nothing is due. This is stored, and compared at every look, so it is written as soon
+    as the store takes it. A new address or switching on drops what is from before, as ever.
 
     Not seen: a receiver that is off only between two tries, one behind a proxy that answers in its place, and one that
     is saved under another name (or its number) while it starts: that one begins a wait of its own.
@@ -485,7 +487,7 @@ class Sender:
         self._marks: dict[str, dict[str, Any]] = {}
         self._failures = 0
         self._reached: dict[tuple[str, int], float] = {}
-        self._held: str | None = None
+        self._kept: tuple[datetime, datetime] | None = None
         self._ahead = timedelta()  # the time base of the alerts, less the wall clock
         self._next = 0.0
         self._last: tuple[dict, bool, list | None] | None = None  # (settings, whether problems are sent, quiet hours)
@@ -532,12 +534,12 @@ class Sender:
             alerts, marks = [], {}
             if conf:
                 self._begin(conf, stored)
-            if self._held and now - parse_ts(self._held) > LONGEST:
-                self._held = None
+            if self._kept and now > self._kept[1]:
+                self._kept = None
             if conf and conf["enabled"]:
                 alerts, marks, _ = self._due(conf, now)
                 if not alerts and not self._quiet(now):
-                    self._held = None
+                    self._kept = None
         if conf is None or not conf["enabled"]:
             self._last = None
         if conf is None:
@@ -564,7 +566,7 @@ class Sender:
         if not conf["enabled"]:
             return
         self._marks = marks
-        if marks != stored.get("rules", {}) or self._held != stored.get("held"):
+        if marks != stored.get("rules", {}) or self._kept_json() != stored.get("kept"):
             self._record(conf, marks, None)
         if alerts and self._clock() >= self._next:
             if _receiver(conf) not in self._reached:
@@ -590,7 +592,7 @@ class Sender:
             if result is None:
                 return
             if result["reason"] is None:
-                self._marks, self._held = held["after"], None
+                self._marks, self._kept = held["after"], None
             self._record(conf, self._marks, result)
 
     def _begin(self, conf: dict, stored: dict) -> None:
@@ -599,7 +601,12 @@ class Sender:
             return
         if not stored.get("result"):  # a new address: the pause was for another one
             self._next = 0.0
-        self._held = stored.get("held") or self._held  # an older one says nothing at a new address: rules begin there
+        if stored.get("kept"):
+            since, end = map(parse_ts, stored["kept"])
+            if self._kept is None:
+                self._kept = since, end
+            elif self._kept[1] - LONGEST <= end:  # reached before this could be read, and it still counted then
+                self._kept = min(since, self._kept[0]), max(end, self._kept[1])
         self._marks, self._failures = stored.get("rules", {}), stored.get("failures", 0)
         self._on = conf["on"]
 
@@ -609,7 +616,6 @@ class Sender:
         state = rules.load()
         chosen = [r for r in state["rules"] if r["id"] in conf["rules"] and r["enabled"] and sendable(r)]
         self._last = conf, any(r["kind"] == "system" for r in chosen), state["quiet"]
-        upto = min(now, parse_ts(self._held)) if self._held else now
         marks: dict[str, dict[str, Any]] = {}
         since: dict[str, datetime] = {}
         for rule in chosen:
@@ -625,7 +631,8 @@ class Sender:
             marks[rule["id"]] = dict(mark)
             begun = parse_ts(mark["at"]) - (SETTLE if mark["sent"] else timedelta())
             # as far back as it can look: `QUIET_KEPT` in alertrules.py has to be longer than this and `LATE_H`
-            since[rule["id"]] = max(begun, upto - max(LONGEST, timedelta(minutes=rule["cooldown"])) - 2 * SETTLE)
+            oldest = now - max(LONGEST, timedelta(minutes=rule["cooldown"]))
+            since[rule["id"]] = max(begun, min(oldest, self._kept[0] if self._kept else oldest) - 2 * SETTLE)
         if not chosen:
             return [], {}, {}
         found = rules.unsent(chosen, since, now - SETTLE, now, self.tz)
@@ -686,6 +693,9 @@ class Sender:
         local = now.astimezone(self.tz)
         return bool(self._last) and AlertRules.quiet_at({"quiet": self._last[2]}, local.hour * 60 + local.minute)
 
+    def _kept_json(self) -> list[str] | None:
+        return [format_ts(t) for t in self._kept] if self._kept else None
+
     def _ready(self, conf: dict) -> bool:
         there = self._reached.get(_receiver(conf))
         return there is not None and self._clock() - there >= BACK_S
@@ -699,9 +709,12 @@ class Sender:
         reason, status = self._send(conf, make)
         if reason not in (None, "nothing") and status is None:
             self._reached.pop(_receiver(conf), None)
+            if self._kept:
+                self._kept = max(self._kept[0], self._wall() + self._ahead - 2 * LONGEST), self._kept[1]
         elif _receiver(conf) not in self._reached:
             self._reached[_receiver(conf)] = self._clock()
-            self._held = self._held or format_ts(self._wall() + self._ahead)
+            now = self._wall() + self._ahead
+            self._kept = min(now - LONGEST, self._kept[0] if self._kept else now), now + LONGEST
         if reason == "nothing":
             return None
         self._failures = 0 if reason is None else self._failures + 1
@@ -720,7 +733,7 @@ class Sender:
             now = _load(self.core, DELIVERY_KEY)
             if now is None or now["on"] != conf["on"]:
                 return
-            state = {**(_load(self.core, DELIVERY_STATE_KEY) or {}), "held": self._held}
+            state = {**(_load(self.core, DELIVERY_STATE_KEY) or {}), "kept": self._kept_json()}
             if marks is not None:
                 there = {r["id"] for r in AlertRules(self.core).load()["rules"]}
                 state["rules"] = {i: m for i, m in marks.items() if i in there}

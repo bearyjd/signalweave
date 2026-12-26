@@ -560,7 +560,7 @@ class Starting:
         return [t for t, body in self.got if not body["test"]]
 
 
-FOREVER = 10**9
+FOREVER, DAY = 10**9, 24 * 3600
 
 
 def due(site):
@@ -764,6 +764,73 @@ def test_what_was_due_when_it_came_back_is_sent_after_the_wait_though_a_day_has_
     assert ha.run(ha.t + 60) == [sent]
 
 
+HOURS = 3600
+
+
+@pytest.mark.parametrize("between", ["", "core", "disk", "quiet"])
+@pytest.mark.parametrize("first, again", [(30, DAY - 35), (30, DAY + 10), (10 * HOURS, 34 * HOURS - 60)])
+def test_what_is_due_when_it_is_reached_is_sent_however_often_it_was_there_before(site, first, again, between):
+    """An alert is due at 0. The receiver is there at `first` for a moment, and from `again` on, for good.
+    `disk`: core starts with a full disk, and reaches the receiver for the second time before it can read or store."""
+    site.use(RULE, SYSTEM)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    site.now += timedelta(seconds=15)
+    ha = Starting(site, [(first, first + 60), (again, FOREVER)])
+    ha.run(20)
+    for t in (first, again):
+        site.now = ha.t0 + timedelta(seconds=t)
+        then = {}
+        if t == again and between in ("core", "disk"):
+            restart(site)
+        if t == again and between == "disk":
+            site.fault = "unwritable"
+            then[t + 30] = lambda: setattr(site, "fault", None)
+        if t == again and between == "quiet":  # they begin and end in the wait
+            minute = (site.now.hour * 60 + site.now.minute + 1) % 1440
+            site.rules.set_quiet({"start": minute, "end": minute + 1}, site.now, "op")
+        sent = ha.run(t + 200, then)
+    assert ha.connected == [first, again] and len(sent) == 1 and again + 120 <= sent[0] <= again + 125
+    assert ha.got[0][1]["alerts"][0]["kind"] == "activity" and not ha.lost
+    assert delivery._load(site.core, delivery.DELIVERY_STATE_KEY)["kept"] is None
+
+
+@pytest.mark.parametrize("last, sent", [(48.1, 1), (48.3, 0)])
+def test_a_receiver_that_is_never_there_for_long_gets_nothing_older_than_two_days(site, last, sent):
+    due(site)
+    times = [10 * HOURS, 30 * HOURS, last * HOURS]
+    ha = Starting(site, [(t, t + 60) for t in times[:2]] + [(times[2], FOREVER)])
+    ha.run(20)
+    for t in times:
+        site.now = ha.t0 + timedelta(seconds=t - 700)  # the last try without an answer
+        ha.run(t - 690)
+        site.now = ha.t0 + timedelta(seconds=t)
+        ha.run(t + 200)
+    assert len(ha.got) == sent and len(ha.connected) == 2 + sent
+
+
+@pytest.mark.parametrize("stored, kept", [
+    ((-40, 5), (-40, 24)), ((-40, 0), (-40, 24)), ((-40, -1), (-24, 24)),  # over when it was reached
+    ((-20, 28), (-24, 28))])  # core's clock was set back since
+def test_what_was_stored_and_what_core_saw_before_it_could_read_are_put_together(site, stored, kept):
+    """In hours from when the receiver was reached."""
+    def times(hours):
+        return tuple(NOW + timedelta(hours=h) for h in hours)
+    site.sender._kept = times((-24, 24))
+    site.sender._begin({"on": "x"}, {"kept": [format_ts(t) for t in times(stored)]})
+    assert site.sender._kept == times(kept)
+
+
+def test_what_is_kept_ends_after_a_day(site):
+    due(site)
+    ha = Starting(site, [(10 * HOURS, 10 * HOURS + 60), (34.1 * HOURS, FOREVER)])
+    ha.run(20)
+    for t in (10 * HOURS, 34.1 * HOURS):
+        site.now = ha.t0 + timedelta(seconds=t)
+        ha.run(t + 200)
+    assert ha.connected == [10 * HOURS] and not ha.got and site.sender._kept is None
+
+
 def test_what_was_due_when_it_was_back_is_kept_by_a_core_that_started_with_a_full_disk(site):
     """It was reached for the word of the full disk, and the store took nothing until after that."""
     site.use(RULE, SYSTEM)
@@ -801,8 +868,8 @@ def test_nothing_old_goes_with_the_wait_once_it_is_over(site):
     ha = Starting(site, [(30, FOREVER)])
     ha.run(400, {50: lambda: site.core.delete_events(site.now, "root", since="2026-01-01T00:00:00Z",
                                                      until="2027-01-01T00:00:00Z")})
-    assert ha.got == [] and site.sender._held is None
-    assert delivery._load(site.core, delivery.DELIVERY_STATE_KEY)["held"] is None
+    assert ha.got == [] and site.sender._kept is None
+    assert delivery._load(site.core, delivery.DELIVERY_STATE_KEY)["kept"] is None
 
 
 def test_a_test_after_the_wait_is_not_said_to_be_early(site):
@@ -811,7 +878,7 @@ def test_a_test_after_the_wait_is_not_said_to_be_early(site):
     ha, minute = Starting(site, [(30, FOREVER)]), site.now.hour * 60 + site.now.minute + 1
     ha.run(400, {35: lambda: site.rules.set_quiet({"start": minute, "end": minute + 60}, site.now, "op"),
                  200: lambda: site.settings.test(site.now, "root")})
-    assert site.sender._held and ha.connected == [30]
+    assert site.sender._kept and ha.connected == [30]
     result = site.settings.report(site.now)["result"]
     assert result["test"] and result["reason"] is None and "fresh" not in result
 
@@ -837,7 +904,11 @@ def test_the_day_counts_by_the_time_base_of_the_alerts(site):
     site.after()
     site.answer = (None, 200)
     site.after(seconds=30)
-    assert delivery.parse_ts(site.sender._held) == newest
+    assert site.sender._kept[1] == newest + delivery.LONGEST
+    site.sender._kept = newest - timedelta(hours=60), site.sender._kept[1]
+    site.answer = ("connection", None)
+    site.after(minutes=2)
+    assert site.sender._kept[0] == newest - timedelta(hours=48)  # and so do the 2 days
 
 
 @pytest.mark.parametrize("restarted", [False, True])

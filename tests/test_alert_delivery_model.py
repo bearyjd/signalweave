@@ -13,6 +13,7 @@ from test_alert_delivery import CAR, NOW, RULE, SYSTEM, Site, save
 HOSTS = {"six": ("http://[fd00::1]:8123/", "http://[fd00:0:0:0:0:0:0:1]:8123/", "http://[FD00::0001]:8123/"),
          "four": ("http://192.168.1.20:8123/",)}
 STEP, DAY = 5, 24 * 3600
+WAIT = 120  # the rule itself, not what the program takes it to be
 
 
 class Crash(Exception):
@@ -20,9 +21,9 @@ class Crash(Exception):
 
 
 class Seen:
-    """What the model knows of one receiver."""
+    """One receiver: how it is, and since when this core has reached it with no try unanswered since."""
     def __init__(self):
-        self.mode, self.broken, self.first = "up", False, None
+        self.mode, self.first = "up", None
 
 
 class Event:
@@ -36,7 +37,7 @@ class World:
         self.site, self.did = Site(path), []
         self.seen, self.host, self.on, self.paths = {h: Seen() for h in HOSTS}, "four", True, 0
         self.events, self.found, self.quiet, self.set_back = {}, [], None, False
-        self.words, self.wrote = 0, True
+        self.words, self.wrote, self.calm = 0, True, False
         unsent = AlertRules.unsent
 
         def looked(rules, *args):
@@ -64,6 +65,8 @@ class World:
         self.site.restart()
         self.site.sender._send, self.site.sender._clock = self.send, lambda: self.steady + 1000
         self.words = 0
+        for seen in self.seen.values():
+            seen.first = None
         if not self.wrote:  # what core learnt while it could not write is lost with it
             self.nothing_owed()
 
@@ -84,7 +87,7 @@ class World:
     def send(self, conf, make):
         host = next(h for h, spelt in HOSTS.items() if conf["address"].startswith(spelt))
         seen, mode = self.seen[host], self.seen[host].mode
-        if self.rng.random() < 0.25 and not self.site.fault:
+        if self.rng.random() < 0.25 and not (self.site.fault or self.calm):
             what = self.rng.choice(("path", "path", "move", "switch", "quiet_hours"))
             self.did.append(f"{self.steady:.0f} {what} in a try")
             getattr(self, what)()
@@ -92,10 +95,10 @@ class World:
             self.go(self.rng.choice((0, 3, 10)))
             if self.crashes and self.rng.random() < 0.1:
                 raise Crash
-            seen.broken, seen.first = True, None
+            self.away(seen)
             return "connection", None
-        if seen.broken:
-            seen.broken, seen.first = False, self.steady
+        if seen.first is None:
+            seen.first = self.steady
             if host == self.host:
                 self.back()
         body = make()
@@ -104,7 +107,7 @@ class World:
             return "nothing", None
         if mode == "mute":
             self.go(10)
-            seen.broken, seen.first = True, None
+            self.away(seen)
             return "timeout", None
         if mode == "refuses":
             return "status", 503
@@ -112,16 +115,24 @@ class World:
         return None, 200
 
     def check(self, seen, body):
-        if body and not body["test"] and seen.first is not None:
+        if body and not body["test"]:
             there = self.steady - seen.first
-            assert there > delivery.BACK_S - 0.01, f"{there:.0f} s after it was back"
+            assert there > WAIT - 0.01, f"{there:.0f} s after it was reached"
+
+    def away(self, seen):
+        seen.first = None
+        for e in self.events.values():
+            if (self.site.now - e.wall).total_seconds() > 2 * DAY - 60:
+                e.owed = None
 
     def back(self):
-        self.wrote = False
+        """What is due when a receiver is there (again) has to be sent, if it stays: what is not a day old, and what was
+        due the time before, if that is less than a day ago."""
+        self.wrote, now = False, self.site.now
         for e in self.events.values():
-            age = (self.site.now - e.wall).total_seconds()
-            if self.on and not (e.quiet or e.sent or e.dropped) and 13 <= age <= DAY:
-                e.owed = e.owed or self.site.now
+            age = (now - e.wall).total_seconds()
+            if self.on and not (e.quiet or e.sent or e.dropped) and (13 <= age <= DAY or e.owed):
+                e.owed = now
 
     def took(self, body):
         for alert in body["alerts"]:
@@ -207,6 +218,36 @@ class World:
         self.seen[self.host].mode = "up"
         self.tick()
 
+    def twice_in_a_day(self):
+        """There for a moment when an alert is due, and for good when a day from then, or from its arrival, ends."""
+        if self.quiet and self.set_back:
+            return
+        if self.quiet:
+            self.quiet_hours()
+        if not self.on:
+            self.switch()
+        self.path()  # nothing waits from before
+        self.calm = True
+        self.car()
+        seen = self.seen[self.host]
+        for mode, seconds in (("off", 20), ("up", self.rng.choice((40, 36000))), ("off", 130)):
+            seen.mode = mode
+            self.go(seconds)
+            self.tick()
+        if self.rng.random() < 0.3:
+            self.restart()
+        event = next(reversed(self.events.values()))
+        first = self.rng.choice((event.wall, event.owed or event.wall))
+        self.go(DAY - self.rng.choice((20, 40, 65, 90)) - (self.site.now - first).total_seconds())
+        seen.mode = "up"
+        for _ in range(27):  # it stays
+            self.tick()
+            self.go(STEP)
+        lost = [e for e in self.events.values() if e.owed and not e.sent]
+        self.calm = False
+        assert seen.first is None or self.steady - seen.first < WAIT + 5 or not lost, (
+            f"{len(lost)} that were due when it was back are lost")
+
     def old_record(self):
         """Core is started again as a new version, on what the one before stored."""
         self.site.sender._drop()
@@ -220,7 +261,7 @@ class World:
 
     # -- a run -----------------------------------------------------------------------------------------------
     CHOICES = {"car": 6, "receiver": 6, "test": 3, "path": 2, "move": 1, "switch": 1, "quiet_hours": 1, "disk": 2,
-               "restart": 2, "jump": 2, "nearly_a_day": 2, "old_record": 1}
+               "restart": 2, "jump": 2, "nearly_a_day": 2, "twice_in_a_day": 2, "old_record": 1}
 
     def run(self, steps):
         names = list(self.CHOICES)
@@ -233,7 +274,7 @@ class World:
                 self.tick()
                 self.go(STEP)
             for e in self.events.values():
-                if e.owed and (self.site.now - e.owed).total_seconds() > DAY - 7200:
+                if e.owed and (self.site.now - e.owed).total_seconds() > DAY:
                     e.owed = None  # a day longer at the most
         self.end()
 
