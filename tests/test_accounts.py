@@ -657,6 +657,8 @@ def test_only_admin_and_a_name_that_was_not_meant(site, monkeypatch, capsys, tmp
     said = run("ada")  # the way out
     assert "ATTENTION" not in said and "new" not in site.audited("account.only_admin")[-1][1]
     assert works(site.login("ada", password=MINE).client)
+    longest = "y" * 64
+    assert "Next: sign in as" in run(longest) and works(site.login(longest, password=MINE).client)
 
 
 @pytest.mark.sqlite_only("the command looks for the file of the events database")
