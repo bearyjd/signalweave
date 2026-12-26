@@ -452,9 +452,9 @@ class Upkeep:
         try:
             got = self.host.run([*cmd, image, *argv], timeout=timeout)
         finally:
-            if got is None:  # it may run on, on the data
+            if got is None:  # it may run on, on the data. -v: only what the image made for itself, never a named volume
                 with self.signals.held():
-                    self.host.run(["podman", "rm", "-f", name], timeout=60)
+                    self.host.run(["podman", "rm", "-f", "-v", name], timeout=60)
         self.signals.check()
         return got or (1, NO_ANSWER)
 

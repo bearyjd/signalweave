@@ -333,6 +333,29 @@ up to 100,000 events and sends them when the server is back.
 
 **The log** of the Pi is kept in memory by Raspberry Pi OS, so it starts anew at each reboot.
 
+### Volumes left behind
+
+Until 2026-12-26 each update, and each other step that made the broker's container again, left two empty volumes without a name behind. New containers of the broker have none. The last two stay behind
+when an older server is updated, and a server that goes back to an older folder makes new ones there. They take almost no room, but podman has 2048 locks for all containers and volumes of a user,
+also those of other programs. With none left, nothing new can start. This shows how many are free, and how many unused volumes without a name there are:
+
+```sh
+podman info --format '{{.Host.FreeLocks}}'
+podman volume ls --filter dangling=true --format '{{if .Anonymous}}{{.Name}}{{end}}' | grep -c .
+```
+
+The next command removes only volumes without a name that no container uses and that have nothing in them, of all programs of this user. To see first what it would remove, write `echo` before `podman volume rm`.
+
+```sh
+podman volume ls --filter dangling=true --format '{{if .Anonymous}}{{.Name}}{{end}}' | grep . |
+while read -r v; do
+  inside=$(podman unshare ls -A "$(podman volume inspect --format '{{.Mountpoint}}' "$v")" < /dev/null) &&
+  [ -z "$inside" ] && podman volume rm "$v" < /dev/null
+done
+```
+
+One with something in it may be the data of another program: look into it before you remove it. Do not use `podman volume prune` for this: it also takes volumes with a name and with data, such as those of a server that is stopped with `down`.
+
 ### Update
 
 The server first, then each Pi:

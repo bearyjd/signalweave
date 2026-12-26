@@ -55,7 +55,7 @@ scid() { cid $SRV "$1"; }
 ecid() { cid $EDG edge; }
 purge_prefix() {  # only containers, networks and volumes whose names match NAME_RE
   local c n v
-  for c in $($ENGINE ps -a --format '{{.Names}}' 2>/dev/null | grep -E "$NAME_RE" || true); do $ENGINE rm -f "$c" >/dev/null 2>&1 || true; done
+  for c in $($ENGINE ps -a --format '{{.Names}}' 2>/dev/null | grep -E "$NAME_RE" || true); do $ENGINE rm -f -v "$c" >/dev/null 2>&1 || true; done
   for n in $($ENGINE network ls --format '{{.Name}}' 2>/dev/null | grep -E "$NAME_RE" || true); do $ENGINE network rm -f "$n" >/dev/null 2>&1 || true; done
   for v in $($ENGINE volume ls --format '{{.Name}}' 2>/dev/null | grep -E "$NAME_RE" || true); do $ENGINE volume rm -f "$v" >/dev/null 2>&1 || true; done
 }

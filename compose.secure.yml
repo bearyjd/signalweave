@@ -25,6 +25,9 @@ x-broker: &broker
   image: ${SW_BROKER_IMAGE:-docker.io/library/eclipse-mosquitto:2@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4}
   pull_policy: ${SW_PULL:-missing}
   user: "1883:1883"
+  # The image declares both /mosquitto paths as a VOLUME and nothing here uses them. Without the tmpfs podman makes two
+  # anonymous volumes for each new container, which stay behind when it is made again (ADR-0040, limits).
+  tmpfs: ["/tmp", "/mosquitto/data", "/mosquitto/log"]
   # /etc/mosquitto paths are required by Ubuntu's AppArmor profile (docs/DEPLOYMENT.md)
   command: ["/usr/sbin/mosquitto", "-c", "/etc/mosquitto/mosquitto.conf"]
   healthcheck:

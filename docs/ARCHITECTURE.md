@@ -2352,6 +2352,10 @@ hangs on the fingerprint. `source.bundle` is
 the history of the source, with the names and addresses of those who committed: what ADR-0039 says, that a bundle tells nothing about who made it, holds for the rest of it. `podman-compose up` by hand without `--no-build` would still build a missing server image, and a checkout from before this decision does not know the two
 settings. podman keeps the archive and a copy of its layers in `/var/tmp` while it loads, and can leave them there if it is killed. Ctrl-C ends it in the same way. Two in a row while an image is built can leave the folder with the exported source in the temporary folder.
 
+The broker's image declares two folders as VOLUME that nothing here uses. They are a tmpfs in the compose files since 2026-12-26; before, each new container of the broker left two empty volumes behind (12 after an install,
+a failed update, two updates and a way back), and podman's 2048 locks can run out by that. Nothing cleans up by itself: which volumes without a name belong to this server cannot be told afterwards. With Docker this was not tried: its
+documentation says that a tmpfs hides what the image has in that folder, and nothing about a VOLUME.
+
 **Cost of reversing.** Low for servers with internet: the compose file has two variables more. A server from a bundle goes back with `--online`.
 
 ### ADR-0041: An account can be limited to places, and every route is shut to it unless it is opened

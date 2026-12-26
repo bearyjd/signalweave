@@ -54,11 +54,11 @@ OWN=0 tmp="" SAMPLER_PID="" fails=0 skips=0
 # ---------------------------------------------------------------- cleanup (prefix-scoped, also used at the start)
 purge() { # remove everything whose name starts with our prefix; best effort, verified by leftovers()
   local p c v
-  for c in "$PFX-tap" "$PFX-reader" "$PFX-nc-tap" "$PFX-nc-mqtt"; do $ENGINE rm -f "$c" >/dev/null 2>&1 || true; done
+  for c in "$PFX-tap" "$PFX-reader" "$PFX-nc-tap" "$PFX-nc-mqtt"; do $ENGINE rm -f -v "$c" >/dev/null 2>&1 || true; done
   $ENGINE network rm -f "$PFX-nc" >/dev/null 2>&1 || true
   for p in $E $S; do
     for c in $($ENGINE ps -aq --filter "label=com.docker.compose.project=$p" 2>/dev/null); do
-      $ENGINE rm -f -t 3 "$c" >>"${PURGE_LOG:-/dev/null}" 2>&1 || true; done
+      $ENGINE rm -f -v -t 3 "$c" >>"${PURGE_LOG:-/dev/null}" 2>&1 || true; done
     $ENGINE pod rm -f "pod_$p" >>"${PURGE_LOG:-/dev/null}" 2>&1 || true   # podman-compose leaves an empty pod behind
     $ENGINE network rm -f "${p}_default" >>"${PURGE_LOG:-/dev/null}" 2>&1 || true
     for v in $($ENGINE volume ls -q --filter "name=^${p}_" 2>/dev/null); do $ENGINE volume rm -f "$v" >>"${PURGE_LOG:-/dev/null}" 2>&1 || true; done
@@ -386,7 +386,7 @@ tap_wait_ready "$PFX-nc-tap" || die "scratch recorder never connected: $($ENGINE
 takeover_probe "$PFX-nc-tap"
 check "$([ "$(tk y_connected)" = connected ] && [ "$TK_R1" -gt "$TK_R0" ] && echo 1 || echo 0)" \
   "negative control: against a broker WITHOUT the option the takeover probe is detected (node-c connected=$(tk y_connected), got the held session: session_present=$(tk y_session_present), recorder connects $TK_R0 -> $TK_R1)"
-$ENGINE rm -f "$PFX-nc-tap" "$PFX-nc-mqtt" >/dev/null 2>&1; $ENGINE network rm -f "$PFX-nc" >/dev/null 2>&1
+$ENGINE rm -f -v "$PFX-nc-tap" "$PFX-nc-mqtt" >/dev/null 2>&1; $ENGINE network rm -f "$PFX-nc" >/dev/null 2>&1
 
 server up -d --no-build >"$tmp/server-up.log" 2>&1 || die "server profile did not start: $(tail -5 "$tmp/server-up.log")"
 # A passive tap on the server host: a persistent-session client (account `tap`, read-only on events; see the acl note above)

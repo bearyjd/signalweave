@@ -150,7 +150,7 @@ try:
     check(not gone_name("sw-plugin-sweep-other", 1), "another owner's container was not touched")
 finally:
     a.stop()
-    subprocess.run([ENGINE, "rm", "-f", "-t", "0", "sw-plugin-sweep-other"], capture_output=True)
+    subprocess.run([ENGINE, "rm", "-f", "-v", "-t", "0", "sw-plugin-sweep-other"], capture_output=True)
 check(gone(), "nothing left after the sweep check")
 
 check(gone(), "no plugin container left at the end")

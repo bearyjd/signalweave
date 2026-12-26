@@ -86,7 +86,7 @@ dump_logs() {
 }
 purge_prefix() {  # only containers, networks and volumes whose names match NAME_RE
   local c n v
-  for c in $($ENGINE ps -a --format '{{.Names}}' 2>/dev/null | grep -E "$NAME_RE" || true); do $ENGINE rm -f "$c" >/dev/null 2>&1 || true; done
+  for c in $($ENGINE ps -a --format '{{.Names}}' 2>/dev/null | grep -E "$NAME_RE" || true); do $ENGINE rm -f -v "$c" >/dev/null 2>&1 || true; done
   for n in $($ENGINE network ls --format '{{.Name}}' 2>/dev/null | grep -E "$NAME_RE" || true); do $ENGINE network rm -f "$n" >/dev/null 2>&1 || true; done
   for v in $($ENGINE volume ls --format '{{.Name}}' 2>/dev/null | grep -E "$NAME_RE" || true); do $ENGINE volume rm -f "$v" >/dev/null 2>&1 || true; done
 }
@@ -674,7 +674,7 @@ EOF
 wait_until 60 cmd_is "$SEQ5" expired && ok "command $SEQ5 ended as expired (never applied)" || soft_fail "after expiry: $(cmd_field "$SEQ5" state)"
 [ "$(rj "d['adapters']['$SENSOR']")" = "True" ] && adapter_is ok && [ "$(elog_count "settings command $SEQ5")" = 0 ] \
   && ok "keyless node unchanged after expiry" || soft_fail "keyless node changed"
-kill "$SUBPID" 2>/dev/null || true; SUBPID=""; $ENGINE rm -f ${EDG}_observer >/dev/null 2>&1 || true
+kill "$SUBPID" 2>/dev/null || true; SUBPID=""; $ENGINE rm -f -v ${EDG}_observer >/dev/null 2>&1 || true
 
 # --- audit: the chain is intact and holds what happened ---------------------------------------------------------
 audit=$(api "$URL/audit?limit=2000") || die "audit request"
@@ -716,7 +716,7 @@ else
   else
     soft_fail "negative control: the probe saw no takeover on a broker without the option: $(printf '%s' "$tk" | tr '\n' ' ')"
   fi
-  $ENGINE rm -f $NCB >/dev/null 2>&1 || true
+  $ENGINE rm -f -v $NCB >/dev/null 2>&1 || true
 fi
 
 if [ $FAILED != 0 ]; then dump_logs; echo "FAILED (see messages above; $SKIPS skipped)"; exit 1; fi
