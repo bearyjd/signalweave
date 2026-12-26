@@ -793,6 +793,8 @@ def test_no_setting_of_the_machine_takes_pip_elsewhere(installer, monkeypatch, t
 
 def test_the_environment_of_a_pip_that_must_reach_nothing(installer, monkeypatch):
     pi, *_ = installer
+    for name in [n for n in os.environ if n.lower().endswith("_proxy") or n.lower().startswith("pip_")]:
+        monkeypatch.delenv(name)  # what the one who runs this has set
     for name in ("PIP_FIND_LINKS", "pip_index_url", "HTTPS_PROXY", "all_proxy", "KEPT"):
         monkeypatch.setenv(name, "x")
     assert pi.shut_off() == {k: v for k, v in os.environ.items() if k not in (
