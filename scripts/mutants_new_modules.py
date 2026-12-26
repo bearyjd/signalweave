@@ -180,11 +180,14 @@ TARGETS: dict[str, Target] = {
     "account_routes": Target("apps/api/signalweave_api/app.py", ("tests/test_account_places.py",
                                                                  "tests/test_accounts.py"),
                              ("own_password", "signed_in", "signed_in_record", "keep_signed_in", "own_password_change",
-                              "second_step_reset", "second_step_confirm", "audit", "new_password_in", "new_name_in",
+                              "audit", "new_password_in", "new_name_in",
                               "another", "account_make", "account_password", "account_role", "account_delete",
                               "account_sign_out", "places_in", "account_changed", "account_in",
                               "account_places", "account_places_change",
                               "account_unlimited", "account_limited")),
+    "second_step_routes": Target("apps/api/signalweave_api/app.py", ("tests/test_accounts.py",
+                                                                     "tests/test_second_step.py"),
+                                 ("second_step_reset", "second_step_confirm")),
     "audit_page": Target("apps/core/signalweave_core/service.py", ("tests/test_accounts.py",), ("audit_page",)),
     "accounts": Target("apps/api/signalweave_api/auth.py", ("tests/test_second_step.py", "tests/test_api_tokens.py",
                                                             "tests/test_api.py", "tests/test_review_security.py",
@@ -194,7 +197,8 @@ TARGETS: dict[str, Target] = {
                         "password_of", "forget_step", "forget_asked", "renew",
                         "session_key", "seal", "forget_limit", "places_of",
                         "who", "shut", "_limited")),
-    "second_step": Target("apps/api/signalweave_api/secondstep.py", ("tests/test_second_step.py",)),
+    "second_step": Target("apps/api/signalweave_api/secondstep.py", ("tests/test_second_step.py",
+                                                                   "tests/test_accounts.py")),
     "view": Target("adapters/vision/signalweave_adapter_vision/view.py",
                    ("tests/test_view_rules.py", "tests/test_view_frozen.py", "tests/test_view_checks.py")),
     "view_camera": Target("adapters/vision/signalweave_adapter_vision/camera.py",
@@ -899,6 +903,10 @@ EQUIVALENT: dict[str, str] = {
         "different tables, in one transaction",
     "people:Accounts.role:swap:db.execute('DELETE FROM sessions WHERE name=?', (name,))#1":
         "different tables, in one transaction",
+    "people:Accounts.role:swap:db.execute('DELETE FROM second_step_started WHERE name=?', (name,))#1":
+        "different tables, in one transaction",
+    "audit_page:CoreService.audit_page:const:1#1":
+        "one more row than is needed is read, to see whether there are older ones: two more tell the same",
     "people:Accounts.delete:swap:self._role(db, name, seen)#1":
         "two refusals, and which of them is told first when both are true",
     "names:<module>:const:128#1": "the character beside it is no letter, or is in the other range",

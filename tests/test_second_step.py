@@ -701,7 +701,7 @@ def test_another_admin_resets_it_and_the_phone_is_signed_out(site):
         return page.post("/api/accounts/second-step-reset", json={"name": name, "password": PW, **more}, headers=H)
     assert [reset(n).status_code for n in ("vic", "ghost", None, ["bob"])] == [404] * 4
     assert reset("bob", password="x").status_code == 403 and works(lost)
-    assert reset("bob").status_code == 200 and not works(lost)
+    assert reset("bob").json() == {"reset": True} and not works(lost)
     assert site.login("bob").status_code == 200
     assert all(site.rows(t) == [] for t in ("second_step", "recovery_codes", "used_codes"))
     assert site.audited("auth.second_step_reset") == [

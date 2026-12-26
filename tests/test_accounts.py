@@ -633,6 +633,18 @@ def test_who_is_no_admin_any_more_resets_no_second_step(site, monkeypatch, ends)
     assert site.second.state("vic") == "on" and site.audited("auth.second_step_reset") == []
 
 
+def test_a_second_step_that_was_turned_off_meanwhile_is_not_reset(site, monkeypatch):
+    site.turn_on("vic")
+    boss, confirm = Boss(site), AuthStore.confirm
+
+    def right(self, *args):
+        assert confirm(self, *args) and site.second.reset("vic")
+        return True
+    monkeypatch.setattr(AuthStore, "confirm", right)
+    assert boss.ask("second-step-reset", "vic").status_code == 404
+    assert site.audited("auth.second_step_reset") == []
+
+
 def test_a_session_that_was_ended_turns_on_no_second_step(site, monkeypatch):
     page = site.login("vic").client
     key = page.post("/api/account/second-step", json={"password": PW}, headers=H).json()["key"]
