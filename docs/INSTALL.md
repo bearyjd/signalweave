@@ -361,7 +361,7 @@ when it starts, and going back, is then a button.
    With `--vision` the packages are prepared, but not the detector model: a version that needs another model has to be installed with the usual command.
 3. In the dashboard, Admin, **Versions**, press **Switch to**. It asks for your password, and for a code if you have a second step. The same card has **Go back to** afterwards.
 
-Each version has Python packages of its own. A file that you put among those of the version that runs, for example the path of a radio driver that you built, is not in the new one: copy it there between steps 2 and 3.
+Each version has Python packages of its own, unless you install with `--python`. A file that you put among those of the version that runs, for example the path of a radio driver that you built, is not in the new one: copy it there between steps 2 and 3.
 
 The node stops for some seconds and starts the new version. If the server gets no event from it within five minutes, or if it stops
 within half a minute after the first one, the node goes back to the version before by itself, and the card says why. Settings, zones, lines and waiting events stay. It does the same if the server cannot be reached
