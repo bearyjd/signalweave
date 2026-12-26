@@ -258,8 +258,8 @@ TARGETS: dict[str, Target] = {
                             ("tests/test_gaps_server_helper.py", "tests/test_server_unknowns.py",
                              "tests/test_server_requests.py", "tests/test_server_helper.py")),
     "server_journal": Target("scripts/server_upkeep.py",
-                             ("tests/test_server_unknowns.py", "tests/test_server_helper.py",
-                              "tests/test_server_requests.py"),
+                             ("tests/test_gaps_server_journal.py", "tests/test_server_unknowns.py",
+                              "tests/test_server_helper.py", "tests/test_server_requests.py"),
                              ("state_dir", "keep", "kept", "journal", "unfinished", "along", "begun", "over",
                               "make_ready", "log_to", "listing", "exists", "rows", "unseen", "unseen_now", "save",
                               "commit", "expect", "missing", "note_lost", "tell_lost", "lost_was_told",
@@ -358,6 +358,9 @@ EQUIVALENT: dict[str, str] = {
         "how long a command may take, or how much it may say, where nobody says otherwise",
     "server_journal:Upkeep.make_ready:const:448#1":
         "the mode is also set by the next line, or by the mask of the program",
+    "server_journal:Upkeep.rows:guard:if text is None:     return None#1":
+        "None ends in the TypeError below, which returns None too",
+    "server_journal:Upkeep.unseen_now:ret:return ''#1": "`unseen` only asks whether it is empty, and returns '' itself",
     "server_journal:keep:const:1#1": "how far the lines of the file are indented",
     "server_requests:ServerHelper._raw:bool:row and isinstance(row[0], bytes)#1":
         "without a row it is a TypeError, which both callers take for no report and no request",
