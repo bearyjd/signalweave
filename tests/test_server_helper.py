@@ -10,6 +10,7 @@ import signal
 import stat
 import sys
 import time
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -38,6 +39,7 @@ class Machine(Quick):
     """One that can lose its power. A container needs others, and podman starts those with it."""
     needs = {"core": ("mqtt",), "api": ("mqtt", "core")}
     cut, address, linger_on, unit_runs = 0, True, True, False
+    skew = booted = 0
     systemd, typed, said_at = (), "", (0, 0)  # `said_at`: how much was said when a snapshot was last put in place
 
     def tick(self):
@@ -46,6 +48,10 @@ class Machine(Quick):
             with open(self.tmp / "at the cut", "wb") as f:
                 pickle.dump({k: v for k, v in vars(self).items() if k != "interrupted"}, f)
             os._exit(9)
+
+    def now(self):
+        """The clock can be wrong for a while after the start."""
+        return super().now() + timedelta(seconds=self.skew if self.clock < self.booted + 40 else 0)
 
     def linger(self):
         return self.linger_on
@@ -100,6 +106,7 @@ class Machine(Quick):
         for c in self.services.values():
             c["running"] = False
         self.boot_id += "+"
+        self.booted = self.clock + seconds
         self.clock += seconds
         self.argv.clear()
 
@@ -352,7 +359,7 @@ def test_a_start_that_fails_is_tried_again_and_ends(server):
     one = helper(server)
     while one.starting:
         turns(server, 1, one)
-    assert sh.GIVE_UP_S <= server.clock - began < sh.GIVE_UP_S + 100 and "given up" in log(server)
+    assert sh.GIVE_UP_S <= server.clock - began < sh.GIVE_UP_S + 100 and "Not started: " in log(server)
     tried = sum(a[1] == "start" for a in server.argv)
     assert 45 < tried < 60, tried
     server.power()  # what never ran since is still what ran before
@@ -412,7 +419,7 @@ def test_the_notes_can_say_anything(server):
 
 
 def test_the_log_begins_anew_before_it_is_large(server, monkeypatch):
-    monkeypatch.setattr(sh, "LOG_BYTES", 200)
+    monkeypatch.setattr(su, "LOG_BYTES", 200)
     for n in range(20):
         sh.Log(server.tmp / "x.log", server.now).write(f"line {n}\n\nsecond")
     text = (server.tmp / "x.log").read_text()
@@ -439,6 +446,13 @@ def halfway(h):
     assert state(h, "upkeep.json")["stage"] == "switching"
 
 
+def named(h, image):
+    """What the settings file says."""
+    env = h.tmp / "signalweave.env"
+    lines = [ln for ln in env.read_text().splitlines() if not ln.startswith("SW_IMAGE=")]
+    su.si.init_secrets.replace(env, "\n".join([*lines, f"SW_IMAGE={image}\n"]).encode(), 0o600)
+
+
 def test_a_way_back_waits_for_the_address_of_the_machine(server):
     server.fail.clear()
     with open(server.tmp / "signalweave.env", "a") as f:
@@ -460,12 +474,8 @@ def test_a_way_back_waits_for_the_address_of_the_machine(server):
     assert sh.ADDRESS_S <= server.clock - began < sh.ADDRESS_S + 600
 
 
-@pytest.mark.parametrize("what", ["settings", "folder", "stopped", "tries", "nothing"])
+@pytest.mark.parametrize("what", ["settings", "folder", "tries", "nothing"])
 def test_a_way_back_that_is_not_certain_is_left_to_a_person(server, monkeypatch, what):
-    if what == "stopped":
-        one = turns(server, 1)
-        server.services["edge"]["running"] = False
-        turns(server, 6, one)
     halfway(server)
     path = server.home() / ".local/state/signalweave/signalweave/upkeep.json"
     if what == "settings":
@@ -487,12 +497,27 @@ def test_a_way_back_that_is_not_certain_is_left_to_a_person(server, monkeypatch,
         code, text = cli(server, "install")  # not before the server runs
         assert code == 1 and "did not end" in text
     else:  # it is one version, and its data was not touched: better than no server
-        assert up(server) == {"mqtt", "core", "api"} | ({"edge"} - {"edge" if what == "stopped" else ""})
+        assert up(server) == {"mqtt", "core", "api", "edge"}
         assert {c["image"] for s, c in server.services.items() if s != "mqtt"} == {NEW}
         assert said.count("The server is started as it is") == 1
     assert ("server_upkeep.py rollback" in said) == (what != "nothing") and "server_helper.py install" in said
     code, text = cli(server, "status")
     assert code == 1 and "server_helper.py install" in text
+
+
+def test_what_was_stopped_before_an_upgrade_that_was_cut_off_is_stopped_after_it(server):
+    """Compose starts all that it knows. Before, all of the server was left down for a person."""
+    one = turns(server, 1)
+    server.services["edge"]["running"] = False
+    turns(server, 6, one)
+    halfway(server)
+    server.power()
+    turns(server, 8)
+    assert up(server) == {"mqtt", "core", "api"} and state(server, "upkeep.json")["stage"] == "ended"
+    assert "Stopped again, as it was before: edge" in log(server)
+    server.power()
+    turns(server, 8)
+    assert up(server) == {"mqtt", "core", "api"}
 
 
 def test_after_a_person_has_mended_it_an_install_ends_the_wait(server):
@@ -502,6 +527,9 @@ def test_after_a_person_has_mended_it_an_install_ends_the_wait(server):
     su.keep(path, su.kept(path) | {"stage": "person"})
     turns(server)
     server.begin(OLD, full=True)
+    code, text = cli(server, "install")
+    assert code == 1 and "names signalweave:new, and another version runs" in text and "rollback" in text
+    named(server, OLD)
     code, text = cli(server, "install")
     assert code == 0 and "settled" in text and state(server, "upkeep.json")["stage"] == "ended"
     server.power()
@@ -530,6 +558,7 @@ def test_a_command_of_a_person_is_left_alone_until_the_machine_starts_again(serv
 def test_a_way_back_that_fails_is_tried_again_and_then_left(server):
     halfway(server)
     server.power()
+    server.images[NEW] = (*server.images[NEW][:2], False, None)
     server.fail["recover"] = lambda h: (125, "Error: no")
     turns(server, 60)
     note = state(server, "upkeep.json")

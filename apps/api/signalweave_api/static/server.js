@@ -14,6 +14,7 @@ const SERVER_WHY = {
   image_gone: "it is not on the server any more. Prepare it again there",
   broker_gone: "a part of it is not on the server. Prepare it again there",
   stopped: "a part of the server is stopped, and this would start it",
+  missing: "a part of the server that ran before has no container any more. If it was taken away on purpose, run python3 scripts/server_helper.py install on the server, and it is not expected any more",
   data: "the version before cannot use the data as it is now, or would protect the accounts less. A person at the server can decide that",
   unfinished: "an earlier upgrade did not end well. Somebody has to look at the server",
   failed: "a step did not work. The log on the server says which",

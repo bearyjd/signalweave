@@ -16,7 +16,18 @@ import pytest
 pytest.importorskip("fastapi")
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).resolve().parents[1] / "scripts")]
 import server_helper as sh  # noqa: E402
-from test_server_helper import base, cli, halfway, helper, log, state, turns, up, upgrade  # noqa: E402, F401
+from test_server_helper import (  # noqa: E402, F401
+    base,
+    cli,
+    halfway,
+    helper,
+    log,
+    named,
+    state,
+    turns,
+    up,
+    upgrade,
+)
 from test_server_requests import (  # noqa: E402, F401 - some are fixtures
     BUILT,
     ONE,
@@ -34,6 +45,11 @@ from test_server_upkeep import NEW, OLD, backups, do, image_in_use, no_real_fsyn
 
 pytestmark = pytest.mark.sqlite_only(reason="the server commands refuse PostgreSQL")
 ALL = {"mqtt", "core", "api", "edge"}
+
+
+def image_of(h):
+    (image,) = {c["image"] for s, c in h.services.items() if s != "mqtt"}
+    return image
 
 
 class Killed(BaseException):
@@ -537,25 +553,98 @@ def test_an_empty_list_in_a_backup_does_not_leave_the_server_stopped(server, mon
     assert up(server) == ALL and state(server, "upkeep.json").get("stage") in (None, "ended")
 
 
-@pytest.mark.parametrize("later", ["weeks", "in use", "at once"])
-def test_an_upgrade_killed_at_the_terminal_is_not_undone_weeks_later(server, later):  # noqa: F811
-    """M3: the helper put the snapshot of 21 days before in the place of the data, with nobody there."""
+OFF = {"a minute": 60, "two hours": 7200, "weeks": 21 * 86400}
+# what the real podman-compose leaves, one after the other: the broker, then the edge, core and the dashboard are made
+LEFT = ["", "mqtt", "mqtt edge", "mqtt edge core", "mqtt edge core api"]
+
+
+@pytest.mark.parametrize("off", OFF)
+@pytest.mark.parametrize("skew", [0, -1800, 7200])
+@pytest.mark.parametrize("left", LEFT)
+def test_the_way_back_does_not_ask_how_long_the_power_was_off(server, off, skew, left):  # noqa: F811
+    """After an hour, or with a wrong clock at the start, nothing was done and the server stayed down."""
     halfway(server)
-    server.refuses = True  # the older version cannot use the data
-    if later != "at once":
-        turns(server, 4)
-    early = cli(server, "status")[0]
-    server.clock += {"weeks": 21 * 86400, "in use": 1200, "at once": 60}[later]
+    server.services = {s: server.services[s] for s in left.split()}
+    server.skew = skew
+    server.power(OFF[off])
+    turns(server, 60)
+    assert up(server) == ALL and image_in_use(server) == OLD and server.data == 0, log(server)
+    assert state(server, "upkeep.json")["stage"] == "ended"
+
+
+@pytest.mark.parametrize("off", OFF)
+@pytest.mark.parametrize("asker", ["dashboard", "terminal"])
+@pytest.mark.parametrize("left", ["mqtt edge core", "mqtt edge core api"])
+def test_what_decides_is_whether_the_new_version_stored_anything(server, off, asker, left):  # noqa: F811
+    """Rule 3. Then what is there is of the new version, which runs again, and its data is not touched. If it stored
+    nothing, the snapshot takes its place if the older version needs that, and what it does not have is told."""
+    new = BUILT if asker == "dashboard" else NEW
+    for stored in (3, 0):
+        server.begin(OLD, full=True)
+        named(server, OLD)
+        server.stored = server.data = 0
+        server.clock += 90000
+        if asker == "dashboard":
+            ask(server, "upgrade", prepare(server)["offer"], ident=str(stored) * 32)
+            cut(server, "build_info", lambda h: turns(h, 1))
+        else:
+            cut(server, "build_info", lambda h: do(h, *upgrade(h)))
+        server.begin(new, full=True)
+        server.services = {s: server.services[s] for s in left.split()}
+        server.stored, server.refuses = stored, True
+        server.power(OFF[off])
+        start = len(log(server))
+        turns(server, 30)
+        said = log(server)[start:]
+        assert up(server) == ALL and image_in_use(server) == (new if stored else OLD), said
+        assert server.data == (0 if stored else 1) and ("(repeat them now)" in said) == (not stored), said
+        assert state(server, "upkeep.json")["stage"] == "ended" and cli(server, "status")[0] == 0
+        assert asker == "terminal" or last(server) == (("done", None) if stored else ("went_back", "interrupted"))
+
+
+@pytest.mark.parametrize("refuses", [False, True])
+def test_a_new_version_that_was_in_use_and_does_not_work_any_more(server, refuses):  # noqa: F811
+    """The older one, if it accepts the data as it is. Else a person decides, and what is there runs meanwhile."""
+    halfway(server)
+    server.stored, server.refuses = 3, refuses
+    server.images[NEW] = (*server.images[NEW][:2], False, None)
+    server.power(86400)
+    turns(server, 30)
+    assert server.data == 0 and up(server) == ALL, log(server)
+    assert image_of(server) == (NEW if refuses else OLD)
+    assert state(server, "upkeep.json")["stage"] == ("person" if refuses else "ended")
+    assert cli(server, "status")[0] == (1 if refuses else 0)
+    assert ("server_upkeep.py rollback" in log(server)) or not refuses
+
+
+def test_what_a_check_cannot_say_counts_as_in_use(server):  # noqa: F811
+    halfway(server)
+    server.refuses = True
+    server.fail["recover /data/core.db /backup/core.db"] = lambda h: (1, "Snapshot failed (OSError)")
     server.power()
     turns(server, 8)
-    said, note = log(server), state(server, "upkeep.json")
-    if later == "at once":
-        assert image_in_use(server) == OLD and server.data == 1 and "(repeat them now)" in said
-        return
-    assert server.data == 0 and image_in_use(server) == NEW and up(server) == ALL, said
-    assert note["stage"] == "person" and "server_upkeep.py rollback" in said and "server_helper.py install" in said
+    assert server.data == 0 and image_in_use(server) == NEW and up(server) == ALL
+
+
+def test_a_way_back_that_a_person_began_is_not_older_than_it_is(server):  # noqa: F811
+    """It took over the time of the upgrade that was killed two days before, and that was too long ago."""
+    halfway(server)
+    server.clock += 2 * 86400
+    server.stored = 9
+    cut(server, "podman-compose", lambda h: do(h, "rollback", backups(h)[0]))
+    server.services = {"mqtt": server.services["mqtt"]}
+    server.power(120)
+    turns(server, 30)
+    assert image_in_use(server) == OLD and up(server) == ALL and server.data == 0, log(server)
+
+
+def test_an_upgrade_killed_at_the_terminal_is_for_a_person_until_the_next_start(server):  # noqa: F811
+    halfway(server)
+    server.stored = 3
+    turns(server, 8)
     code, text = cli(server, "status")
-    assert code == early == 1 and "server_upkeep.py rollback" in text  # not only one line in a log
+    assert code == 1 and "server_upkeep.py rollback" in text and "server_helper.py install" in text
+    assert "server_upkeep.py rollback" in log(server) and image_in_use(server) == NEW
     assert cli(server, "install")[0] == 0 and cli(server, "status")[0] == 0
 
 
@@ -712,8 +801,141 @@ def test_each_rule_is_kept_in_one_place():
     assert words["ended"] == {"journal", "unfinished", "commit", "over", "start_as_before", "go_back", "install",
                               "status"}  # the last one only shows it
     assert words["ps"] == {"listing"}  # 2
-    assert calls["fresh"] == {"go_back"}  # 3
+    assert calls["unused_since"] == {"unused"} and calls["unused"] == {"go_back"}  # 3
     assert calls["note_lost"] == {"go_back"}  # 4
-    assert calls["tell_lost"] == {"go_back", "rollback", "install", "tell_left"}
-    for word in ("unseen", "commit", "listing", "Missing", "Helper.fresh", "Mending.prepare", "note_lost", "tell_lost"):
+    assert calls["tell_lost"] == {"go_back", "rollback", "upgrade", "install", "tell_left"}
+    for word in ("unseen", "commit", "listing", "Missing", "unused_since", "Mending.prepare", "note_lost", "tell_lost"):
         assert f"`{word}`" in su.Upkeep.__doc__, word
+
+
+# ------------------------------------------------------------------------------- the fourth review
+
+class Dead:
+    """A terminal whose connection is gone."""
+
+    def write(self, text):
+        raise OSError(5, "Input/output error")
+
+
+@pytest.mark.parametrize("log_too", [False, True])
+def test_what_was_lost_is_not_told_to_a_terminal_that_is_gone(server, monkeypatch, log_too):  # noqa: F811
+    """The list was marked as told, and nobody could read it anywhere."""
+    assert do(server, *upgrade(server))[0] == 0
+    server.clock += 5 * 86400
+    server.refuses, real = True, getattr(su, "log_to", None)
+
+    def refused(*args):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(su, "log_to", refused if log_too else real, raising=False)
+    assert su.main(["rollback", str(backups(server)[0]), "--env-file", str(server.tmp / "signalweave.env")],
+                   server, Dead()) == 0
+    assert server.data == 1
+    monkeypatch.setattr(su, "log_to", real)
+    code, text = cli(server, "status")
+    assert ("repeat them now" in log(server)) == (not log_too) and (code, "lost.txt" in text) == (
+        (1, True) if log_too else (0, False))
+    turns(server, 2)
+    assert log(server).count("repeat them now") == 1 and cli(server, "status")[0] == 0
+
+
+@pytest.mark.parametrize("at_once", [False, True])
+def test_a_container_of_compose_run_is_not_the_service(server, at_once):  # noqa: F811
+    """It has every label of core, and only another name (seen with podman-compose 1.6.0). Core "was stopped", so it and
+    the dashboard stayed down after a reboot; or the container was started too, on the same database."""
+    server.services["once"] = {"id": "core_tmp", "running": False, "image": OLD, "service": "core",
+                               "name": "signalweave_core_tmp15206"}
+    turns(server, 1 if at_once else 10)
+    assert "was stopped" not in log(server)
+    server.power()
+    turns(server, 60)
+    assert up(server) == ALL and not [a for a in server.argv if "core_tmp" in a], log(server)
+    assert do(server, "backup", "--to", server.tmp / "backups")[0] == 0 and up(server) == ALL
+
+
+def test_what_else_ran_runs_after_a_way_back(server):  # noqa: F811
+    """Compose leaves it alone, and then it "was stopped"."""
+    server.services["prometheus"] = {"id": "prometheus-1", "running": True, "image": "broker"}
+    turns(server, 1)
+    halfway(server)
+    for _ in range(2):
+        server.power()
+        turns(server, 20)
+        assert up(server) == ALL | {"prometheus"}, log(server)
+
+
+def test_an_edge_that_was_taken_away_is_named_on_the_card(server):  # noqa: F811
+    """It offered the switch, and each click was refused."""
+    prepare(server)
+    turns(server, 1)
+    del server.services["edge"]
+    one = turns(server, 5)
+    assert said(server)["helper"]["offer"]["why"] == "missing"
+    assert cli(server, "install")[0] == 0
+    one = turns(server, 5)
+    assert said(server)["helper"]["offer"]["why"] is None
+    ask(server, "upgrade", state(server, "prepared.json")["offer"])
+    turns(server, 1, one)
+    assert last(server) == ("done", None)
+
+
+def test_a_way_back_does_not_make_an_edge_that_was_taken_away(server):  # noqa: F811
+    assert do(server, *upgrade(server))[0] == 0
+    del server.services["edge"]
+    assert cli(server, "install")[0] == 0
+    server.clock += 60
+    code, text = do(server, "rollback", backups(server)[0])
+    assert code == 0 and "had an edge, which was taken away since" in text and up(server) == ALL - {"edge"}
+
+
+@pytest.mark.parametrize("missing", ["edge", "mqtt", "core"])
+def test_a_part_of_the_list_is_not_all_of_the_server(server, monkeypatch, missing):  # noqa: F811
+    """What is there "was not whole", for good, though podman listed all of it a little later."""
+    halfway(server)
+    monkeypatch.setattr(su, "GOES_ALONG", (*su.GOES_ALONG, "README.md"))
+    server.power()
+    run, until = server.run, server.clock + 7200
+
+    def part(cmd, *args, **kw):
+        got = run(cmd, *args, **kw)
+        if cmd[:2] == ["podman", "ps"] and server.clock < until:
+            return 0, json.dumps([r for r in json.loads(got[1])
+                                  if r["Labels"]["com.docker.compose.service"] != missing])
+        return got
+    server.run = part
+    one = turns(server, 240)
+    assert "It is asked again" in log(server) and log(server).count("It is asked again") < 4
+    turns(server, 300, one)
+    assert up(server) == ALL and image_of(server) == NEW, log(server)
+
+
+def test_podman_that_does_not_answer_for_hours_does_not_end_in_giving_up(server):  # noqa: F811
+    server.power()
+    until = server.clock + 3 * 3600
+    server.fail["podman ps"] = lambda h: (125, "Error: no") if h.clock < until else None
+    turns(server, 800)
+    assert up(server) == ALL and "Not started" not in log(server)
+
+
+def test_what_is_stopped_while_a_command_is_unfinished_stays_stopped(server):  # noqa: F811
+    halfway(server)
+    server.stored = 3
+    one = turns(server, 4)
+    server.clock += 86400
+    server.services["edge"]["running"] = False
+    turns(server, 20, one)
+    server.power()
+    turns(server, 20)
+    assert up(server) == ALL - {"edge"} and image_of(server) == NEW, log(server)
+
+
+def test_an_upgrade_after_a_way_back_that_was_cut_off_tells_what_that_lost(server):  # noqa: F811
+    halfway(server)
+    server.refuses = True
+    cut(server, su.STEPS_LOST, lambda h: do(h, "rollback", backups(h)[0]))
+    server.data, server.refuses = 1, False
+    server.begin(OLD, full=True)
+    named(server, OLD)
+    server.clock += 60
+    code, text = do(server, *upgrade(server))
+    assert code == 0 and "(repeat them now)" in text and "(repeat them now)" in log(server)
+    assert not list(server.tmp.glob("backups/*/replaced-*/lost.txt"))

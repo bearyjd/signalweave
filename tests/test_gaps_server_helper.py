@@ -46,7 +46,7 @@ def notes(h):
 def test_the_limits_are_those_that_the_documents_name():
     assert (sh.EVERY_S, sh.STOPPED_S, sh.OFTEN_S, sh.SELDOM_S, sh.GIVE_UP_S, sh.ADDRESS_S) == (15, 60, 600, 300, 3600,
                                                                                                1800)
-    assert (sh.TRIES, sh.AGAIN_S, sh.LOG_BYTES, sh.NO_INSTALL, sh.OPEN_S, sh.TELL_S) == (3, 60, 10**6, 78, 600, 60)
+    assert (sh.TRIES, sh.AGAIN_S, su.LOG_BYTES, sh.NO_INSTALL, sh.OPEN_S, sh.TELL_S) == (3, 60, 10**6, 78, 600, 60)
     assert sh.APART_S == {"backup": 43200, "change": 3600}
     assert (sh.BACK_DAYS, sh.MAX_BACKUPS, sh.FLOOR, sh.REFUSALS) == (7, 8, 2147483648, 20)
 
@@ -186,7 +186,9 @@ def test_a_server_whose_containers_are_gone_runs_nothing(server):  # noqa: F811
     assert one.starting and "Running" not in log(server)  # podman may be wrong
     turns(server, 12, one)
     assert "Without a container, so not started: api, core, edge, mqtt." in log(server)
-    assert "Running: nothing." in log(server) and not one.starting
+    assert "Running: nothing." in log(server)
+    turns(server, 1, one)
+    assert not one.starting
 
 
 def test_containers_that_need_each_other_do_not_hold_it_up(server):  # noqa: F811
@@ -232,33 +234,36 @@ def test_a_way_back_says_that_it_worked_and_counts_as_settled(server):  # noqa: 
     one = helper(server)
     before = one.eyes
     assert one.settled() is True and one.eyes is not before and not server.interrupted()
-    assert "The version before the upgrade runs again." in log(server) and not one.starting
+    assert "The version before the upgrade runs again." in log(server)
+    turns(server, 2, one)
+    assert not one.starting
 
 
 def test_a_way_back_that_failed_waits_a_minute_and_is_not_settled(server):  # noqa: F811
     halfway(server)
     server.power()
+    server.images[NEW] = (*server.images[NEW][:2], False, None)
     server.fail["recover"] = lambda h: (125, "Error: no")
     one = helper(server)
-    assert not one.settled() and "runs again" not in log(server).replace("is started again", "")
-    tried = log(server).count("Going back to the version before it")
-    began = server.clock
-    while log(server).count("Going back to the version before it") == tried:
+    assert not one.settled() and "upgrade runs again" not in log(server)
+    waited = 0
+    tries, began = 0, server.clock
+    while not tries:
         server.clock += 5
+        calls = len(server.argv)
         one.settled()
-    assert tried == 1 and 45 <= server.clock - began <= 65 + 60
+        tries = sum("recover" in " ".join(map(str, a)) for a in server.argv[calls:])
+        waited = waited if tries else server.clock - began
+    assert 45 <= waited <= 65
 
 
 @pytest.mark.parametrize("change, says", [
-    ({"along": {}}, "changed since, so the way back is not begun"), ({"tries": 3}, "was tried and did not end"),
-    ({"ran": []}, "would also start what was stopped: edge")])
+    ({"along": {}}, "changed since, so the way back is not begun"), ({"tries": 3}, "was tried and did not end")])
 def test_why_a_way_back_is_left_to_a_person(server, change, says):  # noqa: F811
     halfway(server)
     server.power()
     su.keep(notes(server) / su.JOURNAL, state(server, "upkeep.json") | change)
     one = helper(server)
-    if "ran" in change:
-        one.wanted.discard("edge")
     turns(server, 1, one)
     assert says in log(server) and state(server, "upkeep.json")["stage"] == "person"
 

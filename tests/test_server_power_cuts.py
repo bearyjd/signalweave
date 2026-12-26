@@ -3,8 +3,8 @@ turn of an upgrade, a way back and a backup, begun at the terminal or in the das
 mends it (ADR-0043). With the faked machine of test_server_helper.py. A step is whatever changes something: a
 container that is stopped, removed, made or started, one by one as podman and podman-compose do it; each change of a
 file; and each time that files are written out to the disk. In every third turn, what was not written out is gone
-after the power cut. The first and the last step of each kind are taken; with SW_ALL_CUTS=1 every step is, which takes
-over an hour."""
+after the power cut. The first and the last step of each kind are taken; with SW_ALL_CUTS=1 every step is, which took
+16 minutes."""
 import contextlib
 import io
 import json
@@ -245,12 +245,19 @@ def apart(h, act, cut=0, full=0, stays_full=False, blind=None):
     return code != 0
 
 
-def off(h, how):
-    """`how`: 0 the helper alone is killed, 1 the power goes, 2 and what was not written out is gone."""
+OUTAGES = (120, 7200, 21 * 86400)
+
+
+def off(h, how, count=0):
+    """`how`: 0 the helper alone is killed, 1 the power goes, 2 and what was not written out is gone. The outages are
+    short and long in turn, and in every second one something was stored since the snapshot if the new version ran."""
     if how == 2:
         lose(h)
     if how:
-        h.power(120)
+        ran = h.services.get("api", {})
+        if count % 2 and ran.get("running") and ran["image"] in (NEW, BUILT):
+            h.stored = 0 if h.data else 3
+        h.power(OUTAGES[count % 3])
 
 
 def mended(h):
@@ -269,7 +276,7 @@ class Case:
     def __init__(self, base, data, action, how, asker):  # noqa: F811
         self.base, self.data, self.action, self.asker, self.how = base, data, action, asker, how
         self.runs = {"mqtt", "core", "api"} | (set() if how == "idle" else {"edge"})
-        self.helped = False
+        self.helped, self.used = False, 0
         self.new, self.ways, self.ready = BUILT if asker == "dashboard" else NEW, set(), None
 
     def server(self, tmp):
@@ -358,6 +365,8 @@ class Case:
         target = {"upgrade": self.new, "back": OLD, "backup": self.old}[self.action]
         assert image in (self.old, target) and (self.how != "sick" or image == self.old), what
         assert not ended or self.how == "sick" or image == target, what
+        assert self.helped or not (h.stored and h.data), "what was stored since was replaced without a person: " + what
+        self.used += bool(h.stored)
         self.told(h, what)
         self.helped, helped = False, self.helped
         if self.asker == "dashboard":
@@ -422,7 +431,7 @@ def test_the_power_goes_at_any_step_and_again_while_it_is_mended(tmp_path, base,
         h = case.server(tmp_path / "run")
         apart(h, case.begin, cut=first)
         steps, way = h.changes, left(h)
-        off(h, kind())
+        off(h, kind(), count[0])
         done, way = case.ended(h), left(h) and way
         if way and way not in mending:
             apart(h, lambda h: turns(h, 5))
@@ -430,7 +439,7 @@ def test_the_power_goes_at_any_step_and_again_while_it_is_mended(tmp_path, base,
         elif way and mending[way]:
             again = mending[way].pop(0)
             if apart(h, lambda h: turns(h, 5), cut=again):
-                off(h, count[0] // 3 % 3)
+                off(h, count[0] // 3 % 3, count[0])
                 if count[0] % 3 == 0:
                     apart(h, lambda h: turns(h, 5), cut=max(1, again // 2))
                     off(h, 2)
@@ -444,6 +453,7 @@ def test_the_power_goes_at_any_step_and_again_while_it_is_mended(tmp_path, base,
     for way in set(example) - {None}:
         while mending[way]:
             one(example[way])
+    assert case.used > 1 or action != "upgrade", "nothing was ever stored since"
     if asker == "dashboard":
         assert case.ways >= {("backup", "well"): {"done", "not_done"}, ("backup", "idle"): {"done", "not_done"},
                              ("upgrade", "sick"): {"not_done", "went_back"}, ("back", "refuses"): {"refused"},

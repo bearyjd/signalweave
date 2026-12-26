@@ -81,6 +81,7 @@ def python(argv):
 class Podman(su.Host):
     """One project. An image is (id, version, healthy, what it does to the database when it starts)."""
 
+    project = "signalweave"
     pinned = su.si.broker_pin(su.ROOT)[0]  # what compose takes if the settings name none
 
     def __init__(self, tmp):
@@ -124,17 +125,28 @@ class Podman(su.Host):
         """Between two containers of one command: podman and podman-compose do one after the other."""
 
     def make(self, image, full, running):
-        """New containers, with ids of their own: as podman-compose, the old ones go first, the last of them first."""
+        """As podman-compose 1.6.0 (seen): a broker of the same image stays. The others are stopped, removed, made with
+        ids of their own, the edge first, and started."""
         self.made += 1
-        for s in reversed([*self.services]):
-            self.part(f"remove {s}")
-            del self.services[s]
-        for s in ("mqtt", "core", "api", *(["edge"] if full else [])):
+        order = [*(["edge"] if full else []), "core", "api"]
+        if "mqtt" not in self.services:
+            self.part("create mqtt")
+            self.services["mqtt"] = {"id": f"mqtt-{self.made}", "running": False, "image": "broker"}
+        for s in ("api", "core", "edge") if running else ():
+            if self.services.get(s, {}).get("running"):
+                self.part(f"stop {s}")
+                self.services[s]["running"] = False
+        for s in ("api", "core", "edge"):
+            if s in self.services:
+                self.part(f"remove {s}")
+                del self.services[s]
+        for s in order:
             self.part(f"create {s}")
-            self.services[s] = {"id": f"{s}-{self.made}", "running": False, "image": "broker" if s == "mqtt" else image}
-        for s in self.services if running else ():
-            self.part(f"start {s}")
-            self.services[s]["running"] = True
+            self.services[s] = {"id": f"{s}-{self.made}", "running": False, "image": image}
+        for s in ("mqtt", *order) if running else ():
+            if not self.services[s]["running"]:
+                self.part(f"start {s}")
+                self.services[s]["running"] = True
 
     def container(self, ident):
         return next(c for s, c in self.services.items() if c.get("id", s) == ident)
@@ -150,6 +162,8 @@ class Podman(su.Host):
         if cmd[0] in ("openssl",):
             return super().run(cmd, timeout)
         self.argv.append(list(cmd))
+        if cmd[0] == "podman-compose":
+            self.project = cmd[cmd.index("-p") + 1] if "-p" in cmd else "signalweave"
         for word, do in list(self.fail.items()):
             if word in " ".join(cmd):
                 got = do(self)
@@ -170,12 +184,16 @@ class Podman(su.Host):
         if verb == "ps":
             busy = [{"Id": self.busy_volume, "State": "running"}] if self.busy_volume else []
             only = su.USING if "volume=" in cmd[4] else tuple(self.services)
-            found = [{"Id": c.get("id", s), "State": "running" if c["running"] else "exited", "Image": c["image"],
-                      "ImageID": self.images[c["image"]][0], "Labels": {"com.docker.compose.service": s}}
+            if "project=" in cmd[4] and not cmd[4].endswith(f"project={self.project}"):
+                only = ()  # those of another one
+            found = [{"Id": c.get("id", s), "Names": [c.get("name", f"{self.project}_{s}_1")],
+                      "State": "running" if c["running"] else "exited", "Image": c["image"],
+                      "ImageID": self.images[c["image"]][0], "Labels": {
+                          "com.docker.compose.service": c.get("service", s)}}
                      for s, c in self.services.items() if s in only]
             return 0, json.dumps(found + (busy if only == su.USING else []))
         if verb == "container exists":
-            return (0 if last.split("_")[1] in self.services else 1), ""
+            return (0 if last in [f"{self.project}_{s}_1" for s in self.services] else 1), ""
         if verb == "image exists":
             return (0 if self.ident(last) else 1), ""
         if verb == "image inspect":
@@ -1296,6 +1314,7 @@ class Quick(Podman):
     """The same podman, with the answers of the snapshot tool made up, that presses Ctrl-C at the step `at`: before
     or after a command, when a line is written, or while it sleeps."""
     at, step, pressed, refuses, data = 0, 0, False, False, 0
+    stored = 0  # events since the snapshot
 
     def tick(self):
         self.step += 1
@@ -1337,6 +1356,8 @@ class Quick(Podman):
                 "auth.db" if "--accounts" in cmd else "core.db")
             path.write_bytes(b"copy")
             path.chmod(0o600)
+        if " recover /data/core.db /backup/core.db" in line and self.stored:
+            return 0, f"{5 + self.stored} events, audit tail abd\n"
         if " carry " in line:
             return 0, "2 events carried over\n"
         return 0, "1 accounts, 1 admin\n" if "--accounts" in cmd else "5 events, audit tail abc\n"

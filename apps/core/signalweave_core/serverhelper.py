@@ -20,7 +20,7 @@ ACTIONS = ("backup", "upgrade", "back")
 COMMANDS = ("backup", "upgrade", "rollback")  # of scripts/server_upkeep.py, also typed at the server
 RESULTS = ("done", "refused", "not_done", "went_back", "needs_person")
 REASONS = ("limit", "full", "space", "target", "late", "changed", "other_version", "image_gone", "broker_gone",
-           "stopped", "data", "unfinished", "failed", "unhealthy", "interrupted", "unwritten")
+           "stopped", "missing", "data", "unfinished", "failed", "unhealthy", "interrupted", "unwritten")
 OPEN = timedelta(minutes=10)    # as in the helper: then nobody carries it out any more
 FRESH = timedelta(minutes=3)    # a helper that runs says so every minute
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
