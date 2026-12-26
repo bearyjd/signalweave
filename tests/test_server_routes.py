@@ -151,6 +151,20 @@ def test_only_what_is_known_is_passed_on(core):
         assert ServerHelper(core).view(NOW) == nothing(core)
 
 
+@pytest.mark.parametrize("lost, shown", [(True, True), (False, False), (None, False), ("yes", False)])
+def test_that_something_was_lost_is_passed_on(core, lost, shown):
+    tell(core, last={"id": ONE, "action": "upgrade", "result": "went_back", "reason": "interrupted",
+                     "at": REPORT["at"], "lost": lost})
+    assert ServerHelper(core).helper()["last"]["lost"] is shown
+
+
+@pytest.mark.sqlite_only(reason="PostgreSQL takes no text that is not UTF-8")
+def test_text_that_is_not_utf_8_does_not_stop_the_page(core):
+    with core.db:
+        core.db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('server_helper', CAST(X'ff7b' AS TEXT))")
+    assert ServerHelper(core).view(NOW) == nothing(core)
+
+
 def test_with_postgresql_there_can_be_no_helper(core):
     """The page told to install one, which its script refuses there."""
     assert ServerHelper(core).view(NOW)["possible"] == helper_possible(core)

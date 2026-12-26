@@ -2452,8 +2452,9 @@ trials with a connection that came back after 90 minutes. Operators see that, vi
 **Cost of reversing.** Low while few accounts are limited: `places NAME --unlimited` for each gives it back as it was. The tables may stay.
 
 ### ADR-0043: A helper on the server starts it after a reboot, and switches it only between versions prepared there
-Built (2026-12-26), experimental, off until somebody installs it. The owner agreed to both parts on 2026-12-26. **Tested only with stand-ins for
-podman and systemd, also with the power gone at each step. Not tried: a real reboot, a real power cut, a real upgrade through it.**
+Built (2026-12-26), experimental, off until somebody installs it. The owner agreed to both parts on 2026-12-26. Tested with
+stand-ins for podman and systemd with the power gone at each step (`tests/test_server_power_cuts.py`), and with the real ones in a rootless container that has systemd as its init
+(`tests/server_helper_smoke.sh`, podman 6.2.1, podman-compose 1.6.0, amd64). **Not tried: the reboot or a power cut of a real computer, and the loss of what was not written out to a real disk.**
 
 **Context.** Rootless podman does not start the server after a reboot (`podman-restart.service` takes only the policy `always`), and an update of the
 server needed a terminal (ROADMAP.md, item 3). Whatever can replace the server's containers has all the rights of the account that owns them, so
@@ -2501,11 +2502,16 @@ the container that listens to the network must not have it.
    answer came to a request it says that this is not known, and looks. Every answer of the API carries a digest of the page's files, so an open page of the version before says so,
    for every role. It is not the version, because the page is handed out before the sign-in.
 
+**Measured** (2026-12-26, in that container, with one simulated edge, on a busy workstation; "the power goes" is SIGKILL to all of it). From the click to the audit record: a backup 66 s, the
+switch 78 s, the way back 73 to 75 s. After the power went the dashboard answered 3 s after the start, and after a cut-off upgrade 10 to 12 s if it went back. Every event that core had confirmed was there after
+each step. In 300 s the helper with the podman commands that it runs took 7.5 s of CPU; core's container took 25.3 s with it and 20.6 s without. What podman-compose does: it keeps a broker that did not change,
+removes the edge, core and the dashboard and makes the edge first; `run` makes a container with the labels of the service, and only its name differs, so the helper goes by the name; it goes on if the helper that began it is killed.
+
 **Rejected.** podman's socket in a container: whoever takes the API then has the account. `podman-restart.service` with the policy `always`: it starts what somebody stopped, and a server halfway
 through an upgrade. A table of requests, as the plan had it: an upgrade of the schema for one row. Letting the dashboard name an image: any image on the machine would do. Fetching versions: that needs a signing
 key and a source.
 
-**Limits.** SQLite only. A server that was installed from a bundle and still runs without internet cannot `prepare`. What is stopped less than about a minute before a reboot is started again. A checkout
+**Limits.** SQLite only. A podman-compose that goes on after its command was killed is not waited for. An edge that lost its power several times in 30 minutes waits some minutes before it starts, by its own rule. A server that was installed from a bundle and still runs without internet cannot `prepare`. What is stopped less than about a minute before a reboot is started again. A checkout
 of a version without this script ends the unit's work until another checkout. Whoever controls core's database can have the one prepared version started, the way back taken, and a backup made, within those limits:
 some minutes without a dashboard each hour. The checksums tell a change, not who made it.
 

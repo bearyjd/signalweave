@@ -359,6 +359,10 @@ EQUIVALENT: dict[str, str] = {
     "server_journal:Upkeep.make_ready:const:448#1":
         "the mode is also set by the next line, or by the mask of the program",
     "server_journal:keep:const:1#1": "how far the lines of the file are indented",
+    "server_requests:ServerHelper._raw:bool:row and isinstance(row[0], bytes)#1":
+        "without a row it is a TypeError, which both callers take for no report and no request",
+    "server_requests:ServerHelper._raw:const:0#3": "only PostgreSQL gives no bytes: the suite on PostgreSQL has it",
+    "server_requests:ServerHelper._raw:if:row#1": "as above; without a row the TypeError means the same as None",
     "server_requests:ServerHelper.ask:swap:self.refuse(action, target, now)#1":
         "two looks inside one transaction, and either ends it",
     "server_requests:ServerHelper.ask:swap:self.core.db.execute(self.core.storage.upsert_setting_sql, (REQUEST_KE#1":

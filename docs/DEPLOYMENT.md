@@ -1277,7 +1277,7 @@ policy `always` (checked in podman 5.7.0's unit file and with the same filter; t
    `git checkout` to do first; compose would try to download it.
 3. `podman ps`: the broker, core and the API are `healthy` within about a minute. The nodes send what they kept.
 
-**To have it done at boot** (experimental, ADR-0043; not tried on a real machine yet, only with stand-ins for podman and systemd): `python3 scripts/server_helper.py install`, as the user who
+**To have it done at boot** (experimental, ADR-0043; tried with real podman and systemd in a container, not with the reboot of a real computer): `python3 scripts/server_helper.py install`, as the user who
 owns the containers, with `--project` and `--env-file` if the install has others. It writes the user unit
 `signalweave-server-<project>.service` and starts it. The user also needs linger, or nothing starts before it signs in and its containers end when it signs out:
 `sudo loginctl enable-linger <user>`, which `install` prints and does not run.

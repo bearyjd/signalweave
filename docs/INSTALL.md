@@ -397,7 +397,7 @@ takes up to about six minutes (more if a version hangs when it is stopped), and 
 
 ### Update the server from the dashboard
 
-Experimental. **Not tried on a real machine yet**, only with stand-ins for podman and systemd, so do it the first time when you can reach the server. A version is still made ready at the server;
+Experimental. Tried with real podman and systemd in a container, **not on a real server yet**, so do it the first time when you can reach the server. A version is still made ready at the server;
 the switch, the way back and a backup are then buttons.
 
 1. Once, on the server: `python3 scripts/server_helper.py install --updates`. It also starts the server [after a power cut](#after-a-power-cut).
@@ -436,7 +436,7 @@ python3 scripts/server_helper.py install
 
 It prints one more command if your account needs it: `sudo loginctl enable-linger <you>`, for an administrator. Without that nothing starts before you sign in.
 `python3 scripts/server_helper.py status` says whether it works, and `remove` takes it away. What you had stopped stays stopped, and an upgrade that was cut off is undone first, or finished if the new version had already stored something.
-Experimental. **Not tried on a real machine yet**, only with stand-ins for podman and systemd: restart the machine once and look.
+Experimental. Tried with real podman and systemd in a container, **not with the reboot of a real computer**: restart the machine once and look.
 
 Without the helper: sign in and run
 `python3 scripts/signalweave_init.py` again (with `--allow-public-bind` if the server listens on a public address or on `0.0.0.0`). It changes nothing and starts what is stopped. Nothing is lost meanwhile, because the

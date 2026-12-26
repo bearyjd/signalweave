@@ -74,6 +74,8 @@
 - Server backup, upgrade, rollback and restore: `tests/server_upkeep_smoke.sh` (podman, about 10 minutes, ports 28701/28702, builds and
   removes `signalweave:upkeep-smoke-*`). Run it after changing `scripts/server_upkeep.py`, `core_snapshot.py`, `storage.py`, the image or the
   compose file. Never test `scripts/server_upkeep.py` on a real install: it stops the server.
+- The helper on the server (ADR-0043): `tests/server_helper_smoke.sh` (podman, no sudo, about 2.5 hours, publishes no port; `LONG=60` saves one of them). Run it after changing `scripts/server_helper.py`, or
+  what `scripts/server_upkeep.py` does with containers or its journal. It makes one container with systemd and podman in it and cuts its power. With stand-ins, at every step: `SW_ALL_CUTS=1 pytest tests/test_server_power_cuts.py` (11 to 16 minutes).
 - Without internet, for real: `tests/offline_smoke.sh` (podman, no sudo, about 5 minutes; needs a clean commit, slirp4netns, nft and `PY=` with venv).
   Makes three bundles from the last commit (downloads), then installs, updates, goes back and restores in a network namespace that counts what tries to
   leave; own podman stores in `TMPDIR` (5 GB), no port of the machine. Run it after changing the bundle, `--bundle`, or what a start may download.
