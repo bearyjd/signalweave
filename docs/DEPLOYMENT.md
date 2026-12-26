@@ -64,7 +64,7 @@ name to the certificates (repeatable; the LAN address is always included); `--bi
   (see `init_secrets.py`); the directory is what keeps other host users out. Keep `ca.key` offline once certificates are issued.
 - **Add a node later:** `python3 scripts/signalweave_init.py --node porch` (nothing else changes), then
   install the Pi with `python3 scripts/pi_deploy.py` ([Install SignalWeave](INSTALL.md)). A Pi without internet gets its packages from a
-  bundle ([how](INSTALL.md#a-pi-without-internet), experimental, ADR-0039). A server's install, updates and restore can come from a bundle too ([how](INSTALL.md#a-server-without-internet), experimental, ADR-0040).
+  bundle ([how](INSTALL.md#8-without-internet), experimental, ADR-0039). A server's install, updates and restore can come from a bundle too ([how](INSTALL.md#the-server-from-a-bundle), experimental, ADR-0040).
 - **The address.** Ports 8443 (dashboard) and 8883 (broker; change with `--api-port`, `--mqtt-port`) bind one address: the one towards the
   default route, or the one given with `--bind`, an IPv4 address that this machine has now (`0.0.0.0` is refused: it would listen on every
   network). One that is not private needs `--allow-public-bind` too. Without a default route and `--bind` it is the first `--host` that is an
@@ -75,7 +75,7 @@ name to the certificates (repeatable; the LAN address is always included); `--bi
   it is not private, init stops until you add `--allow-public-bind`, also if the file was edited by hand. If the certificates do not carry that address, the message names the whole command: `--bind`, `--reissue-certs` and the flag. `--bind <address> --reissue-certs` moves the
   server. A reissue without `--bind` keeps an address that was chosen with it (the line `SW_BIND_CHOSEN` in the settings file) while this
   machine has it; else it takes the one towards the default route; without a route the one in the file if this machine has it, then `--host`.
-  A setup profile does not hold the address. Closed networks: [INSTALL.md](INSTALL.md#a-network-without-internet-or-router).
+  A setup profile does not hold the address. Closed networks: [INSTALL.md](INSTALL.md#addresses-without-a-router).
 - The compose project is
   `signalweave` (`--project`). It never starts the code of a newer source tree: for that see "Upgrade and roll back". Restart later with `podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile server up -d --no-build`.
 - Verified: the real command against rootless podman (amd64) (first run, second run byte-identical, `--reset-admin`,
@@ -1100,7 +1100,7 @@ A restore goes into a project, secrets directory and settings file that do not e
    `python3 scripts/server_upkeep.py restore <backup>`. Beside an existing install add `--project second --env-file second.env
    --secrets second-secrets`. If the address or the ports differ, add `--bind <address>`, `--mqtt-port`, `--api-port`. The image that made
    the backup is used if it is there, also if its name was given to another one since; otherwise one is built from the source tree.
-   Without internet: `--bundle DIR` ([how](INSTALL.md#restore-a-server-without-internet), experimental). It takes both images from there, and the backup's schema and version are compared before anything is made.
+   Without internet: `--bundle DIR` ([how](INSTALL.md#restore-from-a-bundle), experimental). It takes both images from there, and the backup's schema and version are compared before anything is made.
    **The secrets directory holds every key of the server.** Inside the source tree, end its name in `-secrets`, that of the settings file in
    `.env`, and that of a directory for backups (`--to`) in `-backups`: git ignores those names. With any other name `git add -A` would commit the keys.
    A path in the settings file that lay in the old secrets directory, such as `SW_COMMAND_KEY`, points into the new one afterwards. Any other
@@ -1141,7 +1141,7 @@ leaves a stopped server stopped. Nothing is confirmed after it, so nothing is lo
 3. Check the version on the dashboard (Admin, Storage, "Software version") and that the nodes report.
 4. Later, remove images you no longer need with `podman rmi signalweave:<old>`. Nothing is removed for you.
 
-**Without internet** (experimental): `upgrade --bundle DIR` ([how](INSTALL.md#update-a-server-without-internet)). It builds nothing, changes the broker too, and puts both images back if it
+**Without internet** (experimental): `upgrade --bundle DIR` ([how](INSTALL.md#update-from-a-bundle)). It builds nothing, changes the broker too, and puts both images back if it
 fails. `rollback` to a backup from before such an upgrade does the same; without a bundle the broker stays as it is.
 
 **From how old a version?** The snapshot tool reads databases made by e209080 (2026-12-20) and later. If an older one is refused

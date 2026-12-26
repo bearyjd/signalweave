@@ -11,7 +11,7 @@ the first run on `main` passed all four jobs (dependencies, test, stack, image; 
    `scripts/pi_install.py` (ADR-0037): the dashboard then does not switch between the two versions.
 2. `ruff check .` and `pytest tests`.
 3. `tests/compose_smoke.sh` (with `BROKER_RESTART=1`), `tests/compose_secure_smoke.sh`,
-   `tests/compose_profiles_smoke.sh`, `tests/server_upkeep_smoke.sh` (upgrade, failed upgrade, rollback, restore), and `tests/dashboard_smoke.py` against a running API
+   `tests/compose_profiles_smoke.sh`, `tests/server_upkeep_smoke.sh` (upgrade, failed upgrade, rollback, restore), `tests/offline_smoke.sh` (the same from bundles, without a network, with two versions of the broker), and `tests/dashboard_smoke.py` against a running API
    whose data includes vehicle arrivals (without any, it fails).
 4. Check for known vulnerabilities:
    `uvx pip-audit -r infrastructure/docker/constraints.txt --no-deps --disable-pip`.
@@ -112,8 +112,8 @@ done
 3.11), and fails if one is missing.
 
 ### Bundles for installs without internet (experimental)
-Without `--nodes-only` a bundle also has the source, the server image and the broker (amd64, needs podman; [guide](INSTALL.md#a-server-without-internet), ADR-0040).
-`python3 scripts/offline_bundle.py make --nodes-only` from the committed version ([guide](INSTALL.md#a-pi-without-internet)). None is published. A bundle is
+Without `--nodes-only` a bundle also has the source, the server image and the broker (amd64, needs podman; [guide](INSTALL.md#8-without-internet), ADR-0040).
+`python3 scripts/offline_bundle.py make --nodes-only` from the committed version ([guide](INSTALL.md#make-the-bundle)). None is published. A bundle is
 **not signed** (ADR-0039): give its fingerprint to the people who use it by another way than the bundle itself, and never in the same place.
 
 ## Moving the pins

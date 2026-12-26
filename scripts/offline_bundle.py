@@ -471,7 +471,7 @@ podman-compose, and Python 3.11 or later.
    another one, or you have none to compare with, do not go on. The first line only
    if there is no SignalWeave folder yet:
 
-       git clone ~/{name}/source.bundle ~/signalweave
+       git clone -c user.email=signalweave@localhost ~/{name}/source.bundle ~/signalweave
        cd ~/signalweave
        python3 scripts/signalweave_init.py --check --bundle ~/{name}
        python3 scripts/signalweave_init.py --node <name> --bundle ~/{name}

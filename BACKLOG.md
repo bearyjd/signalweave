@@ -1168,7 +1168,13 @@
 - [ ] On that Pi: switched on with a server.
 - [x] The server's images in the bundle, `SW_PULL=never`, update and restore from it (ADR-0040, `tests/test_offline_server.py`, `tests/test_offline_upgrade.py`; podman is simulated there).
 - [x] An update and a restore from a bundle with real images (2026-12-26, one amd64 computer, mosquitto 2.1.2 and 2.1.4; the older one started on the queue of the newer one).
-- [ ] The same on a computer without a network, as a script that anyone can run (the proof, ROADMAP item 9).
+- [x] The same without a network, as a script that anyone can run: `tests/offline_smoke.sh` (real podman, own stores, no sudo, a counter for what tries to leave; 2026-12-26, one amd64 computer).
+  It does not see what a container tries on podman's own network and fails there, and its nodes are containers with simulated sensors, installed by hand and not by `pi_deploy.py`.
+- [x] The CI job `offline` on GitHub (podman 5.7 there too): the namespaces work, and it found the question for `mqtt` below.
+- [ ] While the broker is stopped, podman passes core's question for `mqtt` to the DNS server of the site (THREAT-MODEL T32). No setting of the compose file prevents it without breaking short names of alert
+  receivers. What could: core asks for a name in podman's own domain (needs that name in the certificates of every server, and another one for Docker), or an option of aardvark-dns. Docker was not tried.
+- [ ] A real closed network with a real Pi, once, recorded in `research/HARDWARE-BENCHMARKS.md`: install, clocks without internet, update, restore.
+- [ ] `podman restart` failed about every second time in that script's namespace with podman 5.7 ("unknown FS magic"), never in an ordinary session (0 of 20). The script stops and starts instead.
 - [ ] Three rare cases in which a message does not name the way that works (found with random orders on a simulated podman): a plain `upgrade` of a stopped server whose folder was moved, without
   internet, gives only the start line (the `git checkout` helps); after a failed plain upgrade and an `image prune -a` the way back names the version before, whose broker is gone; and after `podman untag` of the
   pinned name the setup command says `git checkout` although the folder is there already.
