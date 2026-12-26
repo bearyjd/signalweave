@@ -19,9 +19,10 @@ What runs where:
   the phone        none. A stand-in is registered as the companion app registers a phone, with an address here in place
                    of Google's or Apple's service, so that what Home Assistant would send there can be read.
 
-The automation, the MQTT settings and the REST sensor are taken from docs/ALERTS.md and docs/DEPLOYMENT.md as they are
-written there, so a change of the guide is tried too. All data is made up. The events of node `yard` are marked as real,
-because the states for Home Assistant count nothing else. Ports of this machine: 127.0.0.1:28511 to 28513.
+The automation and the REST sensor are taken from docs/ALERTS.md and docs/DEPLOYMENT.md as they are written there, so a
+change of the guide is tried too; the MQTT settings are typed in here. All data is made up. The events of node `yard`
+are marked as real, because the states for Home Assistant count nothing else. Ports of this machine: 127.0.0.1:28511 to
+28513.
 """
 from __future__ import annotations
 
