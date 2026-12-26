@@ -435,7 +435,7 @@ python3 scripts/server_helper.py install
 ```
 
 It prints one more command if your account needs it: `sudo loginctl enable-linger <you>`, for an administrator. Without that nothing starts before you sign in.
-`python3 scripts/server_helper.py status` says whether it works, and `remove` takes it away. What you had stopped stays stopped, and an upgrade that was cut off is undone first.
+`python3 scripts/server_helper.py status` says whether it works, and `remove` takes it away. What you had stopped stays stopped, and an upgrade that was cut off is undone first, or finished if the new version had already stored something.
 Experimental. **Not tried on a real machine yet**, only with stand-ins for podman and systemd: restart the machine once and look.
 
 Without the helper: sign in and run

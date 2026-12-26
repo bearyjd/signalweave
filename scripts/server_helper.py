@@ -13,8 +13,8 @@ nowhere, and no container gets anything from it. For a start without a sign-in t
 administrator can switch on: `install` prints that command and does not run it.
 
 After a reboot it starts the containers that ran before, as they are. It makes none, downloads nothing, and leaves out
-what somebody had stopped. If the power went in the middle of `server_upkeep.py upgrade` or `rollback`, it goes back to
-the version before first.
+what somebody had stopped. If the power went in the middle of `server_upkeep.py upgrade` or `rollback`, it ends that
+first: it goes back to the version before, or finishes the upgrade if the new version had already stored something.
 
 With --updates it looks into core's database every 15 seconds, with `podman exec`. Whoever controls that database can
 ask too, so all that it takes from there is one of three words and a number, which it compares with its own notes. It

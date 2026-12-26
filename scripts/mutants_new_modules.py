@@ -261,7 +261,9 @@ TARGETS: dict[str, Target] = {
                              ("tests/test_server_unknowns.py", "tests/test_server_helper.py",
                               "tests/test_server_requests.py"),
                              ("state_dir", "keep", "kept", "journal", "unfinished", "along", "begun", "over",
-                              "make_ready")),
+                              "make_ready", "log_to", "listing", "exists", "rows", "unseen", "unseen_now", "save",
+                              "commit", "expect", "missing", "note_lost", "tell_lost", "lost_was_told",
+                              "unused_since")),
     "server_requests": Target("apps/core/signalweave_core/serverhelper.py", ("tests/test_server_routes.py",)),
 }
 

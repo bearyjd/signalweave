@@ -1282,11 +1282,16 @@ owns the containers, with `--project` and `--env-file` if the install has others
 `signalweave-server-<project>.service` and starts it. The user also needs linger, or nothing starts before it signs in and its containers end when it signs out:
 `sudo loginctl enable-linger <user>`, which `install` prints and does not run.
 
-- After a start of the machine it runs `podman start` for the containers that ran before, and tries again for an hour. It makes no container and downloads nothing. It does not use the
+- After a start of the machine it runs `podman start` for the containers that ran before, and tries again for an hour, then once an hour. It makes no container and downloads nothing. It does not use the
   source tree for this, so the step with `git checkout` above is not needed.
 - What somebody stopped for more than a minute stays off until it has run again. A stop just before the reboot can be missed.
-- If a `backup`, `upgrade` or `rollback` was cut off, it first starts the server as it was, or goes back to the version before. If that is not certain to be right (the folder or the settings were changed, or three tries failed), it leaves
-  the server as it is and names the command in its log.
+- If a `backup` was cut off, or an `upgrade` before it changed anything, it starts the server as it was. After that it looks whether the new version had stored anything (an event, a sign-in, a change):
+  if not, it goes back to the version before; if it had, its data stays, and the new version is started again if it is healthy, or the version before if that can use the data. It does not matter how long the machine was off.
+- What it cannot decide is left to you: the folder or the settings were changed meanwhile, three tries failed, or only the snapshot would help and there is newer data. It then starts what is there if that is one
+  whole version. `status` and the log name the commands: `rollback` to go back, or `server_helper.py install` if the server is in order as it runs.
+- If a way back replaced the data, `helper.log` lists what was done since the backup and has to be repeated.
+- If you take a container away for good, such as the edge, run `install` once more. Until then the dashboard offers no switch.
+- `podman-compose run` leaves a container with the name `<project>_<service>_tmp...`. The helper does not count or start it.
 - `status` says what it would start and whether linger is on; exit status 1 if something is missing. `remove` takes the unit away; the server runs on.
 - Its notes and `helper.log` are in `~/.local/state/signalweave/<project>/`. `journalctl --user -u signalweave-server-<project>` has the same lines.
 - If you made the unit `signalweave-server.service` from an older version of this page, switch it off: `systemctl --user disable signalweave-server.service`. `install` tells you if it is there.

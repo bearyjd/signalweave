@@ -2467,14 +2467,22 @@ the container that listens to the network must not have it.
    had changed meanwhile, and could want an image that is not here. It notes what runs. What was stopped for more than a minute, while no command of
    `server_upkeep.py` worked, was stopped by somebody and stays so; what needs such a one stays off too, because podman would start both. "Another start of the
    machine" is the kernel's `boot_id`, so a restart of the helper alone starts nothing. What podman does not say is asked again: an empty list where something ran
-   counts only after ten minutes, and a container whose dependencies are not told waits.
-3. *A server that was cut off in an upgrade goes back first.* On a server with a helper, `server_upkeep.py` keeps a journal (`upkeep.json`) of `backup`,
-   `upgrade` and `rollback`, whoever runs them, with what ran before. If nothing was changed but the stop, the containers of before are started, and the journal ends only when they were
-   seen running. If the switch had begun, `rollback` runs with the backup of that upgrade: nobody can tell from outside how far compose had got. The rules of point 8 hold for the
-   mending of a way back that the dashboard asked for. It tries three times. An upgrade is noted as done before anybody is told; if that cannot be written, it ends with status 3
-   and says what a reboot would do. Everything is decided, done and written down under one hold of the lock, with the journal read again under it. If the folder or the settings
-   are not as they were, if it would start what somebody had stopped, or if a command ended with status 3, it does nothing more and says so. A
-   command of a person that was killed without a reboot is left to that person.
+   counts only after ten minutes, and a container whose dependencies are not told waits. A start that fails is tried for an hour, and then once an hour.
+3. *A command that was cut off is ended first.* On a server with a helper, `server_upkeep.py` keeps a journal (`upkeep.json`) of `backup`, `upgrade` and `rollback`, whoever runs them, with
+   what ran before. Everything is decided, done and written down under one hold of the lock. Three reviews found the same kinds of fault in several places, so there are four rules, each kept in
+   one place (the docstring of `Upkeep` has them, a test looks that it stays one place):
+   1. *A command has ended only when what ran before was seen to run again*, healthy, as one version, and that is on the disk before anybody is told. If it cannot be written, the command ends with
+      status 3 and says what a reboot would do.
+   2. *Only one function asks podman which containers there are.* One that has to be there and is missing in the answer is "not known", never "does not run". The helper asks again for as long as it lasts.
+   3. *Without a person, a snapshot takes the place of the data only for the upgrade that made it, and only if nothing was stored since*: the number of events and the end of the audit log are those of the
+      backup. No clock decides that, because a machine can be off for weeks and start with a wrong time. Everything that needs no snapshot is done all the same. If nothing was stored, the version before runs again.
+      If something was, or that is not known, the upgrade is finished if the new version is healthy; else the version before runs if it accepts the data; else what is there runs, if it is one whole version, and a
+      person decides. A server that is down is the last resort. If the folder or the settings were changed since, or three tries ended with an error, a person decides too.
+   4. *What a snapshot does not have is written down before it takes the place of the data, and told when the way back ends, whoever ends it.* It counts as told when it is in `helper.log`, on the disk: a
+      terminal can be gone unnoticed. Until then `status` names the file. Without a helper there is only the terminal.
+
+   What somebody had stopped is stopped again afterwards. A command of a person that was killed is left to that person until the machine starts again. The rules of point 8 hold for the mending of a way back that the
+   dashboard asked for. `install` is a person's word that the server is in order; it refuses if the settings name another version than the one that runs, because the next start by compose would switch.
 4. *The dashboard can only ask, and only if the helper was installed with `--updates`.* The closed list: `backup`, `upgrade` (to the version that
    `server_upkeep.py prepare` built here), `back` (from the last upgrade that was asked for there, for 7 days). `prepare` is typed at the server. It notes the image's id, the
    id of the version it is for, and checksums of the compose file, the broker's and edge's settings, the scripts and the settings file. If any of
@@ -2487,7 +2495,7 @@ the container that listens to the network must not have it.
    It is carried out once (its number is on the disk before the first step; if that cannot be written, nothing is done) and only within 10 minutes. So an older copy of the database brings none back.
 7. *Limits*: one backup in 12 hours, one upgrade or way back in an hour, at most 8 backups of the helper on the disk (somebody has to delete some then), 2 GiB left free, at most 20 refusals a
    day in the log, whatever they are refused for; after those, a refusal that took a look at podman begins the pause of its kind like a request that was carried out. What stopped the server is always recorded. The times are in the helper's notes, not in the database.
-8. *Stricter than the terminal*, because nobody reads the warnings: refused if any container was stopped by hand; if the way back would put the snapshot in the place of the data (that brings back what was
+8. *Stricter than the terminal*, because nobody reads the warnings: refused if any container was stopped by hand or taken away (`install` says that this is meant); if the way back would put the snapshot in the place of the data (that brings back what was
    deleted and undoes withdrawn consent); if the older version does not know the second step or the limits of accounts that have them.
 9. *The page keeps asking while the server is away* and shows how it ended from the helper's report, which is written again after each restart. If no
    answer came to a request it says that this is not known, and looks. Every answer of the API carries a digest of the page's files, so an open page of the version before says so,

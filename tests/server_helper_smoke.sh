@@ -183,9 +183,9 @@ elif do == "events":  # every event that the edge was told is stored is in core,
     missing = [i for i, in told if i not in there]
     print(f"{len(told)} events confirmed, {len(missing)} missing")
     sys.exit(bool(missing) or not told)
-elif do == "more":  # new events arrive
+elif do == "more":  # new events arrive. An edge whose power went several times in half an hour waits before it begins
     q = "import json,sqlite3;print(json.dumps(sqlite3.connect('/data/core.db',timeout=20).execute('select count(*) from events').fetchone()))"
-    before, end = inside("core", q)[0], time.time() + 120
+    before, end = inside("core", q)[0], time.time() + 1000
     while time.time() < end:
         if inside("core", q)[0] > before:
             sys.exit(0)
@@ -309,9 +309,9 @@ newest() { in_ sh -c 'ls -d /home/podman/backups/signalweave-* | tail -1'; }
 strike() {  # <who>: the machine, or one process with SIGKILL
   case "$1" in
     machine) power gone "${OUTAGE:-0}" ;;
-    compose) in_ sh -c 'kill -KILL $(pgrep -f "podman-compose .* up")' ;;
+    compose) in_ sh -c 'kill -KILL $(pgrep -f "[p]odman-compose .* up")' ;;
     helper) in_ sh -c 'kill -KILL $(systemctl --user show -p MainPID --value '$UNIT')' ;;
-    upkeep) in_ sh -c 'kill -KILL $(pgrep -f "server_upkeep.py upgrade" | sort -n | tail -1)' ;;
+    upkeep) in_ sh -c 'kill -KILL $(pgrep -f "[s]erver_upkeep.py upgrade" | sort -n | tail -1)' ;;
   esac
 }
 cut_making() {  # <how many containers are there then> <who is killed> <expected>
@@ -360,7 +360,7 @@ cut 0 "write SW_IMAGE" old
 cut 0 "start the new version" old
 cut 4 "start the new version" by_use
 cut 0 "wait up to" by_use
-cut 20 "wait up to" by_use
+cut 8 "wait up to" by_use
 cut 0 "Upgrade complete" new
 in_ sh -c 'nohup python3 scripts/server_upkeep.py upgrade --image localhost/signalweave:'"$v3"' --to /home/podman/backups > /tmp/terminal 2>&1 &'
 client until /tmp/terminal 0 "write SW_IMAGE" || die "the upgrade at the terminal"
@@ -375,8 +375,9 @@ cut_making 1 machine "went_back interrupted $v1"
 cut_making 3 machine "went_back interrupted $v1"
 OUTAGE=${LONG:-3900} cut_making 2 machine "went_back interrupted $v1"
 cut_making 2 compose "went_back unhealthy $v1"
-cut_making 2 helper "went_back interrupted $v1"
-ok "SIGKILL while podman-compose makes the containers, of the machine, of podman-compose and of the helper: the old version runs, with the edge"
+cut_making 2 helper "done None $v3"  # podman-compose goes on without it, and the unit starts it again after 30 s
+back_to_one
+ok "SIGKILL while podman-compose makes the containers, of the machine, of podman-compose and of the helper: one whole version runs, with the edge"
 at_terminal() { in_ sh -c 'rm -f /tmp/terminal; nohup python3 scripts/server_upkeep.py upgrade --image localhost/signalweave:'"$v3"' --to /home/podman/backups > /tmp/terminal 2>&1 &'; }
 not_finished() {  # the helper does nothing, and says who has to do what
   in_ python3 scripts/server_helper.py status > "$tmp/status" && die "status says that all is well: $(cat "$tmp/status")"
