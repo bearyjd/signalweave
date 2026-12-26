@@ -34,7 +34,8 @@ pytestmark = [pytest.mark.sqlite_only(reason="SQLite file operations; the comman
 NOW = datetime(2026, 1, 6, tzinfo=timezone.utc)
 PW = "correct horse battery"
 OLD, NEW = "signalweave:local", "signalweave:new"
-READS = {"ps", "inspect", "image inspect", "image exists", "container exists", "volume inspect", "exec", "logs", "run", "info"}
+READS = {"ps", "inspect", "image inspect", "image exists", "container exists", "volume inspect", "exec", "logs", "run",
+         "info"}
 
 
 def event(n):
@@ -332,8 +333,8 @@ def tree(root):
 
 
 def verbs(h):
-    return {" ".join(a[1:3]) if a[1] in ("image", "volume", "container") else a[1] for a in h.argv if a[0] == "podman"} | {
-        a[0] for a in h.argv if a[0] not in ("podman", "git")}
+    return {" ".join(a[1:3]) if a[1] in ("image", "volume", "container") else a[1] for a in h.argv if a[
+        0] == "podman"} | {a[0] for a in h.argv if a[0] not in ("podman", "git")}
 
 
 # ------------------------------------------------------------------------------------------------ backup
