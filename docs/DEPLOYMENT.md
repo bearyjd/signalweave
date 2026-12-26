@@ -640,7 +640,7 @@ You do not have to find out first what the thief did. Do these steps in this ord
    ```
 
    If your name has an apostrophe in it, put it in double quotes: `"o'x"`. The command asks for the new password twice, and says "the only one who can sign in". If it also says ATTENTION, there was no account of this name. Look at the spelling, and if it was wrong do it again with the right name; if it was right, the thief had deleted your account, and you go on with the new one.
-   If it says that nothing was changed, it says why: do what it says. If the accounts are "in use", `podman restart signalweave_api_1` and do it again at once. From that moment every other password, every session and every API token is worthless, all at once. You are an admin, whatever the thief made of your account. Your second step is off and nobody has to have one, because a thief may have set
+   If it says that nothing was changed, it says why: do what it says. If the accounts are "in use", `podman restart signalweave_api_1` and do it again at once. Once it says "the only one who can sign in", every other password, every session and every API token is worthless, all at once. You are an admin, whatever the thief made of your account. Your second step is off and nobody has to have one, because a thief may have set
    them up. The other accounts keep their roles and places, and wait for a new password from you.
 2. **Sign in, and go through the list of accounts** under **Admin, Sign-in and accounts**:
    - **Delete** the accounts that you do not know (**Change...**, *Delete the account*).
