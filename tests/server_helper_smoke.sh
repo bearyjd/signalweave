@@ -201,7 +201,19 @@ elif do == "until":  # <file> <from> <text>
                     sys.exit(0)
         time.sleep(0.02)
     sys.exit("it was never said")
+elif do == "making":  # until podman-compose has taken containers away and made only a part of the new ones
+    end, all_of_them, seen = time.time() + 900, True, []
+    while time.time() < end:
+        busy = subprocess.run(["pgrep", "-f", "podman-compose .* up"], capture_output=True).returncode == 0
+        rows = subprocess.run(["podman", "ps", "-a", "--format", '{{.Label "com.docker.compose.service"}} {{.State}}'],
+                              capture_output=True, text=True).stdout.split("\n")[:-1]
+        if busy and len([r for r in rows if r.strip()[:4] in ("mqtt", "core", "api ", "edge")]) == int(args[0]):
+            print("; ".join(sorted(rows)))
+            sys.exit(0)
+    sys.exit("compose was never seen at that point")
 elif do == "no-pause":
+    if not os.path.exists(STATE + "requests.json"):
+        sys.exit(0)
     note = json.load(open(STATE + "requests.json"))
     note["began"] = {}
     json.dump(note, open(STATE + "requests.json", "w"))
@@ -287,8 +299,30 @@ client more; all_there "after a clean shutdown"
 ok "a clean shutdown and a start: all of it runs again (the dashboard after $away s)"
 
 # ---------------------------------------------------------------- 3. the power goes in an upgrade
+newest() { in_ sh -c 'ls -d /home/podman/backups/signalweave-* | tail -1'; }
+strike() {  # <who>: the machine, or one process with SIGKILL
+  case "$1" in
+    machine) power gone ;;
+    compose) in_ sh -c 'kill -KILL $(pgrep -f "podman-compose .* up")' ;;
+    helper) in_ sh -c 'kill -KILL $(systemctl --user show -p MainPID --value '$UNIT')' ;;
+    upkeep) in_ sh -c 'kill -KILL $(pgrep -f "server_upkeep.py upgrade" | sort -n | tail -1)' ;;
+  esac
+}
+cut_making() {  # <how many containers are there then> <who is killed> <expected>
+  local id said at
+  no_pause
+  id=$(client ask upgrade) || die "ask: $id"
+  at=$(client making "$1") || die "$at"
+  strike "$2"
+  said=$(client ended "$id" 1500) || die "$2 killed with \"$at\": $said"
+  echo "    $2 killed with $1 containers there ($at): $said"
+  [ "$said" = "$3" ] || die "expected \"$3\""
+  [ "$(journal)" = ended ] || die "the journal says $(journal)"
+  [ "$(runs)" = "api core edge mqtt" ] || die "these run: $(runs)"
+  client more; all_there "after it"
+}
 cut() {  # <seconds after it> <what the log says then> <expected: old or new>
-  local from id said want=$v1 want_said="$3"
+  local from id said want=$v1
   no_pause
   from=$(client mark)
   id=$(client ask upgrade) || die "ask: $id"
@@ -321,6 +355,41 @@ wait_until 300 sh -c "podman exec $M grep -q 'The version before the upgrade run
 [ "$(version)" = "$v1" ] && [ "$(journal)" = ended ] || die "after a cut at the terminal: $(version), $(journal)"
 client more; all_there "after it"
 ok "the power went at 7 points of an upgrade: the old version with all its events, or the new one if it was done, and the dashboard says which"
+cut_making 1 machine "went_back interrupted $v1"
+cut_making 3 machine "went_back interrupted $v1"
+cut_making 2 compose "went_back unhealthy $v1"
+cut_making 2 helper "went_back interrupted $v1"
+ok "SIGKILL while podman-compose makes the containers, of the machine, of podman-compose and of the helper: the old version runs, with the edge"
+at_terminal() { in_ sh -c 'rm -f /tmp/terminal; nohup python3 scripts/server_upkeep.py upgrade --image localhost/signalweave:'"$v3"' --to /home/podman/backups > /tmp/terminal 2>&1 &'; }
+not_finished() {  # the helper does nothing, and says who has to do what
+  in_ python3 scripts/server_helper.py status > "$tmp/status" && die "status says that all is well: $(cat "$tmp/status")"
+  grep -q "server_upkeep.py rollback" "$tmp/status" && grep -q "server_helper.py install" "$tmp/status" || die "$(cat "$tmp/status")"
+}
+at_terminal
+at=$(client making 2) || die "$at"
+strike upkeep
+sleep 60
+not_finished
+echo "    upkeep killed at the terminal with 2 containers there ($at); these run a minute later: $(runs)"
+in_ python3 scripts/server_upkeep.py rollback "$(newest)" > "$tmp/back" 2>&1 || { cat "$tmp/back"; die "the way back that status names"; }
+[ "$(version)" = "$v1" ] && [ "$(journal)" = ended ] && [ "$(runs)" = "api core edge mqtt" ] || die "$(version), $(journal), $(runs)"
+in_ python3 scripts/server_helper.py status >/dev/null || die "status after the way back"
+client more; all_there "after the way back by hand"
+at_terminal
+client until /tmp/terminal 0 "wait up to" || die "the upgrade at the terminal"
+strike upkeep
+client wait-api 300 || die "the new version does not answer"
+sleep 60
+not_finished
+client state | grep -q '"open": *"upgrade"' || die "the dashboard does not say that an upgrade is open: $(client state)"
+power gone
+sleep 60
+[ "$(version)" = "$v3" ] && [ "$(journal)" = person ] && [ "$(runs)" = "api core edge mqtt" ] || die "in use and then no power: $(version), $(journal), $(runs)"
+not_finished
+in_ python3 scripts/server_helper.py install >/dev/null || die "install as the word of a person"
+in_ python3 scripts/server_helper.py status >/dev/null && [ "$(journal)" = ended ] || die "it is not settled"
+client more; all_there "after it"
+ok "an upgrade that was killed at the terminal is left to a person: status, the log and the dashboard say so, and what they name ends it"
 
 # ---------------------------------------------------------------- 4. what a look every 15 seconds costs
 usage() { in_ sh -c 'cat /sys/fs/cgroup$(systemctl --user show -p ControlGroup --value '$UNIT')/cpu.stat' | sed -n 's/^usage_usec //p'; }
