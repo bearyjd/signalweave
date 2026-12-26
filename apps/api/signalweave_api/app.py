@@ -76,6 +76,7 @@ from signalweave_core.countcheck import KINDS as COUNT_KINDS
 from signalweave_core.countcheck import NOTE as COUNT_NOTE
 from signalweave_core.countcheck import Busy, CountChecks, NotYours
 from signalweave_core.coverage import CROSSED, Coverage, Scope, coverage
+from signalweave_core.serverhelper import NotNow, ServerHelper
 from signalweave_core.service import Places, StillWaiting, TooLarge, TooManyCommands, Unrevertable
 from signalweave_core.storage import sqlite_fault_kind, sqlite_is_fault
 from signalweave_core.suggest import HOURS as SUGGEST_HOURS
@@ -1186,6 +1187,31 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         who = auth.session(request.cookies.get(COOKIE, ""), db)
         if not who or who[1] != "admin":
             raise HTTPException(401, "not signed in")
+
+    @app.get("/api/server")
+    def server_state(who=Depends(admin), c: CoreService = Depends(core)):
+        """The version of the server, and what the helper on it says, if there is one (ADR-0043)."""
+        return {"version": VERSION, **ServerHelper(c).view(now())}
+
+    @app.post("/api/server/requests")
+    def server_request(request: Request, body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """Ask the helper on the server for a `backup`, for the `upgrade` to the version that was prepared there, or for
+        the way `back` from the last upgrade. `target`: the id that `GET /api/server` gave with the version, empty for a
+        backup. Takes the `password`, and the `code` of an account with a second step; both go no further. It is only
+        written down here, and the helper decides."""
+        password, code = body.pop("password", None), code_in(body)
+        body.pop("code", None)
+        if set(body) != {"action", "target"}:
+            raise HTTPException(422, "send exactly these fields: action, target, password")
+        try:
+            helper = ServerHelper(c)
+            helper.refuse(body["action"], body["target"], now())  # a code is good once: not for something refused then
+            confirm_person(request, who, password, c, "to change the server", code)
+            return {"id": helper.ask(**body, now=now(), actor=who["name"], guard=lambda: still_admin(request))}
+        except NotNow as exc:
+            raise HTTPException(409, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
 
     @app.get("/api/nodes")
     def nodes(who=Depends(operator_or_token), c: CoreService = Depends(core)):

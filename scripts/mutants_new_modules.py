@@ -253,6 +253,14 @@ TARGETS: dict[str, Target] = {
                                "knows_schema", "from_the_bundle", "say_folder", "version_of", "which_bundle",
                                "running_broker", "broker_word", "same_broker", "broker_of", "way_to_start",
                                "pin", "have_broker", "left_broker", "other_than", "other_way")),
+    # what a power cut at each step does is in tests/test_server_power_cuts.py, which is too slow for this
+    "server_helper": Target("scripts/server_helper.py",
+                            ("tests/test_server_requests.py", "tests/test_server_helper.py")),
+    "server_journal": Target("scripts/server_upkeep.py",
+                             ("tests/test_server_helper.py", "tests/test_server_requests.py"),
+                             ("state_dir", "keep", "kept", "journal", "unfinished", "along", "begun", "over",
+                              "make_ready")),
+    "server_requests": Target("apps/core/signalweave_core/serverhelper.py", ("tests/test_server_routes.py",)),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is

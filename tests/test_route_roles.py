@@ -59,6 +59,8 @@ ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/sensor-options"): "operator",
     ("GET", "/api/nodes"): "operator",
     ("GET", "/api/nodes/software"): "operator",
+    ("GET", "/api/server"): "admin",
+    ("POST", "/api/server/requests"): "admin",  # with the password (tests/test_server_requests.py)
     ("POST", "/api/nodes/{node}/settings/revert"): "admin",
     ("GET", "/api/pushes"): "operator",
     ("POST", "/api/nodes/{node}/settings"): "admin",

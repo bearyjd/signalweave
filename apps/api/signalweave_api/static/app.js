@@ -1430,6 +1430,7 @@ async function admin() {
     ? "This is the LAB profile: synthetic identifier events are accepted."
     : "Production profile. The lab is a separate deployment with its own data.";
   document.querySelectorAll(".admin").forEach((n) => (n.hidden = me.role !== "admin"));
+  loadServer();  // by itself: it goes on while the server is away and the rest of this fails
   const [storage, days, adapters, nodes] = await Promise.all([api("/api/storage"), api("/api/retention"), api("/api/adapters"),
     api("/api/nodes")]);
   const [commands, pushes, forgotten] = await Promise.all([api("/api/commands"), api("/api/pushes"),
@@ -1981,6 +1982,7 @@ for (const format of ["csv", "jsonl"]) {
 function forget(keepAddress) {
   forgetFirstRun();
   forgetOptions();
+  forgetServer();
   forgetPlaces(keepAddress);
   resetAlerts();
   resetCount();

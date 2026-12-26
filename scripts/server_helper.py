@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""A small helper on the server (experimental, ADR-0042). It starts the server after a reboot, with nobody signed in.
+"""A small helper on the server (experimental, ADR-0043). It starts the server after a reboot, with nobody signed in.
+If it is told to, it also carries out three things for an admin in the dashboard: a backup, the switch to a version that
+was prepared here, and the way back from that.
 
     python3 scripts/server_helper.py install             # once, as the user who installed the server, without sudo
+    python3 scripts/server_helper.py install --updates   # the same, and the dashboard can ask for those three things
     python3 scripts/server_helper.py status
     python3 scripts/server_helper.py remove              # nothing starts by itself any more
 
@@ -11,7 +14,14 @@ administrator can switch on: `install` prints that command and does not run it.
 
 After a reboot it starts the containers that ran before, as they are. It makes none, downloads nothing, and leaves out
 what somebody had stopped. If the power went in the middle of `server_upkeep.py upgrade` or `rollback`, it goes back to
-the version before first. What it does is in ~/.local/state/signalweave/<project>/helper.log.
+the version before first.
+
+With --updates it looks into core's database every 15 seconds, with `podman exec`. Whoever controls that database can
+ask too, so all that it takes from there is one of three words and a number, which it compares with its own notes. It
+never takes a name, a path or a version from there, downloads nothing, deletes nothing, and does each thing only so
+often.
+
+Its notes and its log are in ~/.local/state/signalweave/<project>/.
 """
 from __future__ import annotations
 
@@ -22,7 +32,10 @@ import os
 import pwd
 import re
 import signal
+import subprocess
 import sys
+import threading
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -30,7 +43,7 @@ import server_upkeep as up  # noqa: E402  (same directory)
 import signalweave_init as si  # noqa: E402
 
 ROOT = si.ROOT
-RUNNING, LOG = "running.json", "helper.log"  # beside those of server_upkeep.py
+RUNNING, ASKED, LOG = "running.json", "requests.json", "helper.log"  # beside those of server_upkeep.py
 EVERY_S = 15             # between two looks
 STOPPED_S = 60           # so long it has to be stopped to count as stopped by somebody: a shutdown is over sooner
 OFTEN_S, SELDOM_S = 600, 300  # a start that fails is tried again at each look for this long, then at this distance
@@ -43,6 +56,43 @@ FIRST = ("mqtt", "core", "api", "edge")  # the order of the start
 MARK = "# Written by scripts/server_helper.py. `install` replaces it, `remove` deletes it.\n"
 NO_INSTALL = 78          # exit status: nothing to do until somebody runs `install`
 
+# What the dashboard can ask for, and the answers: the same lists as in signalweave_core/serverhelper.py
+ACTIONS = ("backup", "upgrade", "back")
+RESULTS = ("done", "refused", "not_done", "went_back", "needs_person")
+REASONS = ("limit", "full", "space", "target", "late", "changed", "other_version", "image_gone", "broker_gone",
+           "stopped", "data", "unfinished", "failed", "unhealthy", "interrupted")
+OPEN_S = 600             # a request that is older than this is not carried out any more
+APART_S = {"backup": 12 * 3600, "change": 3600}  # between two of a kind; an upgrade and the way back are one kind
+BACK_DAYS = 7            # so long the way back is offered. After that it is a decision for the terminal
+MAX_BACKUPS = 8          # of the helper, that are still there. It deletes none, so somebody has to
+FLOOR = 2 * 1024 ** 3    # what has to stay free on the disk beside a backup
+TELL_S = 60              # the dashboard hears from the helper at least this often
+REFUSALS = 20            # a day are logged: a request costs its sender nothing
+VERSION = re.compile(r"[0-9A-Za-z._-]{1,64}")
+STAMP = "%Y-%m-%dT%H:%M:%SZ"
+
+# Run inside core's container. Fixed text; what it gets is JSON from here, by its standard input. It ends itself, also
+# while SQLite works: ending `podman exec` from outside would leave it running.
+TALK = """import json, signal, sqlite3, sys
+signal.alarm(20)
+said = sys.stdin.read()
+db = sqlite3.connect("file:/data/core.db?mode=rw", uri=True, timeout=5)
+if said:
+    with db:
+        db.execute("DELETE FROM settings WHERE key='server_helper'")
+        if said != "null":
+            db.execute("INSERT INTO settings VALUES ('server_helper', ?)", (said,))
+row = db.execute("SELECT substr(value, 1, 2000) FROM settings WHERE key='server_request'").fetchone()
+print(json.dumps({"request": row[0] if row and isinstance(row[0], str) else None}))"""
+RECORD = """import json, signal, sys
+from datetime import datetime, timezone
+from signalweave_core.service import CoreService
+signal.alarm(60)
+core = CoreService("/data/core.db", backfill=False)
+core.audit(datetime.now(timezone.utc), "server.result", json.loads(sys.stdin.read()))
+core.close()
+print("written")"""
+
 
 class Host(up.Host):
     """What else is asked of the machine."""
@@ -50,6 +100,36 @@ class Host(up.Host):
     def linger(self) -> bool:
         """Whether the services of this account run without a sign-in."""
         return (Path("/var/lib/systemd/linger") / pwd.getpwuid(os.getuid()).pw_name).exists()
+
+    def small(self, cmd: list[str], said: str, timeout: float = 90, most: int = 20_000) -> str | None:
+        """What a command answers, or None if it fails, takes too long or answers more than `most` bytes: whoever
+        controls a container could go on for ever."""
+        try:
+            p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
+        except OSError:
+            return None
+
+        def end() -> None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(p.pid, signal.SIGKILL)
+        late = threading.Timer(timeout, end)
+        late.daemon = True
+        late.start()
+        try:
+            with contextlib.suppress(BrokenPipeError):
+                p.stdin.write(said.encode())
+                p.stdin.close()
+            got = p.stdout.read(most + 1)
+            if len(got) > most:
+                end()
+            return got.decode(errors="replace") if p.wait() == 0 and len(got) <= most else None
+        finally:
+            if p.returncode is None:
+                end()
+                p.wait()
+            late.cancel()
+            p.stdout.close()
 
 
 class Log:
@@ -74,6 +154,106 @@ class Log:
         pass
 
 
+def request_in(raw, now: datetime) -> dict | None:
+    """One request, if it is in order and new enough. All of it is a stranger's: only these three fields are taken, and
+    only in this form."""
+    try:
+        got = json.loads(raw)
+        ident, action, target, asked = (got[k] for k in ("id", "action", "target", "asked"))
+        fine = re.fullmatch("[0-9a-f]{32}", ident) and action in ACTIONS and re.fullmatch("[0-9a-f]{0,32}", target)
+        age = now - datetime.strptime(asked, STAMP).replace(tzinfo=timezone.utc)
+    except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
+        return None
+    if not fine or not timedelta(minutes=-1) <= age <= timedelta(seconds=OPEN_S):
+        return None
+    return {"id": ident, "action": action, "target": target}
+
+
+class Careful(up.Upkeep):
+    """A command of server_upkeep.py that nobody watches, and that an attacker may have asked for. Whatever would make a
+    person at a terminal stop and think ends it. `want`: what has to be so, looked at under the command's own lock."""
+    task, want, cause, went_back, made = "", {}, None, False, None
+
+    def refuse(self, reason: str, text: str):
+        self.cause = reason
+        raise up.Stop(text)
+
+    def an_install(self, backup=False, source=None):
+        env, secrets = super().an_install(backup, source)
+        rows = self.before[0]
+        if self.task != "backup":
+            if idle := sorted(service for service, _, _, runs in rows if not runs):  # compose would start it
+                self.refuse("stopped", f"{', '.join(idle)} was stopped, and this would start it.")
+            if up.along(self.root, env) != self.want["along"]:
+                self.refuse("changed", "The folder or the settings were changed since this version was prepared.")
+            if {image for service, _, image, _ in rows if service in up.USING} != {self.want["from"]}:
+                self.refuse("other_version", "Another version runs than the one that this was prepared for.")
+        if self.task != "back" and backups_of(self.want["to"], self.project) >= MAX_BACKUPS:
+            self.refuse("full", f"There are {MAX_BACKUPS} backups that the helper made. Move or delete some.")
+        return env, secrets
+
+    def need_space(self, place, need, advice, so_far="Nothing was changed."):
+        try:
+            super().need_space(place, need + FLOOR, advice, so_far)
+        except up.Stop:
+            self.cause = "space"
+            raise
+
+    def given_image(self, name):
+        if self.image_id(name) != self.want["image_id"]:
+            self.refuse("image_gone", f"The image {name} is not here any more, or is another one.")
+        return super().given_image(name)
+
+    def build(self):
+        self.refuse("image_gone", "The helper builds nothing.")
+
+    def have_broker(self, otherwise):
+        if (name := self.pin()[0]) and not self.known_id(name):
+            self.refuse("broker_gone", f"The broker {name} is not here, and the helper downloads nothing.")
+
+    def new_backup_dir(self, parent, need):
+        self.made = super().new_backup_dir(parent, need)
+        return self.made
+
+    def go_back(self, *args):
+        self.went_back = True
+        super().go_back(*args)
+
+    def prepare(self, target, aside, old, name):
+        """The snapshot would take the place of the data. That brings back what was deleted since and undoes withdrawn
+        consent: right after an upgrade that failed it is the only way, days later it is a person's decision."""
+        if self.task == "back":
+            self.refuse("data", "The version before cannot use the data as it is now.")
+        return super().prepare(target, aside, old, name)
+
+    def protected(self, question: str, old: str) -> None:
+        """Whoever has a stolen password could want to go back to a version that asks for no code."""
+        code, text = self.box(old, "python", "-c", question, mounts=[(self.volume, "/data", "ro")])
+        if code or text.strip() != "0":
+            self.refuse("data", "The version before does not know how some accounts of this server are protected.")
+
+    def say_steps_lost(self, old):
+        self.protected(up.STEPS_LOST, old) if self.task == "back" else super().say_steps_lost(old)
+
+    def say_limits_lost(self, old):
+        self.protected(up.LIMITS_LOST, old) if self.task == "back" else super().say_limits_lost(old)
+
+
+def backups_of(parent: Path, project: str) -> int:
+    """How many directories of the helper are there: those that a cut-off run left have data in them too."""
+    found = [d for d in Path(parent).glob(f"{project}-*")
+             if re.fullmatch(r"\d{8}T\d{6}Z", d.name[len(project) + 1:]) and d.is_dir()]
+    return sum(not (d / up.MANIFEST).exists() or up.kept(d / up.MANIFEST).get("by") == "helper" for d in found)
+
+
+def code_here() -> dict[str, str]:
+    """The checksums of the scripts in this folder."""
+    return {n: v for n, v in up.along(ROOT, {}).items() if n.endswith(".py")}
+
+
+LOADED = code_here()  # of those that this program runs
+
+
 def names(got) -> set[str]:
     return {s for s in got if isinstance(s, str)} if isinstance(got, list) else set()
 
@@ -89,6 +269,10 @@ class Helper:
         self.said: set[str] = set()              # what need not be said at each look
         self.quiet: dict[str, float] = {}        # service: since when it does not run
         self.began = self.next = host.monotonic()
+        self.updates = self.conf.get("updates") is True
+        self.to = Path(self.conf.get("to", ROOT / "backups"))
+        self.mem = up.kept(self.dir / ASKED)     # what was asked for and done
+        self.told: tuple = ()                    # when the dashboard heard from here, and what it could depend on
         self.look_again()
 
     def look_again(self) -> None:
@@ -138,18 +322,20 @@ class Helper:
 
     def turn(self) -> None:
         """One look."""
-        if not self.settled():
-            self.quiet.clear()
-            return
+        settled = self.settled()
         try:
             found = self.eyes.containers()
         except up.Stop:  # podman does not say
             return
-        if self.starting:
+        if not settled:
+            self.quiet.clear()
+        elif self.starting:
             self.start(found)
         else:
             self.watch(found)
         self.write()
+        if self.updates and not self.stop:
+            self.serve(found, settled)
 
     def watch(self, found: list[dict]) -> None:
         """Keep in mind what runs, and what somebody stopped. A command of server_upkeep.py stops things too, and so
@@ -314,13 +500,15 @@ class Helper:
         except up.Stop:
             return False
 
-    def upkeep(self, action: str, *more: str, by: str, kind=up.Upkeep) -> up.Upkeep:
+    def upkeep(self, action: str, *more: str, by: str, kind=None, **about) -> up.Upkeep:
         """Run a command of server_upkeep.py, with its own lock, checks and way back. A signal ends that one first."""
         made: list = []
 
         def make(*a, **k):
-            made.append(kind(*a, **k))
+            made.append((kind or up.Upkeep)(*a, **k))
             made[0].by = by
+            for name, value in about.items():
+                setattr(made[0], name, value)
             return made[0]
         status = up.main([action, *more, "--project", self.project, "--env-file", str(self.env_file)], self.host,
                          self.log, make)
@@ -328,6 +516,214 @@ class Helper:
         self.stop |= made[0].signals.came
         self.look_again()
         return made[0]
+
+    # -- what the dashboard asks for ----------------------------------------------------------------------
+    def serve(self, found: list[dict], settled: bool) -> None:
+        core = next((c["id"] for c in found if c["service"] == "core" and c["running"]), None)
+        if not core:
+            return
+        if self.mem.get("doing") and not self.resumed(found):
+            return
+        note, now = "", self.host.monotonic()
+        depends = (settled, self.mem.get("last"), self.when_prepared())
+        if not self.told or now - self.told[0] >= TELL_S or self.told[1] != depends:
+            if self.newer_code():
+                self.say("The scripts in this folder are those of the prepared version. The helper starts anew with "
+                         "them.")
+                self.stop = True
+                return
+            note = json.dumps(self.report(found))
+        try:
+            got = json.loads(self.talk(core, TALK, note) or "null")
+            raw = got["request"]
+        except (ValueError, KeyError, TypeError, RecursionError):
+            return
+        if note:
+            self.told = (now, depends)
+        self.record(core)
+        if isinstance(raw, str) and (asked := request_in(raw, self.host.now())):
+            self.answer(asked, found, settled, core)
+
+    def talk(self, core: str, script: str, said: str) -> str | None:
+        return self.host.small(["podman", "exec", "-i", core, "python", "-c", script], said)
+
+    def when_prepared(self) -> int:
+        try:
+            return (self.dir / up.PREPARED).stat().st_mtime_ns
+        except OSError:
+            return 0
+
+    def newer_code(self) -> bool:
+        """Whether this folder has other scripts than this program runs, and somebody has prepared a version with
+        them. Without that a `git pull` may be going on."""
+        here, ready = code_here(), up.kept(self.dir / up.PREPARED).get("along")
+        return here != LOADED and isinstance(ready, dict) and all(ready.get(n) == v for n, v in here.items())
+
+    def save(self) -> bool:
+        try:
+            up.keep(self.dir / ASKED, self.mem)
+            return True
+        except OSError as exc:
+            self.say(f"{self.dir / ASKED} could not be written ({exc.strerror}), so nothing is done for the dashboard.",
+                     once=True)
+            return False
+
+    def free_from(self, kind: str) -> datetime | None:
+        """When the next of this kind may begin; None: now. A time ahead of the clock was written by a clock that was
+        wrong, and counts from now on."""
+        now = self.host.now()
+        try:
+            last = datetime.strptime(self.mem.get("began", {})[kind], STAMP).replace(tzinfo=timezone.utc)
+        except (ValueError, KeyError, TypeError):
+            return None
+        if last > now:
+            self.mem["began"][kind], last = now.strftime(STAMP), now
+        free = last + timedelta(seconds=APART_S[kind])
+        return free if free > now else None
+
+    def offered(self, found: list[dict]) -> dict | None:
+        """The prepared version, with what speaks against it now, if anything."""
+        ready = up.kept(self.dir / up.PREPARED)
+        runs = {c["image_id"] for c in found if c["service"] in up.USING}
+        if ready.get("root") != str(ROOT) or runs == {ready.get("image_id")}:
+            return None
+        try:
+            env = si.pairs(self.env_file.read_text())
+        except (OSError, ValueError):
+            env = {}
+        why = "changed" if up.along(ROOT, env) != ready.get("along") else \
+            "other_version" if runs != {ready.get("from")} else \
+            "image_gone" if self.eyes.image_id(str(ready.get("image"))) != ready.get("image_id") else None
+        return ready | {"why": why}
+
+    def way_back(self, found: list[dict]) -> dict | None:
+        """The last upgrade made through the dashboard, while its version runs and it can be undone there."""
+        last = self.mem.get("upgrade")
+        if not isinstance(last, dict) or {c["image_id"] for c in found if c["service"] in up.USING} != {
+                last["image_id"]}:
+            return None
+        until = datetime.strptime(last["at"], STAMP).replace(tzinfo=timezone.utc) + timedelta(days=BACK_DAYS)
+        return last | {"until": until.strftime(STAMP)} if self.host.now() < until else None
+
+    def report(self, found: list[dict]) -> dict:
+        """What the dashboard shows. No path, no name of a file, and nothing that was read from the database."""
+        ready, back, doing = self.offered(found), self.way_back(found), self.mem.get("doing")
+        free = {k: self.free_from(k) for k in APART_S}
+        return {"v": 1, "at": self.host.now().strftime(STAMP), "project": self.project,
+                "person": up.journal(self.dir).get("stage") == "person",
+                "doing": {k: doing[k] for k in ("id", "action")} if doing else None,
+                "offer": {"id": ready["offer"], "version": ready["version"], "why": ready["why"]} if ready else None,
+                "back": {"id": back["id"], "version": back["version"], "until": back["until"]} if back else None,
+                "free_from": {k: v.strftime(STAMP) if v else None for k, v in free.items()},
+                "backups": backups_of(self.to, self.project), "most": MAX_BACKUPS, "last": self.mem.get("last")}
+
+    def answer(self, asked: dict, found: list[dict], settled: bool, core: str) -> None:
+        done = self.mem.get("handled", [])
+        if asked["id"] in done:
+            return
+        with self.alone() as free:
+            if not free:  # somebody works at the terminal: it waits, until it is too old
+                return
+        action, ready, back = asked["action"], self.offered(found), self.way_back(found)
+        kind = "backup" if action == "backup" else "change"
+        why = "unfinished" if not settled else "limit" if self.free_from(kind) else None
+        if not why and action == "upgrade":
+            why = "target" if not ready or asked["target"] != ready["offer"] else ready["why"]
+        elif not why and action == "back":
+            why = "target" if not back or asked["target"] != back["id"] else None
+        doing = {"id": asked["id"], "action": action, "target": asked["target"]}
+        self.mem["handled"] = [*done, asked["id"]][-200:]  # a request is too old long before it falls out of this
+        if why:
+            self.finish(doing, "refused", why)
+            return
+        if action == "upgrade":
+            doing |= {k: ready[k] for k in ("image", "image_id", "from", "along")}
+        elif action == "back":
+            doing |= {"backup": back["backup"], "from": back["image_id"], "image_id": back["from"],
+                      "along": back["along"]}
+        before = dict(self.mem.get("began", {}))
+        self.mem["began"] = before | {kind: self.host.now().strftime(STAMP)}
+        self.mem["doing"] = doing
+        if not self.save():  # or it could be done again and again
+            self.mem.pop("doing")
+            self.mem["began"], self.mem["handled"] = before, done
+            return
+        self.say(f"Asked for in the dashboard: {action} ({asked['id']}).")
+        self.talk(core, TALK, json.dumps(self.report(found)))
+        work = self.carry_out(doing)
+        if up.unfinished(up.journal(self.dir)) and work.signals.came:
+            return  # a shutdown: `resumed` tells how it ended
+        if work.cause and not work.touched:
+            self.mem["began"] = before  # nothing was stopped, so it need not wait
+        self.finish(doing, *self.outcome(work), str(work.made))
+
+    @staticmethod
+    def outcome(work: Careful) -> tuple[str, str | None]:
+        if work.status == 0:
+            return "done", None
+        if work.status == 3:
+            return "needs_person", work.cause or "failed"
+        if work.cause:
+            return "refused", work.cause
+        if work.went_back and work.task == "upgrade":
+            return "went_back", "unhealthy"
+        return "not_done", "interrupted" if work.signals.came else "failed"
+
+    def carry_out(self, doing: dict) -> Careful:
+        """All of the command comes from the notes of this program and of `prepare`."""
+        action = doing["action"]
+        args = {"backup": ("backup", "--to", str(self.to)),
+                "upgrade": ("upgrade", "--image", doing.get("image"), "--to", str(self.to)),
+                "back": ("rollback", doing.get("backup"))}[action]
+        return self.upkeep(*args, by=doing["id"], kind=Careful, task=action, want=doing | {"to": self.to})
+
+    def finish(self, doing: dict, result: str, reason: str | None, backup: str = "") -> None:
+        action, now = doing["action"], self.host.now().strftime(STAMP)
+        self.mem.pop("doing", None)
+        self.mem["last"] = {"id": doing["id"], "action": action, "result": result, "reason": reason, "at": now}
+        if result == "done" and action == "upgrade":
+            self.mem["upgrade"] = {"id": doing["id"], "at": now, "backup": backup, "along": doing["along"],
+                                   "version": self.eyes.image_version(doing["from"]) or "unknown",
+                                   "from": doing["from"], "image_id": doing["image_id"]}
+        elif result == "done" and action == "back":
+            self.mem["upgrade"] = None
+        said = self.mem.get("refusals") or [now[:10], 0]
+        if said[0] != now[:10]:
+            said = [now[:10], 0]
+        said[1] += result == "refused"
+        self.mem["refusals"] = said
+        if result != "refused" or said[1] <= REFUSALS:
+            self.say(f"{action} ({doing['id']}): {result}" + f", {reason}" * bool(reason) + ".")
+            self.mem["to_record"] = [*self.mem.get("to_record", []), {
+                "request": doing["id"], "action": action, "result": result, "reason": reason}][-REFUSALS:]
+        self.save()
+
+    def resumed(self, found: list[dict]) -> bool:
+        """This program ended while it did something, and `settled` has mended what that left. How did it end?"""
+        doing, note = self.mem["doing"], up.journal(self.dir)
+        begun = note.get("by") == doing["id"]
+        if begun and note["stage"] == "person":
+            self.finish(doing, "needs_person", "interrupted")
+            return True
+        if up.unfinished(note):
+            return False
+        runs = {c["image_id"] for c in found if c["service"] in up.USING}
+        if doing["action"] == "backup":
+            fine = begun and note.get("status") == 0
+        else:
+            fine = runs == {doing["image_id"]}
+        back = doing["action"] == "upgrade" and begun and "backup" in note
+        self.finish(doing, "done" if fine else "went_back" if back else "not_done", None if fine else "interrupted",
+                    str(note.get("backup")))
+        return True
+
+    def record(self, core: str) -> None:
+        """Into the audit log. What cannot be written there now waits; the log on this machine has it already."""
+        while waiting := self.mem.get("to_record"):
+            if "written" not in (self.talk(core, RECORD, json.dumps(waiting[0])) or ""):
+                return
+            self.mem["to_record"] = waiting[1:]
+            self.save()
 
     # -- the loop ---------------------------------------------------------------------------------------
     def end(self, *_) -> None:
@@ -396,7 +792,13 @@ def search_path() -> str:
     return ":".join(dict.fromkeys(d for d in os.environ.get("PATH", os.defpath).split(":") if d.startswith("/")))
 
 
-def install(host: Host, out, project: str, env_file: Path) -> int:
+def tell(host: Host, work: up.Upkeep, text: str) -> None:
+    for c in work.containers("core"):
+        if c["running"]:
+            host.small(["podman", "exec", "-i", c["id"], "python", "-c", TALK], text)
+
+
+def install(host: Host, out, project: str, env_file: Path, updates: bool | None = None, to: Path | None = None) -> int:
     work = up.Upkeep(host, out, project=project, env_file=env_file, root=ROOT)
     path, notes = unit_path(host, project), up.state_dir(host, project)
     with work.alone(work.env_file):  # the helper that runs does nothing meanwhile
@@ -404,7 +806,9 @@ def install(host: Host, out, project: str, env_file: Path) -> int:
         if path.exists() and not path.read_text().startswith(MARK):
             raise up.Stop(f"{path} is there and was not written by this script. Look at it first. Nothing was changed.")
         systemctl(host, "show-environment")
-        note = up.journal(notes)
+        note, conf = up.journal(notes), up.kept(notes / up.HELPER)
+        updates = conf.get("updates") is True if updates is None else updates
+        to = str(to.absolute()) if to else conf.get("to", str(ROOT / "backups"))
         if up.unfinished(note):
             if set(work.well) != set(up.USING):
                 raise up.Stop("An upgrade or a way back did not end, and the server is not healthy. "
@@ -418,7 +822,9 @@ def install(host: Host, out, project: str, env_file: Path) -> int:
         up.keep(notes / RUNNING, {"boot": host.boot(), "wanted": running, "seen": running, "starting": False})
         if note:
             up.keep(notes / up.JOURNAL, note | {"stage": "ended"})
-        up.keep(notes / up.HELPER, {"root": str(ROOT), "env_file": str(work.env_file)})
+        up.keep(notes / up.HELPER, {"root": str(ROOT), "env_file": str(work.env_file), "updates": updates, "to": to})
+        if not updates:
+            tell(host, work, "null")  # or the dashboard would wait for it for some minutes
         path.parent.mkdir(parents=True, exist_ok=True)
         si.init_secrets.replace(path, text.encode(), 0o644)
         systemctl(host, "daemon-reload")
@@ -426,6 +832,13 @@ def install(host: Host, out, project: str, env_file: Path) -> int:
         systemctl(host, "restart", path.name)
     work.say(f"Installed: {path.name}. After a reboot it starts what runs now or later: "
              + (", ".join(running) or "nothing yet, because the server is stopped") + ".")
+    if updates:
+        work.say("An admin can now ask for three things in the dashboard: a backup, the switch to a version that was "
+                 "prepared here (python3 scripts/server_upkeep.py prepare" + work.same_flags() + "), and the way back. "
+                 f"The backups are in {to}, and nobody deletes them but you. To end that: install --no-updates")
+    else:
+        work.say("The dashboard cannot ask it for anything. For that: python3 scripts/server_helper.py install "
+                 "--updates" + work.same_flags())
     old = path.with_name("signalweave-server.service")
     if old.exists():
         work.say(f"ATTENTION: {old} is there too, perhaps made from the example of an older guide. Both would start "
@@ -455,6 +868,8 @@ def remove(host: Host, out, project: str) -> int:
             path.unlink()
             systemctl(host, "daemon-reload")
         (notes / up.HELPER).unlink(missing_ok=True)
+        with contextlib.suppress(up.Stop):
+            tell(host, work, "null")
         note = up.journal(notes)
     work.say("The helper is removed. The server runs on, and does not start by itself after a reboot.")
     if up.unfinished(note):
@@ -479,6 +894,9 @@ def status(host: Host, out, project: str) -> int:
             ("without a sign-in", "yes" if host.linger() else
              f"no. An administrator has to run: sudo loginctl enable-linger {account()}"),
             ("after a reboot starts", ", ".join(sorted(names(ran.get("wanted")))) or "nothing: all of it was stopped"),
+            ("the dashboard", "can ask for a backup, an upgrade and the way back" if conf.get("updates") is True else
+             "cannot ask for anything (install --updates)"),
+            ("prepared", str(up.kept(notes / up.PREPARED).get("version", "nothing"))),
             ("last command", {"ended": "ended", "person": "DID NOT END WELL, somebody has to look",
                               "stopped": "runs, or was cut off", "switching": "runs, or was cut off"}.get(
                                   note.get("stage"), "none yet")),
@@ -514,6 +932,9 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     add = sub.add_parser("install", parents=[common], help="start the server after a reboot; again: with new choices")
     add.add_argument("--env-file", type=Path, default=ROOT / "signalweave.env",
                      help="the settings file that init wrote (default ./signalweave.env)")
+    add.add_argument("--updates", action=argparse.BooleanOptionalAction, default=None, help="whether an admin can ask "
+                     "for a backup, a prepared version and the way back in the dashboard (default: as before, or no)")
+    add.add_argument("--to", type=Path, metavar="DIR", help="where the backups of those are made (default ./backups)")
     for name, text in (("remove", "take it away again"), ("status", "whether it works, and what it would start"),
                        ("run", "what the unit runs")):
         sub.add_parser(name, parents=[common], help=text)
@@ -528,7 +949,7 @@ def main(argv: list[str] | None = None, host: Host | None = None, out=None) -> i
     before = os.umask(0o077)
     try:
         if a.action == "install":
-            return install(host, out, a.project, a.env_file)
+            return install(host, out, a.project, a.env_file, a.updates, a.to)
         return {"remove": remove, "status": status, "run": run}[a.action](host, out, a.project)
     except (up.Stop, si.Unclear, OSError) as exc:
         out.write(f"{exc}\n")

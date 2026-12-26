@@ -1,5 +1,6 @@
-"""scripts/server_helper.py with a faked podman and a faked systemd: the start after a reboot, and a power cut at every
-step of a command of server_upkeep.py. No unit is installed and no container is touched."""
+"""scripts/server_helper.py with a faked podman and a faked systemd: the start after a reboot, and going back
+first if a command of server_upkeep.py was cut off (at each step: test_server_power_cuts.py). No unit is installed
+and no container is touched."""
 import io
 import json
 import os
@@ -23,6 +24,7 @@ from test_server_upkeep import (  # noqa: E402, F401 - two are fixtures
     do,
     image_in_use,
     no_real_fsync,
+    python,
     quick,
     ready,
     su,
@@ -67,6 +69,22 @@ class Machine(Quick):
                 for s in self.needs.get(ident.rpartition("-")[0], ()):
                     self.services[s]["running"] = True
         return got
+
+    def box(self, cmd):
+        return (0, "0\n") if su.STEPS_LOST in cmd or su.LIMITS_LOST in cmd else super().box(cmd)
+
+    def small(self, cmd, said, timeout=90, most=20_000):
+        """`podman exec` in core's container: the script runs for real, on the database in the volume."""
+        self.tick()
+        self.argv.append(cmd)
+        assert cmd[:3] == ["podman", "exec", "-i"] and cmd[4:6] == ["python", "-c"] and len(cmd) == 7
+        assert self.container(cmd[3])["running"]
+        if "small" in self.fail:
+            return self.fail["small"](self)
+        script = cmd[6].replace("/data/", f"{self.volume}/")
+        code, text = python(["-c", f"import io, sys\nsys.stdin = io.StringIO({said!r})\n{script}"])
+        self.tick()
+        return text if code == 0 else None
 
     def power(self):
         """It goes, and comes back."""
@@ -393,72 +411,8 @@ def test_the_log_begins_anew_before_it_is_large(server, monkeypatch):
 
 # ------------------------------------------------------------------------- a power cut in the middle of a command
 
-def cut_at_every_step(tmp_path, base, prepare, args, full=True):
-    """(host, whether it was cut) as the disk and podman's own notes are after the power went at each step in turn."""
-    for at in range(1, 1000):
-        h = machine(tmp_path / f"run {at}", base, full)
-        assert cli(h, "install")[0] == 0
-        prepare(h)
-        turns(h, 1)
-        h.cut, h.at = at, 0
-        h.step = 0
-        pid = os.fork()
-        if not pid:
-            try:
-                do(h, *args(h))
-            finally:
-                os._exit(0)
-        code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
-        if not code:
-            assert at > 40, "the steps are not counted"
-            return
-        assert code == 9
-        with open(h.tmp / "at the cut", "rb") as f:
-            vars(h).update(pickle.load(f))
-        h.cut = 0
-        h.power()
-        yield h
-    raise AssertionError("it never ends")
-
-
 def upgrade(h):
     return "upgrade", "--image", NEW, "--to", h.tmp / "backups"
-
-
-@pytest.mark.parametrize("fails", [False, True])
-def test_a_power_cut_at_any_step_of_an_upgrade(tmp_path, base, fails):
-    """After the start of the machine one version runs, the one before the upgrade, and the settings name it."""
-    def prepare(h):
-        h.images[NEW] = (*h.images[NEW][:2], not fails, None)
-        h.refuses = fails
-    ways = set()
-    for h in cut_at_every_step(tmp_path, base, prepare, upgrade):
-        stage = state(h, "upkeep.json").get("stage")
-        turns(h, 4)
-        assert image_in_use(h) == OLD and "edge" in h.services, log(h)
-        assert state(h, "upkeep.json").get("stage") in (None, "ended")
-        assert ("Going back" in log(h)) == (stage == "switching")
-        ways.add(stage)
-    assert ways >= {None, "stopped", "switching"}
-
-
-def test_a_power_cut_at_any_step_of_a_way_back(tmp_path, base):
-    def prepare(h):
-        assert do(h, *upgrade(h))[0] == 0
-        h.clock += 5
-    ran = []
-    for h in cut_at_every_step(tmp_path, base, prepare, lambda h: ("rollback", backups(h)[0])):
-        begun = state(h, "upkeep.json")["stage"] == "switching"
-        turns(h, 4)
-        ran.append(image_in_use(h))
-        assert ran[-1] == (OLD if begun else NEW), log(h)
-    assert set(ran) == {OLD, NEW}
-
-
-def test_a_power_cut_at_any_step_of_a_backup(tmp_path, base):
-    for h in cut_at_every_step(tmp_path, base, lambda h: None, lambda h: ("backup", "--to", h.tmp / "backups")):
-        turns(h, 4)
-        assert image_in_use(h) == OLD and not [a for a in h.argv if a[0] == "podman-compose"], log(h)
 
 
 def halfway(h):

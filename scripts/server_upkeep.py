@@ -7,6 +7,8 @@
     python3 scripts/server_upkeep.py upgrade                    # backup, build this source tree, switch, check;
                                                                # goes back by itself if the new version is not healthy
     python3 scripts/server_upkeep.py rollback backups/<name>    # the version that ran when an upgrade made this backup
+    python3 scripts/server_upkeep.py prepare                    # build this source tree and change nothing: the
+                                                               # dashboard can switch to it (server_helper.py install)
 
 Without internet, `upgrade --bundle DIR` and `restore --bundle DIR` take the images from a folder that offline_bundle.py
 made (experimental, docs/INSTALL.md). The source tree has to be in the version of that bundle before.
@@ -36,6 +38,7 @@ import hashlib
 import json
 import os
 import re
+import secrets as random_names
 import shlex
 import shutil
 import signal
@@ -67,8 +70,8 @@ BROKER_NAME = re.compile(re.escape(LOCAL_BROKER) + "([0-9a-f]{12})")
 FROM_COMMIT = re.compile(r"([0-9A-Za-z.]{1,20}-([0-9a-f]{12,40}))(?:-\w+)?")  # a version; the end: of a changed tree
 NOT_RUN = 125                  # podman's exit status when the container did not start
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
-# For a server with a helper (server_helper.py, ADR-0042), in `state_dir`: that there is one, and how far a command got
-HELPER, JOURNAL = "helper.json", "upkeep.json"
+# For a server with a helper (server_helper.py, ADR-0043), in `state_dir`: that there is one, and how far a command got
+HELPER, JOURNAL, PREPARED = "helper.json", "upkeep.json", "prepared.json"
 WRITTEN = (si.IMAGE_KEY, si.BROKER_KEY, si.PULL_KEY)  # the settings that these commands themselves write
 # What an upgrade or a way back takes from this folder beside the image. The helper refuses if it is not as it was
 GOES_ALONG = ("compose.secure.yml", "infrastructure/docker/mosquitto.secure.conf", "infrastructure/docker/edge.toml",
@@ -1086,6 +1089,8 @@ class Upkeep:
         manifest = {"format": FORMAT, "created": self.stamp, "project": self.project, "image": image,
                     "image_id": ident, "schema": info["schema"], "profile": profile,
                     "version": version, "broker": broker, "paths": paths_in_secrets(env, self.root)}
+        if self.by:  # the helper counts its own, because nobody looks when the dashboard makes one
+            manifest["by"] = "helper"
         complete = stopped = False
         try:
             def keep_files():
@@ -1445,6 +1450,42 @@ class Upkeep:
         elif result[0] == 0 and (hint := self.not_running()):
             self.say(hint)
         return result[0]
+
+    def make_ready(self) -> int:
+        """Build the image of this source tree beside the server that runs, look at it, and note its id with the
+        checksums of what an upgrade takes from this folder. That is all that the dashboard can switch to."""
+        env, secrets = self.an_install()
+        with self.alone(secrets):
+            if env.get(si.PULL_KEY) == "never":
+                raise Stop(f"{BUNDLED} The dashboard cannot switch such a server yet. With the bundle of the new "
+                           "version: `upgrade --bundle DIR`. Nothing was changed.")
+            self.say(f"Preparing a version for the project {self.project}:")
+            new = self.chosen(self.build())
+            _, old_id = self.current_image(env)
+            if self.dry:
+                self.say("Dry run: nothing was changed.")
+                return 0
+            ident, version = self.image_id(new), self.image_version(new)
+            if ident == old_id:
+                self.say(f"The server already runs {new}. Nothing was prepared.")
+                return 0
+            self.not_backwards(new, old_id)
+            if not self.probe(new)["tool"]:
+                raise Stop(f"{new} has no snapshot tool, so it is no version that can be prepared.")
+            if not env.get(si.BROKER_KEY):  # a click downloads nothing
+                self.have_broker("`upgrade --bundle` with the folder of the bundle of this version.")
+            note = {"image": new, "image_id": ident, "version": version, "from": old_id, "root": str(self.root),
+                    "along": along(self.root, env)}
+            before = kept(self.notes / PREPARED)
+            if {k: before.get(k) for k in note} != note:
+                self.notes.mkdir(mode=0o700, parents=True, exist_ok=True)
+                keep(self.notes / PREPARED, note | {"offer": random_names.token_hex(16), "made": self.stamp})
+        self.say(f"\nPrepared: version {version}, as {new}. The server runs on as it was.\n  If this folder or the "
+                 "settings file is changed before the switch, prepare it again.\n  To switch: " + (
+                     "Admin, Server, in the dashboard." if kept(self.notes / HELPER).get("updates") is True else
+                     f"python3 scripts/server_upkeep.py upgrade --image {new}{self.same_flags()}\n  To do that in the "
+                     f"dashboard: python3 scripts/server_helper.py install --updates{self.same_flags()}"))
+        return 0
 
     def set_image(self, image: str) -> None:
         """If this raises, the file is as it was. Going back puts the very file back, if nobody changed it since."""
@@ -2313,6 +2354,8 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     which.add_argument("--image", help="use this image, which is already on this machine, and build nothing")
     which.add_argument("--bundle", type=Path, metavar="DIR", help="without internet: take the server and the broker "
                        "from this folder, which offline_bundle.py made, in the version of this source (experimental)")
+    sub.add_parser("prepare", parents=[common], help="build this version and change nothing, so that the dashboard can "
+                                                      "switch to it")
     back = sub.add_parser("rollback", parents=[common], help="run the version of an upgrade's backup again")
     back.add_argument("backup", type=Path)
     res = sub.add_parser("restore", parents=[common], help="put a backup into a new project")
@@ -2373,6 +2416,8 @@ def act(work: Upkeep, a: argparse.Namespace) -> int:
         return work.upgrade(a.to, a.image, a.bundle)
     if a.action == "rollback":
         return work.rollback(a.backup)
+    if a.action == "prepare":
+        return work.make_ready()
     # the line that says that the address was chosen, or a certificate reissue would go by the default route
     moved = {"SW_API_BIND": a.bind, "SW_MQTT_BIND": a.bind, si.CHOSEN: a.bind, "SW_API_PORT": a.api_port,
              "SW_MQTT_PORT": a.mqtt_port}
