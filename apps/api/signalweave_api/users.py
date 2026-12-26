@@ -1,6 +1,7 @@
 """Manage local accounts: python -m signalweave_api.users add NAME --role admin
 The password is prompted for, or read from stdin when it is not a terminal. For a name that exists this is a new
-password, and the role stays unless --role is given.
+password, and the role stays unless --role is given. With --given the person has to choose another at the next sign-in.
+What may be done is the same as in the dashboard (accounts.py, ADR-0042); `delete NAME` deletes an account.
 `tokens` lists the API tokens, `revoke-token ID` ends one.
 `second-step-off NAME` lets somebody in again who lost the phone, `second-step-rule nobody` stops asking for a second
 step, and `second-steps` lists who has one.
@@ -15,8 +16,10 @@ import sqlite3
 import sys
 from datetime import datetime, timezone
 
+from . import names
+from .accounts import Accounts
 from .auth import EVERYWHERE, ROLES, AuthStore
-from .places import Limits, NotShown, Place, a_role, records
+from .places import Limits, NotShown, Place, Records, a_role, records
 from .secondstep import RULES, SecondStep
 from .tokens import Tokens
 
@@ -137,6 +140,8 @@ def run() -> None:
                         help="for `places`; may be given more than once")
     ap.add_argument("--limited", action="store_true", help="for `add` and `places`: a viewer that sees only places it "
                                                            "is given, none at first")
+    ap.add_argument("--given", action="store_true", help="for `add`: somebody else knows the password, so the person "
+                                                         "has to choose another at the next sign-in")
     ap.add_argument("--unlimited", action="store_true", help="for `places`: it sees all that viewers see")
     ap.add_argument("--db", default=os.environ.get("SW_AUTH_DB", "/data/auth.db"))
     ap.add_argument("--core-db", default=os.environ.get("SW_DB_PATH", "/data/core.db"), help="for the audit record")
@@ -145,6 +150,8 @@ def run() -> None:
         ap.error(f"{a.action} needs a name or an id")
     if a.action != "places" and (a.add or a.remove or a.unlimited or a.limited and a.action != "add"):
         ap.error("--add, --remove, --limited and --unlimited are for `places`")
+    if a.given and a.action != "add":
+        ap.error("--given is for `add`")
     store = AuthStore(a.db)
     if a.action == "places":
         change_places(store, a)
@@ -179,30 +186,32 @@ def run() -> None:
               recorded(a.core_db, ("auth.second_step_rule", {"rule": a.name})))
         return
     if a.action == "delete":
-        if store.password_of(a.name) is None:
-            sys.exit("there is no account of this name")
-        store.delete_user(a.name)
-        print(f"{a.name} is deleted.", recorded(a.core_db, ("account.deleted", {"user": a.name})))
+        done: Records = []
+        try:
+            Accounts(store).delete(a.name, record=done.extend)
+        except ValueError as exc:
+            sys.exit(str(exc))
+        print(f"{a.name} is deleted.", recorded(a.core_db, *done))
         return
-    before = user_of(store, a.name) or {}
-    if not before and a.name.startswith("-"):  # one that is there still gets its password
-        sys.exit("a new name must not begin with -: this command would take it for an option")
+    was, done = (user_of(store, a.name) or {}).get("role"), []
+    if not was and not names.allowed(a.name):  # one that is there still gets its password
+        sys.exit(names.RULE)
     password = getpass.getpass() if sys.stdin.isatty() else sys.stdin.readline().rstrip("\n")
-    was = before.get("role")
-    role = a.role or was or "viewer"
+    how = {"limited": a.limited, "given": a.given, "record": done.extend}
     try:
-        store.set_user(a.name, password, role, limited=a.limited)
+        if was:
+            Accounts(store).password(a.name, password, role=a.role, **how)
+        else:
+            Accounts(store).make(a.name, password, a.role or "viewer", alike=True, **how)
     except ValueError as exc:
         sys.exit(str(exc))
-    given, changed = store.places_of(a.name), was not in (None, role)
-    made = [("account.role" if changed else "account.password" if was else "account.added", {
-        "user": a.name, "role": role, **({"was": was} if changed else {}),
-        **({"limited": True} if a.limited and not was else {})})]
-    if a.limited and was and "places" not in before:
-        made.append(("account.limited", {"user": a.name}))
+    role, given, changed = done[0][1]["role"], store.places_of(a.name), done[0][1].get("was")
     print(f"{'New password for' if was else 'New account'} {a.name}, role {role}"
-          f"{f' (was {was})' if changed else ''}"
-          f"{'' if given == EVERYWHERE else ', sees only the places it is given'}.", recorded(a.core_db, *made))
+          f"{f' (was {changed})' if changed else ''}"
+          f"{'' if given == EVERYWHERE else ', sees only the places it is given'}.", recorded(a.core_db, *done))
+    with store._db() as db:
+        if not was and (other := names.like(db, a.name)):
+            print(f"There is also an account {other}: one could be taken for the other.")
     if given and given != EVERYWHERE:
         print("It has these, from before. Take away what this person is not to see:", *lines(given), sep="\n")
 

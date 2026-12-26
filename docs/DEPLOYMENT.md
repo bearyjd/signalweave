@@ -534,7 +534,7 @@ After the password the page asks for a code from an authenticator app on the pho
 - An admin can ask it of `admins` or `everyone` (Admin, **Sign-in**). Before you do: turn on your own, sign in with it once, have the recovery codes on paper, and
   see that the server's clock is set by NTP (`timedatectl`). Password-only sessions of those concerned end at once.
 - The server's clock and the phone's may differ by about half a minute. Recovery codes do not depend on a clock.
-- 5 wrong codes in 5 minutes, or 20 in a day, stop the app's codes of that account for that time. A recovery code still works, and a new password set on the server ends it.
+- 5 wrong codes in 5 minutes, or 20 in a day, stop the app's codes of that account for that time. A recovery code still works, and a new password from an admin ends it.
 - API tokens go on when a second step is turned on. Look through the list then, and revoke what you do not know.
 - The audit log has "Right password, and a code was asked for" with the account and the address: once a day for each address, at most 5 addresses. Your own sign-ins make it too. From an
   address that you do not know, with no "Signed in" after it, it means that somebody has the password.
@@ -563,7 +563,7 @@ podman exec signalweave_api_1 python -m signalweave_api.users second-step-rule n
 The last one is for a server whose clock is wrong and cannot be put right now, while the rule keeps out everybody who has none. The audit log gets a record of both, or the command says that it
 could not. If the disk is full, make room first: turning it off has to write too. If the command says that the accounts cannot be written, nothing was changed.
 
-A new password for an account that exists. It keeps the role, and it does **not** remove the second step:
+A new password for an account that exists: another admin gives it in the dashboard ([Accounts and passwords](#accounts-and-passwords-experimental)), or on the server. It keeps the role, and it does **not** remove the second step:
 
 ```sh
 podman exec -it signalweave_api_1 python -m signalweave_api.users add NAME
@@ -575,14 +575,49 @@ signed out. Do both, in this order: the new password above, then `second-step-of
 **After a stolen backup or accounts file** a new password is not enough: the file has the keys of the apps. For everybody a new password, and **Change to another phone** or
 `second-step-off`.
 
+## Accounts and passwords (experimental)
+Everybody changes their own password in the dashboard: **Your sign-in**, **Change your password**. The other devices are signed out. An admin does the rest under **Admin, Sign-in and accounts** (ADR-0042): **New account...**, and beside
+each other account **Change...** with a new password, another role, *Sign out everywhere* and *Delete*. Each asks for the admin's own password, and a code if there is a second step, and is in the audit log with who did it, for whom and from where. No password is.
+
+- **A password that an admin gives is good for one sign-in**: the page then asks the person for one of their own, which the admin does not know. Until then the list says "Has not chosen a password yet". Give it only to that person. Whoever uses it first has the account.
+- A new password keeps the role, the places and the second step, and signs the account out. If the phone is lost too, press **Reset** as well.
+- Nobody can delete, demote or sign out the own account there: so one admin is always left. Another admin does it. The command refuses to delete or demote the last admin who can sign in.
+- Another role keeps the password and signs the account out. A viewer that sees only some places gets another role only after **Places...**, *Let it see everything*.
+- API tokens end when the admin who made them gets a new password (also by their own change), another role, or is deleted. *Sign out everywhere* does not end them.
+- New names have up to 64 Latin letters, digits, spaces and `. _ @ ' + -`. One that could be taken for a name that is there (`Ann` and `ann`, `bill` and `bi11`) is refused. Accounts from before keep their names.
+- If an answer was lost, look at the list. Trying again does nothing twice: it says that the account was changed since.
+- While the audit log cannot be written (a full disk), nothing of this is done. The command then still works, and says that there is no record.
+
+The same on the server, by the same rules, also when nobody can sign in (the container's name may differ: `podman ps`):
+
+```sh
+podman exec -it signalweave_api_1 python -m signalweave_api.users add NAME --role admin   # a new account, or a new password and this role
+podman exec -it signalweave_api_1 python -m signalweave_api.users add NAME --given        # the same, and the person has to choose another at the next sign-in
+podman exec signalweave_api_1 python -m signalweave_api.users delete NAME
+```
+
+Without `--given` the password you type counts as the person's own. An older version does not know given passwords: while one runs after a rollback, such a password signs in as any other. After the next upgrade the page asks for another one again.
+
+### After an admin's password was stolen
+Whoever has it (and a code, if that admin has a second step) can make other admins, and that outlives a new password. So, in this order:
+
+1. Give that admin a new password: another admin in the dashboard, or `users add NAME` on the server if nobody can sign in. That ends the sessions and the tokens of the account. If the account has a second step that you did not turn on, or the phone is gone too, reset it. If not, turn one on now.
+2. Look through **Admin, Sign-in and accounts** for names that nobody knows, admins and operators who should not be, and viewers that lost their limit. In the audit log look for `account.added`, `account.role`, `account.password`, `account.unlimited`, `account.places` and
+   `auth.second_step_reset` by that admin, back to the day on which it may have begun ("Show the records as they are stored" has the names and addresses).
+3. Delete the accounts that nobody knows, put roles and places right, and give a new password to everybody whose password that admin's account changed: whoever chose one there may not be that person.
+4. Revoke API tokens that nobody knows, and look at the rule for the second step, at where alerts are sent, and at the settings sent to nodes.
+5. Ask every other admin for a new password if the thief may have seen more than one.
+
+A thief who also has the server, or a backup, has more than that: then see "After a stolen backup" above.
+
 ## Accounts that see only some places (experimental)
 A viewer can be limited to the zones and lines that you give it (ADR-0041). It then has Overview, Activity with the report, and History, all made only of what was seen in these places, and its own sign-in. It has
 nothing else: no alerts, list of problems, sensors, radio, weather, picture or export.
 
 An admin does it in the dashboard: **Admin, Sign-in, Places...** beside a viewer. The window lists the zones and lines by camera, with those that the account has and that are not there now, and says how many were given to nobody. *Tick all of
 this camera* gives those of now: a zone drawn later is not among them. It asks for your password, and a code if you have a second step. If another admin changed the account since you opened the window, nothing is written and you are told to look again.
-*Let it see everything* takes the limit away, from a viewer only. *New account that sees only some places* makes a viewer that is limited from its first moment; other accounts, new passwords and roles are for the command.
-**After an admin's password was stolen**, look at the account list and at `account.added` and `account.unlimited` in the audit log for names that nobody knows, and end those with `users delete NAME`: an account made here stays when that admin gets a new password.
+*Let it see everything* takes the limit away, from a viewer only. *New account that sees only some places* makes a viewer that is limited from its first moment, and that chooses its own password at the first sign-in.
+After an admin's password was stolen: [what to do](#after-an-admins-password-was-stolen).
 
 The same on the server, by the same rules (the container's name may differ: `podman ps`):
 

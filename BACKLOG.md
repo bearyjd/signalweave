@@ -785,6 +785,10 @@
   keep the prefix.
 - [x] Account changes made with the command (added, deleted, password, role, limited, places, unlimited) are in the audit log (`account.*`), if it can
   reach the events database. A restored accounts file is still compared by hand (docs/PI-OPERATIONS.md): an older version records none.
+- [x] Accounts, roles and passwords in the dashboard, and one's own password (ADR-0042, experimental): `accounts.py`, `names.py`, `static/people.js`, `tests/test_accounts.py`; the browser part is `manage_accounts` in `tests/dashboard_smoke.py`.
+- [ ] The same with a real phone, a password manager (three password fields in one form) and a screen reader.
+- [ ] An account that was given a password and never used can wait for ever. Decide whether a given password ends after some days.
+- [ ] *Sign out everywhere* by an admin needs the audit log. If the disk is full, only `users add NAME` ends the sessions of somebody else.
 - [ ] Accounts limited to places (ADR-0041): alerts and tokens by place when somebody asks. The dialog for the admin and the
   warning in the zone editor before a given name is used again are built. PostgreSQL: tests exist, see the pull request for what was run.
 - [ ] `needs_detector` in `/api/summary` looks at all cameras, also those that show a viewer no zone. To see it: one camera whose `sensor.adapter`

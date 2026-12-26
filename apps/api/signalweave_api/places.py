@@ -11,6 +11,7 @@ from collections.abc import Callable, Container, Iterable
 
 from signalweave_events.privacy import redact
 
+from . import names
 from .auth import EVERYWHERE, GIVEN, LIMITED, LOST, SHUT, AuthStore, forget_limit, seal
 
 Place = tuple[str, str, str]  # (node, sensor, zone or line), as `AlertRules.zones_shown` has them
@@ -73,10 +74,20 @@ def _trouble(name: str, role: str, lost: int) -> str:
             f"`places {typed} --unlimited` lets it in with the password it has now.")
 
 
-def _same(db: sqlite3.Connection, name: str, seen: str | None) -> None:
+def same(db: sqlite3.Connection, name: str, seen: str | None) -> None:
     row = db.execute(f"{ACCOUNT} WHERE name=?", (name,)).fetchone()
     if seen is not None and not (row and _account(row)["seen"] == seen):
         raise Changed
+
+
+def new_name(db: sqlite3.Connection, name: str, *, alike: bool = False) -> None:
+    """ValueError if no account can be made under this name. `alike`: one may be there that looks the same."""
+    if not names.allowed(name):
+        raise ValueError(names.RULE)
+    if db.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone():
+        raise ValueError("there is an account of this name")
+    if not alike and (other := names.like(db, name)):
+        raise ValueError(f"there is an account {other}, and one could be taken for the other. Choose another name")
 
 
 def records(name: str, first: bool, new: Iterable[Place], gone: Iterable[Place]) -> Records:
@@ -112,7 +123,7 @@ class Limits:
             user = db.execute("SELECT role, salt, hash FROM users WHERE name=?", (name,)).fetchone()
             if not user:
                 raise ValueError("there is no account of this name")
-            _same(db, name, seen)
+            same(db, name, seen)
             role, salt, stored = user
             if role != "viewer":
                 raise ValueError(f"only a viewer can be limited to places, and {name} is {role}")
@@ -141,23 +152,26 @@ class Limits:
 
     def make(self, name: str, password: str, add: Iterable[Place], *, shown: Container[Place], rehearse: bool = False,
              guard: Guard = lambda db: None, record: Callable[[Records], None] = lambda records: None) -> None:
-        """A new viewer that is limited to these places from its first moment. ValueError: there is one of this name,
-        or the password is too short."""
+        """A new viewer that is limited to these places from its first moment. The password is one that was given: see
+        `AuthStore.set_user`. ValueError: `new_name` or the password is refused."""
         with self.auth._db() as db:
             db.execute("BEGIN IMMEDIATE")
             guard(db)
-            if db.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone():
-                raise ValueError("there is an account of this name")
+            new_name(db, name)
             add = set(add)
             if unknown := {p for p in add if p not in shown}:
                 raise NotShown(unknown)
-            self.auth.set_user(name, password, "viewer", limited=True, db=db)
+            self.auth.set_user(name, password, "viewer", limited=True, db=db, given=True)
             db.executemany("INSERT INTO places VALUES (?,?,?,?)", [(name, *place) for place in add])
             if rehearse:
                 db.rollback()
                 return
-            record([("account.added", {"user": name, "role": "viewer", "limited": True}),
+            record([("account.added", {"user": name, "role": "viewer", "limited": True, "given": True}),
                     *records(name, False, add, ())])
+
+    def seen(self, db: sqlite3.Connection) -> dict[str, str]:
+        """For every account what stands for it as it is: see `_account`."""
+        return {a["name"]: a["seen"] for a in map(_account, db.execute(ACCOUNT).fetchall())}
 
     def overview(self) -> list[dict]:
         """Every account that is limited or can be: `places`, only if it is; `seen` for `change` and `lift`; and
@@ -179,7 +193,7 @@ class Limits:
         with self.auth._db() as db:
             db.execute("BEGIN IMMEDIATE")
             guard(db)
-            _same(db, name, seen)
+            same(db, name, seen)
             _whole(db, name)
             row = db.execute("SELECT u.hash, u.salt=l.salt, u.role FROM limited l JOIN users u ON u.name=l.name "
                              "WHERE l.name=?", (name,)).fetchone()

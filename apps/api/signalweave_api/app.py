@@ -90,9 +90,10 @@ from signalweave_events.zone_presets import ZONE_PRESETS
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import secondstep
+from . import names, secondstep
 from . import tokens as tokens_module
-from .auth import EVERYWHERE, MIN_PASSWORD, ROLES, SESSION_S, AuthStore
+from .accounts import Accounts
+from .auth import EVERYWHERE, ROLES, SESSION_S, AuthStore, password_trouble
 from .cursors import BadCursor, Cursors
 from .exporting import FORMATS, ClosingStream, as_csv, coverage_rows, jsonl, report_csv
 from .places import Limits, Place
@@ -147,7 +148,8 @@ Source = Annotated[str, Query(pattern="^(all|real|simulated)$")]
 
 
 class CodeNeeded(HTTPException):
-    """The password was right, and this is still missing. `need` is for the page: "code", or "setup" with a new key."""
+    """The password was right, and this is still missing. `need` is for the page: "code", "setup" with a new key, or
+    "password": one of the person's own."""
 
     def __init__(self, status: int, detail: str, need: str = "code", **more: str):
         super().__init__(status, detail)
@@ -193,6 +195,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     api_tokens = Tokens(auth)
     second = SecondStep(auth)
     limits = Limits(auth)
+    people = Accounts(auth)
     tz = ZoneInfo(tz_name)
     cursors = Cursors()
     first = CoreService(db_path, profile=profile, backfill=False)  # create schema up front
@@ -409,20 +412,44 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                              ("auth.failed", {"from": ip})))
             raise refused
         # From here on the caller knows the password, and may be told what else is missing (ADR-0034).
+        own = own_password(name, password, known, body.get("new_password"), ip, c) if auth.must_choose(name) else None
         said, state = {}, second.state(name)
         if state == "off":
             with auth._db() as db:
-                token, role = signed_in(db, name, known, stepped=False)
+                token, role = signed_in(db, name, known, stepped=False, own=own)
             c.audit(now(), "auth.login", {"user": name})
         else:
-            token, role, said = step_up(name, known, code_in(body), state, ip, c)
+            token, role, said = step_up(name, known, code_in(body), state, ip, c, own)
         response.set_cookie(COOKIE, token, max_age=SESSION_S, httponly=True, samesite="strict",
                             secure=secure_cookie, path="/")
         return {"name": name, "role": role, **said}
 
-    def signed_in(db: sqlite3.Connection, name: str, known: bytes | None, *, stepped: bool) -> tuple[str, str]:
+    def own_password(name: str, given: str, known: bytes | None, new, ip: str, c: CoreService):
+        """For an account whose password an admin gave (ADR-0042): what puts the person's own in its place, for
+        `signed_in`, or CodeNeeded. It is asked for before a code, and saved together with the session: a sign-in that
+        fails for another reason leaves the given one as it is."""
+        if not new:
+            api_tokens.try_once_a_day(f"new password asked:{name}", ip,
+                                      lambda: record("auth.new_password_asked", {"user": name, "from": ip}))
+            raise CodeNeeded(401, "An admin gave you this password and knows it. Choose one of your own.", "password")
+        if trouble := password_trouble(new):
+            raise CodeNeeded(401, trouble.replace("a password", "Your own password", 1) + ".", "password")
+        if new == given:
+            raise CodeNeeded(401, "Choose another password than the one you were given.", "password")
+
+        def choose(db: sqlite3.Connection) -> bytes | None:
+            chosen = auth.choose(db, name, known, new)
+            if chosen:
+                c.audit(now(), "auth.password_chosen", {"user": name, "from": ip})
+            return chosen
+        return choose
+
+    def signed_in(db: sqlite3.Connection, name: str, known: bytes | None, *, stepped: bool, own=None
+                  ) -> tuple[str, str]:
         """(a session token that counts, the role). Else 401, which takes back the transaction it is asked in: the
-        password, the role or the rule was changed since it was looked at."""
+        password, the role or the rule was changed since it was looked at. `own`: see `own_password`."""
+        if own:
+            known = own(db)
         token = auth.open_session(db, name, known, stepped=stepped)
         who = token and auth.session(token, db)
         if not who:
@@ -434,7 +461,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         code = body.get("code")
         return code[:64] if isinstance(code, str) else ""
 
-    def step_up(name: str, known: bytes | None, code: str, state: str, ip: str, c: CoreService
+    def step_up(name: str, known: bytes | None, code: str, state: str, ip: str, c: CoreService, own=None
                 ) -> tuple[str, str, dict]:
         """(a session made with a second step, the role, what the page is told with it), or CodeNeeded. If an audit
         record cannot be written there is no session, and the code is still good. The records are in another database
@@ -451,7 +478,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             try:
                 with second.turning_on(name, code, first=True) as (db, codes):
                     db.execute("DELETE FROM sessions WHERE name=?", (name,))
-                    token, role = signed_in(db, name, known, stepped=True)
+                    token, role = signed_in(db, name, known, stepped=True, own=own)
                     c.audit(now(), "auth.second_step_on", {"user": name, "from": ip})
                     c.audit(now(), "auth.login", {"user": name})
                     return token, role, {"codes": codes}
@@ -461,7 +488,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if not code:
             raise CodeNeeded(401, "Enter the code from your authenticator app, or a recovery code.")
         with proving(name, code, ip, c, 401) as (db, _):
-            token, role = signed_in(db, name, known, stepped=True)
+            token, role = signed_in(db, name, known, stepped=True, own=own)
             c.audit(now(), "auth.login", {"user": name})
         return token, role, {k: v for k, v in second.about(name).items() if k in ("codes_left", "wrong_codes")}
 
@@ -593,10 +620,28 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         except secondstep.Refused as exc:
             raise HTTPException(409, str(exc)) from None
 
+    @app.post("/api/account/password")
+    def own_password_change(request: Request, body: dict = Body(...), who=Depends(anybody),
+                            c: CoreService = Depends(core)):
+        """`{password, new_password, code}`. The other sessions of the account end, and the tokens that it made."""
+        new, here = new_password_in(body), request.cookies.get(COOKIE, "")
+        if new == body.get("password"):
+            raise HTTPException(409, "the new password is the present one: choose another")
+
+        def still(db: sqlite3.Connection) -> None:
+            if not auth.session(here, db):  # ended while the password was looked at, by another new one perhaps
+                raise HTTPException(401, "not signed in")
+        confirm_person(request, who, body.get("password"), c, "to change it", code_in(body))
+        people.own(who["name"], new, here, guard=still,
+                   record=lambda kinds: [c.audit(now(), kind, {**detail, "from": address(request)})
+                                         for kind, detail in kinds])
+        return {"changed": True}
+
     @app.get("/api/accounts")
     def accounts(who=Depends(admin)):
-        """Every account, its role and whether it has a second step, and who must have one."""
-        rule, listed = second.accounts()
+        """Every account, its role, whether it has a second step and whether its password is still one that was `given`,
+        and who must have a second step. `seen` stands for the account as it is, for the changes below."""
+        rule, listed = people.listed()
         return {"rule": rule, "rules": secondstep.RULES, "accounts": listed}
 
     @app.put("/api/accounts/second-step-rule")
@@ -645,10 +690,20 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             raise HTTPException(422, f"{key} must be a list of {{node_id, sensor_id, places}}")
         return {(x["node_id"], x["sensor_id"], place) for x in listed for place in x["places"]}
 
-    def limits_changed(request: Request, who: dict, body: dict, c: CoreService, why: str, change) -> None:
-        """`change(rehearse=…, guard=…, record=…)` is one of `Limits`. It is asked twice: a code is good once, so not
-        for something that is refused then. The audit records are written inside the change: without them there is
-        none."""
+    def new_password_in(body: dict) -> str:
+        if trouble := password_trouble(new := body.get("new_password")):
+            raise HTTPException(422, trouble.replace("a password", "the new password", 1))
+        return new
+
+    def new_name_in(body: dict) -> str:
+        if not names.allowed(name := body.get("name")):
+            raise HTTPException(422, names.RULE)
+        return name
+
+    def account_changed(request: Request, who: dict, body: dict, c: CoreService, why: str, change) -> None:
+        """`change(rehearse=…, guard=…, record=…)` is one of `Limits` or `Accounts`. It is asked
+        twice: a code is good once, so not for something that is refused then. The audit records are written inside
+        the change: without them there is none."""
         def record(kinds: list[tuple[str, dict]]) -> None:
             for kind, detail in kinds:
                 c.audit(now(), kind, {**detail, "by": who["name"], "from": address(request)})
@@ -665,9 +720,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             raise HTTPException(409, str(exc)) from None
 
     def account_in(body: dict) -> dict:
-        """The name (in the body, because names are free text) and `seen`, as `account_places` gave them."""
+        """The name (in the body, because names are free text) and `seen`, as the lists of accounts give them."""
         if not isinstance(body.get("name"), str) or not isinstance(body.get("seen"), str):
-            raise HTTPException(422, "name and seen are needed, as GET /api/accounts/places gives them")
+            raise HTTPException(422, "name and seen are needed, as GET /api/accounts gives them")
         return {"name": body["name"], "seen": body["seen"]}
 
     @app.get("/api/accounts/places")
@@ -698,7 +753,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             done[:] = limits.change(account["name"], add, remove, shown=shown, seen=account["seen"], **how)
             if not any(done):
                 raise ValueError("it is so already: nothing was changed")
-        limits_changed(request, who, body, c, "to change what an account sees", change)
+        account_changed(request, who, body, c, "to change what an account sees", change)
         return {"limited": done[0], "added": len(done[1]), "taken": len(done[2])}
 
     @app.post("/api/accounts/unlimited")
@@ -711,24 +766,73 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         def change(**how) -> None:
             if not limits.lift(account["name"], seen=account["seen"], only_viewer=True, **how):
                 raise ValueError(f"{account['name']} is not limited")
-        limits_changed(request, who, body, c, "to let an account see everything", change)
+        account_changed(request, who, body, c, "to let an account see everything", change)
         return {"unlimited": True}
 
     @app.post("/api/accounts/limited")
     def account_limited(request: Request, body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
         """`{name, new_password, add, password, code}`: a new viewer that is limited to these places from its first
         moment, none perhaps. Never a new password for an account that is there, nor another role."""
-        name, new_password, add = body.get("name"), body.get("new_password"), places_in(body, "add")
-        # the sign-in cuts both off, so a longer one would never fit
-        if not isinstance(name, str) or not 0 < len(name) <= 64 or name != name.strip() \
-                or not name.isprintable() or name.startswith("-"):  # the command would take it for an option
-            raise HTTPException(422, "name: up to 64 characters, without spaces at its ends, and not beginning with -")
-        if not isinstance(new_password, str) or not MIN_PASSWORD <= len(new_password) <= 256:
-            raise HTTPException(422, f"the new password must have {MIN_PASSWORD} to 256 characters")
+        name, new_password, add = new_name_in(body), new_password_in(body), places_in(body, "add")
         shown = AlertRules(c).zones_shown(reference(c))
-        limits_changed(request, who, body, c, "to make an account",
+        account_changed(request, who, body, c, "to make an account",
                        lambda **how: limits.make(name, new_password, add, shown=shown, **how))
         return {"name": name, "places": len(add)}
+
+    # -- making and changing accounts (ADR-0042) ----------------------------
+    def another(who: dict, account: dict) -> dict:
+        """Nobody does these to the own account: so the admin who asks stays one, and there is always one left."""
+        if account["name"] == who["name"]:
+            raise HTTPException(409, "not for your own account: your password is changed under Your sign-in, and the "
+                                     "rest by another admin")
+        return account
+
+    @app.post("/api/accounts")
+    def account_make(request: Request, body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """`{name, role, new_password, password, code}`: a new account that sees all that its role sees. The person
+        chooses another password at the first sign-in."""
+        name, role, new = new_name_in(body), body.get("role"), new_password_in(body)
+        if role not in ROLES:
+            raise HTTPException(422, "role must be one of " + ", ".join(ROLES))
+        account_changed(request, who, body, c, "to make an account", lambda **how: people.make(name, new, role, **how))
+        return {"name": name, "role": role}
+
+    @app.post("/api/accounts/password")
+    def account_password(request: Request, body: dict = Body(...), who=Depends(admin),
+                         c: CoreService = Depends(core)):
+        """`{name, seen, new_password, password, code}`: for somebody else, who chooses another at the next sign-in. The
+        role, the places and the second step stay."""
+        account, new = another(who, account_in(body)), new_password_in(body)
+        account_changed(request, who, body, c, "to give an account a new password",
+                        lambda **how: people.password(account["name"], new, seen=account["seen"], **how))
+        return {"changed": True}
+
+    @app.put("/api/accounts/role")
+    def account_role(request: Request, body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """`{name, seen, role, password, code}`: the password stays. 409 for a limited account, but to viewer."""
+        account, role = another(who, account_in(body)), body.get("role")
+        if role not in ROLES:
+            raise HTTPException(422, "role must be one of " + ", ".join(ROLES))
+        account_changed(request, who, body, c, "to change a role",
+                        lambda **how: people.role(account["name"], role, seen=account["seen"], **how))
+        return {"role": role}
+
+    @app.post("/api/accounts/delete")
+    def account_delete(request: Request, body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """`{name, seen, password, code}`."""
+        account = another(who, account_in(body))
+        account_changed(request, who, body, c, "to delete an account",
+                        lambda **how: people.delete(account["name"], seen=account["seen"], **how))
+        return {"deleted": True}
+
+    @app.post("/api/accounts/sign-out")
+    def account_sign_out(request: Request, body: dict = Body(...), who=Depends(admin),
+                         c: CoreService = Depends(core)):
+        """`{name, password, code}`: ends every session of somebody else's account. No `seen`: it does no harm to one
+        that was changed meanwhile, and may be urgent."""
+        name = another(who, account_in({**body, "seen": ""}))["name"]
+        account_changed(request, who, body, c, "to sign an account out", lambda **how: people.sign_out(name, **how))
+        return {"signed_out": True}
 
     # -- API tokens (ADR-0033) ---------------------------------------------
     @app.get("/api/tokens")

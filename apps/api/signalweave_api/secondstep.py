@@ -12,10 +12,10 @@ import sqlite3
 import struct
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from urllib.parse import quote
 
-from .auth import HAS_STEP, LIMITED, MUST_STEP, RULE, SHUT, AuthStore, forget_step, session_key
+from .auth import GIVEN_PASSWORD, HAS_STEP, LIMITED, MUST_STEP, RULE, SHUT, AuthStore, forget_step, session_key
 
 STEP_S = 30
 KEY_BYTES = 20  # what every app takes: SHA-1, 6 digits, 30 seconds
@@ -120,16 +120,17 @@ class SecondStep:
         return {"on": since is not None, "since": since, "required": bool(must), "codes_left": left,
                 "wrong_codes": len(wrong) if len(wrong) >= TELL_FROM else 0}
 
-    def accounts(self) -> tuple[str, list[dict]]:
+    def accounts(self, db: sqlite3.Connection | None = None) -> tuple[str, list[dict]]:
         """(the rule, every account with its role and whether it has a second step). `places`: how many a limited
-        account was given; the others do not have it. `shut`, only if it is: see `auth.SHUT`."""
-        with self.auth._db() as db:
+        account was given; the others do not have it. `shut`, only if it is: see `auth.SHUT`. `given`, only if so: the
+        person has not chosen a password yet. `db`: to ask inside a transaction."""
+        with nullcontext(db) if db else self.auth._db() as db:
             rule = db.execute(f"SELECT {RULE}").fetchone()[0]
             return rule, [{"name": name, "role": role, "on": bool(on), **({"places": places} if limited else {}),
-                           **({"shut": True} if shut else {})}
-                          for name, role, on, limited, places, shut in db.execute(
+                           **({"shut": True} if shut else {}), **({"given": True} if given else {})}
+                          for name, role, on, limited, places, shut, given in db.execute(
                 f"SELECT u.name, u.role, {HAS_STEP}, {LIMITED}, (SELECT count(*) FROM places p WHERE p.name=u.name), "
-                f"{SHUT} FROM users u ORDER BY u.name")]
+                f"{SHUT}, {GIVEN_PASSWORD} FROM users u ORDER BY u.name")]
 
     # -- a code -------------------------------------------------------------------------------------------
     @staticmethod

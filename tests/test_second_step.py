@@ -486,6 +486,7 @@ def test_no_route_answers_a_session_without_the_second_step(site):
 
 CONFIRMED = {("POST", "/api/tokens"): {"name": "t"}, ("POST", "/api/account/second-step"): {},
              ("POST", "/api/account/second-step/off"): {}, ("POST", "/api/account/recovery-codes"): {},
+             ("POST", "/api/account/password"): {"new_password": PW + "2"},
              ("PUT", "/api/accounts/second-step-rule"): {"rule": "admins"},
              ("POST", "/api/accounts/second-step-reset"): {"name": "bob"}}
 
@@ -844,7 +845,9 @@ def test_only_an_admin_whose_own_code_fits_asks_it_of_others(site):
 def test_the_list_says_who_has_one_and_nothing_secret(site):
     _, key, _ = site.turn_on("vic")
     r = site.login("ada").client.get("/api/accounts")
-    assert r.json() == {"rule": "nobody", "rules": list(RULES), "accounts": [
+    got = r.json()
+    assert all(re.fullmatch("[0-9a-f]{64}", a.pop("seen")) for a in got["accounts"])
+    assert got == {"rule": "nobody", "rules": list(RULES), "accounts": [
         {"name": n, "role": PEOPLE[n], "on": n == "vic"} for n in sorted(PEOPLE)]}
 
 

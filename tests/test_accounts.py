@@ -1,0 +1,650 @@
+# ruff: noqa: F811 - pytest passes fixtures by the name they were imported under
+"""Accounts and passwords managed in the dashboard (ADR-0042): somebody who can sign in as admin is always left, nobody
+sees more than was meant, and only the owner knows a password for longer than one sign-in."""
+import io
+import json
+import shutil
+import sqlite3
+import subprocess
+import sys
+import threading
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("fastapi")
+from signalweave_api import names
+from signalweave_api.accounts import Accounts
+from signalweave_api.auth import EVERYWHERE, AuthStore
+from signalweave_api.places import Changed, Limits
+from signalweave_core import CoreService
+from test_api_tokens import released, snapshot_tool  # noqa: F401 - fixtures
+from test_second_step import (  # noqa: F401 - fixtures
+    PEOPLE,
+    PW,
+    H,
+    at_once,
+    clock,
+    command,
+    master,
+    site,
+    turned_on_now,
+    works,
+)
+
+NEW, OWN = "a password that was given", "a password of my own"
+GATE, YARD = ("pi", "cam", "Gate"), ("pi", "cam", "Yard")
+STATIC = Path(__file__).resolve().parents[1] / "apps/api/signalweave_api/static"
+KINDS = ("account.added", "account.password", "account.role", "account.deleted", "account.signed_out",
+         "account.limited", "auth.password_changed", "auth.password_chosen", "auth.new_password_asked")
+BY = {"by": "ada", "from": "testclient"}
+ALL = " UNION ALL ".join((
+    "SELECT 'u', name, role, hex(salt), hex(hash) FROM users", "SELECT 'p', * FROM places",
+    "SELECT 'l', name, hex(salt), '', '' FROM limited", "SELECT 'g', name, hex(salt), '', '' FROM given_passwords",
+    "SELECT 's', name, token_hash, '', '' FROM sessions",
+    "SELECT 't', id, hex(maker_salt), '', '' FROM tokens")) + " ORDER BY 1, 2, 3, 4, 5"
+
+
+class Boss:
+    """ada, an admin, at the Admin view."""
+    def __init__(self, site):
+        self.site, self.page = site, site.login("ada").client
+
+    def seen(self, name):
+        listed = self.page.get("/api/accounts").json()["accounts"]
+        return next((a["seen"] for a in listed if a["name"] == name), "")
+
+    def ask(self, what, name, page=None, **more):
+        method, path = {"make": ("POST", ""), "role": ("PUT", "/role")}.get(what, ("POST", f"/{what}"))
+        body = {"name": name, "password": PW, **more}
+        if what in ("password", "role", "delete") and "seen" not in body:
+            body["seen"] = self.seen(name)
+        return (page or self.page).request(method, f"/api/accounts{path}", content=json.dumps(body),
+                                           headers={**H, "content-type": "application/json"})
+
+    def rows(self):
+        with closing(sqlite3.connect(self.site.file)) as db:
+            return db.execute(ALL).fetchall()
+
+
+@pytest.fixture
+def boss(site):
+    return Boss(site)
+
+
+# every change that an admin can ask for: (what, name, more)
+CHANGES = {"make": ("make", "new", {"role": "admin", "new_password": NEW}),
+           "password": ("password", "vic", {"new_password": NEW}), "role": ("role", "vic", {"role": "operator"}),
+           "sign-out": ("sign-out", "vic", {}), "delete": ("delete", "vic", {})}
+
+
+# -- one's own password ---------------------------------------------------------------------------------------------
+def own(page, new=OWN, password=PW, **more):
+    return page.post("/api/account/password", json={"password": password, "new_password": new, **more}, headers=H)
+
+
+@pytest.mark.parametrize("name", PEOPLE)
+def test_everybody_changes_their_own_password(site, name):
+    here, there = site.login(name).client, site.login(name).client
+    assert own(here).json() == {"changed": True}
+    assert works(here) and not works(there)
+    assert site.login(name).status_code == 401 and site.login(name, password=OWN).json()["role"] == PEOPLE[name]
+    assert site.audited(*KINDS) == [("auth.password_changed", {"user": name, "from": "testclient"})]
+
+
+def test_what_is_refused_for_the_own_password(site):
+    here, there = site.login("vic").client, site.login("vic").client
+    for status, r in ((403, own(here, password="wrong password")), (403, own(here, password=None)),
+                      (409, own(here, PW)), (422, own(here, "a" * 11)),
+                      (422, own(here, "a" * 257)), (422, own(here, None)),
+                      (422, own(here, 123456789012))):
+        assert r.status_code == status, r.text
+    assert works(here) and works(there) and site.login("vic").status_code == 200 and site.audited(*KINDS) == []
+    assert own(site.new()).status_code == 401
+    assert own(here, "a" * 256).status_code == 200 and site.login("vic", password="a" * 256).status_code == 200
+
+
+def test_the_own_password_takes_a_code_and_keeps_the_second_step(site):
+    page, key, _ = site.turn_on("vic")
+    r = own(page)
+    assert r.status_code == 403 and r.json()["need"] == "code"
+    code = site.code(key)
+    assert own(page, "short", code=code).status_code == 422 and own(page, PW, code=code).status_code == 409
+    assert own(page, code=code).status_code == 200, "what is refused before uses up no code"
+    assert works(page) and site.login("vic", password=OWN).json()["need"] == "code"
+    assert site.login("vic", site.next_code(key), password=OWN).status_code == 200
+
+
+def test_a_limited_account_changes_its_own_and_stays_limited(site):
+    Limits(site.auth).change("vic", [GATE], shown={GATE})
+    page = site.login("vic").client
+    assert own(page).status_code == 200 and works(page) and page.get("/api/sensors").status_code == 403
+    again = site.login("vic", password=OWN).client
+    assert again.get("/api/sensors").status_code == 403 and site.auth.places_of("vic") == {GATE}
+
+
+def test_tokens_end_with_the_own_password_of_their_maker(site):
+    page = site.login("ada").client
+    assert page.post("/api/tokens", json={"name": "t", "password": PW}, headers=H).status_code == 200
+    assert own(page).status_code == 200
+    assert [t["state"] for t in page.get("/api/tokens").json()["tokens"]] == ["maker_changed"]
+
+
+def test_of_two_new_own_passwords_at_the_same_time_one_holds(site):
+    pages = [site.login("vic").client for _ in range(3)]
+    done = [r.status_code for r in at_once(3, lambda n: own(pages[n], f"{OWN} {n}"))]
+    assert done.count(200) == 1 and set(done) <= {200, 401, 403}, done
+    holds = done.index(200)
+    assert [works(p) for p in pages] == [n == holds for n in range(3)]
+    assert site.login("vic", password=f"{OWN} {holds}").status_code == 200
+
+
+def test_a_session_that_ended_while_the_password_was_looked_at_changes_nothing(site, monkeypatch):
+    page, confirm = site.login("vic").client, AuthStore.confirm
+
+    def right(self, *args):
+        assert confirm(self, *args)
+        site.auth.set_user("vic", NEW, "viewer")
+        return True
+    monkeypatch.setattr(AuthStore, "confirm", right)
+    assert own(page).status_code == 401 and site.audited(*KINDS) == []
+    monkeypatch.undo()
+    assert site.auth.confirm("vic", NEW, "ip")
+
+
+# -- what an admin does ---------------------------------------------------------------------------------------------
+def test_an_admin_makes_an_account_whose_owner_chooses_a_password(boss, site):
+    for role in ("viewer", "operator", "admin"):
+        made = boss.ask("make", f"new {role}", role=role, new_password=NEW)
+        assert made.json() == {"name": f"new {role}", "role": role}
+        r = site.login(f"new {role}", password=NEW)
+        assert r.status_code == 401 and r.json()["need"] == "password" and not r.client.cookies
+        listed = {a["name"]: a for a in boss.page.get("/api/accounts").json()["accounts"]}
+        assert listed[f"new {role}"]["given"] is True and listed[f"new {role}"]["role"] == role
+        for bad, why in (("short", "12 to 256"), (NEW, "another password"), ("a" * 257, "12 to 256"), (["x"], "12 to")):
+            r = site.login(f"new {role}", password=NEW, new_password=bad)
+            assert r.status_code == 401 and r.json()["need"] == "password" and why in r.json()["detail"]
+        r = site.login(f"new {role}", password=NEW, new_password=OWN)
+        assert r.status_code == 200 and r.json()["role"] == role and works(r.client)
+        assert site.login(f"new {role}", password=NEW).status_code == 401
+        assert site.login(f"new {role}", password=OWN).status_code == 200
+    assert site.audited(*KINDS)[:3] == [
+        ("account.added", {"user": "new viewer", "role": "viewer", "given": True, **BY}),
+        ("auth.new_password_asked", {"user": "new viewer", "from": "testclient"}),
+        ("auth.password_chosen", {"user": "new viewer", "from": "testclient"})]
+
+
+def test_a_new_password_from_an_admin(boss, site):
+    old = site.login("vic").client
+    assert boss.ask("password", "vic", new_password=NEW).json() == {"changed": True}
+    assert not works(old) and site.login("vic").status_code == 401
+    assert site.login("vic", password=NEW).json()["need"] == "password"
+    page = site.login("vic", password=NEW, new_password=OWN).client
+    assert works(page) and site.login("vic", password=OWN).json()["role"] == "viewer"
+    assert site.audited("account.password") == [("account.password", {"user": "vic", "role": "viewer", "given": True,
+                                                                      **BY})]
+
+
+def test_a_new_password_leaves_the_second_step_and_both_are_asked_for(boss, site):
+    _, key, _ = site.turn_on("vic")
+    boss.ask("password", "vic", new_password=NEW)
+    assert site.login("vic", password=NEW).json()["need"] == "password"
+    assert site.login("vic", password=NEW, new_password=OWN).json()["need"] == "code"
+    r = site.login("vic", "000000" if site.code(key) != "000000" else "111111", password=NEW, new_password=OWN)
+    assert r.json()["need"] == "code" and site.auth.must_choose("vic"), "nothing is saved without the code"
+    r = site.login("vic", site.code(key), password=NEW, new_password=OWN)
+    assert r.status_code == 200 and works(r.client) and site.login("vic", password=OWN).json()["need"] == "code"
+
+
+def test_with_the_rule_both_are_set_up_in_one_sign_in(boss, site):
+    boss.ask("make", "carl", role="admin", new_password=NEW)
+    site.second.set_rule("admins")
+    assert site.login("carl", password=NEW).json()["need"] == "password"
+    begun = site.login("carl", password=NEW, new_password=OWN).json()
+    assert begun["need"] == "setup"
+    r = site.login("carl", site.code(begun["key"]), password=NEW, new_password=OWN)
+    assert r.status_code == 200 and len(r.json()["codes"]) == 8 and works(r.client)
+    assert site.login("carl", password=OWN).json()["need"] == "code"
+
+
+def test_of_two_who_choose_at_the_same_time_one_gets_in(boss, site):
+    boss.ask("password", "vic", new_password=NEW)
+    done = at_once(4, lambda n: site.login("vic", password=NEW, new_password=f"{OWN} {n}"))
+    codes = [r.status_code for r in done]
+    assert sorted(codes) == [200, 401, 401, 401]
+    assert [works(r.client) for r in done] == [c == 200 for c in codes]
+    assert site.login("vic", password=f"{OWN} {codes.index(200)}").status_code == 200
+
+
+def test_no_session_counts_while_the_password_is_a_given_one(boss, site):
+    boss.ask("password", "vic", new_password=NEW)
+    token = site.auth.login("vic", NEW, "ip")  # as an older version would make one
+    assert token and site.auth.session(token) is None
+
+
+def test_another_role(boss, site):
+    old = site.login("vic").client
+    assert boss.ask("role", "vic", role="operator").json() == {"role": "operator"}
+    assert not works(old) and site.login("vic").json()["role"] == "operator", "with the password it has"
+    r = boss.ask("role", "vic", role="operator")
+    assert r.status_code == 409 and "operator already" in r.json()["detail"]
+    assert boss.ask("role", "vic", role="root").status_code == 422
+    assert site.audited(*KINDS) == [("account.role", {"user": "vic", "role": "operator", "was": "viewer", **BY})]
+
+
+def test_tokens_of_an_admin_who_is_demoted_stay_ended_when_it_is_admin_again(boss, site):
+    bob = site.login("bob").client
+    made = bob.post("/api/tokens", json={"name": "t", "password": PW}, headers=H).json()
+    tool = {"authorization": f"Bearer {made['token']}"}
+    assert site.new().get("/api/summary", headers=tool).status_code == 200
+    boss.ask("role", "bob", role="viewer")
+    assert site.new().get("/api/summary", headers=tool).status_code == 401
+    assert boss.ask("role", "bob", role="admin").status_code == 200
+    assert site.new().get("/api/summary", headers=tool).status_code == 401
+    assert boss.page.get("/api/tokens").json()["tokens"][0]["state"] == "maker_changed"
+
+
+def test_delete_and_make_again(boss, site):
+    """Nothing of the one before is left: no place, second step, session or token."""
+    _, _, codes = site.turn_on("vic")
+    Limits(site.auth).change("vic", [GATE], shown={GATE})
+    old = site.login("vic", codes[0]).client
+    assert works(old) and boss.ask("delete", "vic").json() == {"deleted": True}
+    assert not works(old) and site.login("vic").status_code == 401
+    assert not [r for r in boss.rows() if r[1] == "vic"]
+    assert boss.ask("make", "vic", role="viewer", new_password=NEW).status_code == 200
+    page = site.login("vic", password=NEW, new_password=OWN).client
+    assert works(page) and not works(old) and site.auth.places_of("vic") == EVERYWHERE
+    boss.ask("delete", "bob")
+    assert ("account.deleted", {"user": "bob", **BY}) in site.audited(*KINDS)
+
+
+def test_sign_somebody_out_everywhere(boss, site):
+    pages = [site.login("vic").client for _ in range(2)]
+    assert boss.ask("sign-out", "vic").json() == {"signed_out": True}
+    assert not any(map(works, pages)) and works(boss.page) and works(site.login("vic").client)
+    assert boss.ask("sign-out", "nobody").status_code == 409
+    assert site.audited(*KINDS) == [("account.signed_out", {"user": "vic", "sessions": 2, **BY})]
+
+
+@pytest.mark.parametrize("what", CHANGES)
+def test_each_change_asks_for_password_and_code_and_a_refusal_uses_none_up(site, what):
+    page, key, _ = site.turn_on("ada")
+    boss = Boss.__new__(Boss)
+    boss.site, boss.page = site, page
+    kind, name, more = CHANGES[what]
+    before, code = boss.rows(), site.code(key)
+    for bad in ({"password": "x"}, {"password": None}, {"password": "x", "code": code}):
+        r = boss.ask(kind, name, **{**more, **bad})
+        assert r.status_code == 403 and "need" not in r.json()
+    assert boss.ask(kind, name, **more).json()["need"] == "code"
+    refused = boss.ask(kind, "vic" if what == "make" else "nobody", **more, code=code, **(
+        {"seen": "x"} if what in ("password", "role", "delete") else {}))
+    assert refused.status_code == 409 and boss.rows() == before and site.audited(*KINDS) == []
+    assert boss.ask(kind, name, **more, code=code).status_code == 200
+
+
+@pytest.mark.parametrize("what", ["password", "role", "delete"])
+def test_a_list_that_is_out_of_date(boss, site, what):
+    kind, name, more = CHANGES[what]
+    for meanwhile in (lambda: site.auth.set_user(name, PW, "viewer"), lambda: site.auth.set_user(name, PW, "admin"),
+                      lambda: Accounts(site.auth).role(name, "viewer"),
+                      lambda: Limits(site.auth).change(name, [GATE], shown={GATE}),
+                      lambda: Limits(site.auth).lift(name), lambda: site.auth.delete_user(name)):
+        seen = boss.seen(name)
+        meanwhile()
+        before = boss.rows()
+        r = boss.ask(kind, name, **more, seen=seen)
+        assert r.status_code == 409 and "changed since" in r.json()["detail"] and boss.rows() == before
+    for r in (boss.ask(kind, name, **more, seen=None), boss.ask(kind, 7, **more, seen="x")):
+        assert r.status_code == 422
+
+
+def test_a_request_sent_again_after_a_lost_answer_does_nothing_twice(boss, site):
+    for kind, name, more in CHANGES.values():
+        seen = {} if kind in ("make", "sign-out") else {"seen": boss.seen(name)}
+        first, before = boss.ask(kind, name, **more, **seen), boss.rows()
+        assert first.status_code == 200
+        if kind != "sign-out":
+            assert boss.ask(kind, name, **more, **seen).status_code == 409 and boss.rows() == before
+        if kind == "delete":
+            site.auth.set_user(name, PW, "viewer")
+
+
+# -- an admin is always left ------------------------------------------------------------------------------------------
+def test_nobody_does_it_to_the_own_account(boss, site):
+    before = boss.rows()
+    for kind, _, more in list(CHANGES.values())[1:]:
+        r = boss.ask(kind, "ada", **more)
+        assert r.status_code == 409 and "not for your own account" in r.json()["detail"]
+    assert boss.rows() == before
+
+
+@pytest.mark.parametrize("how", ["role", "delete", "password", "sign-out"])
+def test_two_admins_who_do_it_to_each_other_at_the_same_moment(site, monkeypatch, how):
+    """Both passwords were found right before either change: the second one is no admin any more."""
+    pages, confirm, gate = {n: site.login(n).client for n in ("ada", "bob")}, AuthStore.confirm, threading.Barrier(2)
+    boss = Boss.__new__(Boss)
+    boss.site, boss.page = site, pages["ada"]
+    seen = {n: boss.seen(n) for n in pages}
+
+    def together(self, *args):
+        found = confirm(self, *args)
+        gate.wait(timeout=20)
+        return found
+    monkeypatch.setattr(AuthStore, "confirm", together)
+    more = {"role": {"role": "viewer"}, "password": {"new_password": NEW}}.get(how, {})
+    other = {"ada": "bob", "bob": "ada"}
+    done = at_once(2, lambda n: boss.ask(how, other[list(pages)[n]], page=list(pages.values())[n], **more,
+                                         seen=seen[other[list(pages)[n]]]))
+    monkeypatch.undo()
+    assert sorted(r.status_code for r in done) == [200, 401], [r.text for r in done]
+    winner = list(pages)[[r.status_code for r in done].index(200)]
+    assert works(pages[winner]) and site.login(winner).json()["role"] == "admin"
+
+
+def test_the_only_admin_who_can_sign_in_stays_also_for_the_command(site):
+    people = Accounts(site.auth)
+    people.role("bob", "operator")
+    for change in (lambda: people.delete("ada"), lambda: people.role("ada", "viewer"),
+                   lambda: people.password("ada", NEW, role="operator")):
+        with pytest.raises(ValueError, match="ada is the only admin who can sign in"):
+            change()
+    assert site.login("ada").status_code == 200
+    people.password("ada", NEW, given=False)
+    people.password("olga", NEW, given=False)
+    site.auth.set_user("vic", PW, "viewer", limited=True)
+    site.run("UPDATE users SET role='admin', salt=x'00' WHERE name='vic'")  # an older version did; nobody can sign in
+    with pytest.raises(ValueError, match="only admin"):
+        people.delete("ada")
+    people.delete("vic")
+    people.role("bob", "admin")
+    people.delete("ada")
+
+
+@pytest.mark.parametrize("what", CHANGES)
+@pytest.mark.parametrize("meanwhile", ["demoted", "deleted", "signed out", "another password"])
+def test_who_is_no_admin_any_more_when_it_is_written_changes_nothing(boss, site, monkeypatch, what,
+                                                                     meanwhile):
+    confirm, after = AuthStore.confirm, []
+
+    def right(self, *args):
+        assert confirm(self, *args)
+        {"demoted": lambda: Accounts(site.auth).role("ada", "viewer"), "deleted": lambda: site.auth.delete_user("ada"),
+         "signed out": lambda: site.auth.logout_everywhere("ada"),
+         "another password": lambda: site.auth.set_user("ada", OWN, "admin")}[meanwhile]()
+        after.append(boss.rows())
+        return True
+    kind, name, more = CHANGES[what]
+    monkeypatch.setattr(AuthStore, "confirm", right)
+    assert boss.ask(kind, name, **more).status_code == 401
+    assert [boss.rows()] == after and site.audited(*KINDS) == []
+
+
+@pytest.mark.parametrize("what", [*CHANGES, "own", "choose"])
+def test_without_the_audit_record_there_is_no_change(boss, site, monkeypatch, what):
+    if what == "choose":
+        boss.ask("password", "vic", new_password=NEW)
+    page, before, audit = site.login("olga").client, boss.rows(), CoreService.audit
+    before = boss.rows()
+
+    def full(self, when, kind, detail):
+        if kind in KINDS:
+            raise sqlite3.OperationalError("database or disk is full")
+        return audit(self, when, kind, detail)
+    monkeypatch.setattr(CoreService, "audit", full)
+    if what == "own":
+        r = own(page)
+    elif what == "choose":
+        r = site.login("vic", password=NEW, new_password=OWN)
+    else:
+        kind, name, more = CHANGES[what]
+        r = boss.ask(kind, name, **more)
+    assert r.status_code == 503 and boss.rows() == before
+
+
+@pytest.mark.parametrize("what", ["make", "password", "role", "delete", "sign_out", "own"])
+def test_the_lock_comes_before_the_first_look_and_a_rehearsal_leaves_nothing(site, monkeypatch, what):
+    people, asked, connect, told = Accounts(site.auth), [], site.auth._db, []
+    args = {"make": ("new", NEW, "viewer"), "password": ("vic", NEW), "role": ("vic", "operator"), "delete": ("vic",),
+            "sign_out": ("vic",), "own": ("vic", NEW, "")}[what]
+
+    def traced():
+        db = connect()
+        db.set_trace_callback(asked.append)
+        return db
+    boss = Boss(site)
+    site.login("vic")
+    before = boss.rows()
+    monkeypatch.setattr(site.auth, "_db", traced)
+    getattr(people, what)(*args, rehearse=True, record=told.append)
+    assert boss.rows() == before and told == [] and asked[0] == "BEGIN IMMEDIATE" and "COMMIT" not in asked
+    asked.clear()
+
+    def guard(db):
+        assert db.in_transaction and len(asked) == 1
+        raise PermissionError
+    with pytest.raises(PermissionError):
+        getattr(people, what)(*args, guard=guard)
+    assert boss.rows() == before
+    asked.clear()
+    getattr(people, what)(*args, record=told.append)
+    assert asked.count("COMMIT") == 1 and len(told) == 1 and boss.rows() != before
+
+
+# -- limited viewers --------------------------------------------------------------------------------------------------
+def test_a_limit_outlives_a_new_password_and_forbids_another_role(boss, site):
+    Limits(site.auth).change("vic", [GATE, YARD], shown={GATE, YARD})
+    assert boss.ask("password", "vic", new_password=NEW).status_code == 200
+    assert site.auth.places_of("vic") == {GATE, YARD}
+    before = boss.rows()
+    for role in ("operator", "admin"):
+        r = boss.ask("role", "vic", role=role)
+        assert r.status_code == 409 and "take the limit away first" in r.json()["detail"]
+    assert boss.rows() == before
+    page = site.login("vic", password=NEW, new_password=OWN).client
+    assert works(page) and page.get("/api/sensors").status_code == 403
+    assert site.auth.places_of("vic") == {GATE, YARD}
+    Limits(site.auth).lift("vic")
+    assert boss.ask("role", "vic", role="operator").status_code == 200
+
+
+def test_an_account_that_an_older_version_let_loose_comes_back_as_it_was_limited(boss, site):
+    """Shut, with another role: back to viewer and a new password, both on the page. At no moment is it open."""
+    Limits(site.auth).change("vic", [GATE], shown={GATE})
+    site.run("UPDATE users SET role='admin', salt=x'01', hash=x'02' WHERE name='vic'")
+    r = boss.ask("password", "vic", new_password=NEW)
+    assert r.status_code == 409 and "take the limit away first" in r.json()["detail"]
+    assert boss.ask("role", "vic", role="operator").status_code == 409
+    assert boss.ask("role", "vic", role="viewer").status_code == 200 and site.auth.shut("vic")
+    assert boss.ask("password", "vic", new_password=NEW).status_code == 200 and not site.auth.shut("vic")
+    page = site.login("vic", password=NEW, new_password=OWN).client
+    assert page.get("/api/sensors").status_code == 403 and site.auth.places_of("vic") == {GATE}
+
+
+def test_a_new_limited_account_chooses_its_password_too(site):
+    Limits(site.auth).make("guest", NEW, [GATE], shown={GATE})
+    assert site.login("guest", password=NEW).json()["need"] == "password"
+    page = site.login("guest", password=NEW, new_password=OWN).client
+    assert works(page) and page.get("/api/sensors").status_code == 403
+
+
+# -- names ------------------------------------------------------------------------------------------------------------
+def test_what_a_new_name_may_be(boss):
+    for name in ("ann", "Ann Lee", "j.doe@site", "O'Hara", "José", "Łukasz", "a", "9", "n" * 64, "a+b_c-d"):
+        assert names.allowed(name), name
+    bad = ("", " ann", "ann ", "-ann", ".ann", "n" * 65, "a\nb", "a\0b", "a\u200bb", "a\u202eb", "a\u00a0b", "аnn",
+           "ann\u0301", "ａnn", "a/b", "<b>", "x\ud800", 7, None, ["a"], "×")
+    for name in bad:
+        r = boss.ask("make", name, role="viewer", new_password=NEW)
+        assert r.status_code == 422 and "Latin letters" in r.json()["detail"], name
+
+
+@pytest.mark.parametrize("name", ["Vic", "VIC", "v1c", "vlc", "vIc", "v.i.c", "Víc", "v ic", "vıc"])
+def test_a_new_name_that_could_be_taken_for_another_is_refused(boss, name):
+    r = boss.ask("make", name, role="viewer", new_password=NEW)
+    assert r.status_code == 409 and "there is an account vic" in r.json()["detail"]
+    r = boss.page.post("/api/accounts/limited", json={"name": name, "new_password": NEW, "add": [], "password": PW},
+                       headers=H)
+    assert r.status_code == 409 and "there is an account vic" in r.json()["detail"]
+
+
+def test_which_names_look_the_same():
+    for a, b in (("Bob", "B0B"), ("Straße", "strasse"), ("Bjørn", "bjorn"), ("Łena", "lena"), ("Æsa", "aesa")):
+        assert names.look(a) == names.look(b), (a, b)
+    assert names.look("ann") != names.look("anna") and names.look("ann1") != names.look("ann2")
+
+
+def test_an_old_name_that_would_not_be_allowed_now_can_be_managed(boss, site):
+    for name in ("-old", "Ключ", "a\nb", "Vic"):
+        site.auth.set_user(name, PW, "viewer")
+        for kind, _, more in list(CHANGES.values())[1:]:
+            assert boss.ask(kind, name, **more).status_code == 200, (name, kind)
+
+
+@pytest.mark.parametrize("where", ["name", "seen", "new_password", "password"])
+def test_text_that_cannot_be_stored(boss, where):
+    before = boss.rows()
+    r = boss.ask("password", **{"name": "vic", "seen": "x", "new_password": NEW, where: "x\ud800" + "y" * 12})
+    assert r.status_code in (409, 422) and "codec" not in r.text and boss.rows() == before
+
+
+# -- nothing of a password anywhere, and the command ------------------------------------------------------------------
+def test_no_password_is_in_the_audit_log_or_the_list(boss, site):
+    for kind, name, more in CHANGES.values():
+        boss.ask(kind, name, **more)
+    site.login("new", password=NEW, new_password=OWN)
+    own(site.login("olga").client)
+    with closing(CoreService(site.db)) as core:
+        said = json.dumps(core.audit_log(500)) + boss.page.get("/api/accounts").text
+    assert "account.added" in said and not [p for p in (PW, NEW, OWN) if p in said]
+    secrets = {v for row in boss.rows() if row[0] == "u" for v in row[3:]}
+    assert not [s for s in secrets if s in said.upper()]
+
+
+def typed(monkeypatch, password):
+    monkeypatch.setattr(sys, "stdin", io.StringIO(password + "\n"))
+
+
+@pytest.mark.sqlite_only("the command looks for the file of the events database")
+def test_the_command_has_the_same_rules(site, monkeypatch, capsys):
+    def refused(*args):
+        with pytest.raises(SystemExit) as end:
+            command(monkeypatch, capsys, site, *args)
+        return str(end.value.code)
+    typed(monkeypatch, NEW)
+    assert "New password for vic, role viewer" in command(monkeypatch, capsys, site, "add", "vic", "--given")
+    assert site.login("vic", password=NEW).json()["need"] == "password"
+    typed(monkeypatch, NEW)
+    command(monkeypatch, capsys, site, "add", "vic")
+    assert site.login("vic", password=NEW).status_code == 200, "without --given it is one's own"
+    typed(monkeypatch, NEW)
+    assert "There is also an account vic" in command(monkeypatch, capsys, site, "add", "Vic")
+    command(monkeypatch, capsys, site, "delete", "bob")
+    assert "only admin" in refused("delete", "ada")
+    typed(monkeypatch, NEW)
+    assert "only admin" in refused("add", "ada", "--role", "viewer")
+    typed(monkeypatch, "a" * 257)
+    assert "12 to 256" in refused("add", "ada")
+    assert "Latin letters" in refused("add", "a\nb")
+    assert "no account" in refused("delete", "nobody")
+    refused("delete", "vic", "--given")
+    assert [k for k, _ in site.audited(*KINDS)] == ["account.password", "auth.new_password_asked", "account.password",
+                                                  "account.added", "account.deleted"]
+
+
+def test_the_command_lets_in_again_when_nobody_can_sign_in(site, monkeypatch, capsys):
+    """Every admin is gone (an older version, a thief), and the events database with them."""
+    site.run("DELETE FROM users WHERE role='admin'")
+    typed(monkeypatch, NEW)
+    said = command(monkeypatch, capsys, site, "add", "admin", "--role", "admin", core="/nowhere/core.db")
+    assert "New account admin, role admin" in said and "not in the audit log" in said
+    assert site.login("admin", password=NEW).json()["role"] == "admin"
+
+
+# -- other versions and copies ----------------------------------------------------------------------------------------
+THEIRS = """
+import sys
+from signalweave_api.auth import AuthStore
+s = AuthStore(sys.argv[1])
+token = s.login("vic", sys.argv[2], "ip")
+assert s.session(token) == ("vic", "viewer")
+print(token)
+"""
+
+
+def test_an_older_version_goes_on_with_a_given_password_and_forward_again(site, tmp_path, released,
+                                                                          snapshot_tool, monkeypatch):
+    monkeypatch.undo()  # the real clock: the other version has it too
+    people = Accounts(site.auth)
+    people.password("vic", NEW)
+    people.password("olga", NEW)
+    token = released("-c", THEIRS, site.file, NEW).strip()
+    client = site.new()
+    client.cookies.set("sw_session", token)
+    assert not works(client) and site.login("vic", password=NEW).json()["need"] == "password", "asked for here again"
+    released("-m", "signalweave_api.users", "add", "olga", "--role", "operator", "--db", site.file, input=f"{OWN}\n")
+    assert site.login("olga", password=OWN).status_code == 200, "what was set there is not a given one"
+    copy = tmp_path / "copy.db"
+    snapshot_tool.snapshot(Path(site.file), copy, accounts=True)
+    assert AuthStore(str(copy)).must_choose("vic") and not AuthStore(str(copy)).must_choose("olga")
+
+
+def test_the_digest_of_a_copy_covers_the_given_passwords(site, snapshot_tool):
+    def digest():
+        return snapshot_tool.snapshot(Path(site.file), accounts=True)[2]
+    before = digest()
+    Accounts(site.auth).password("vic", NEW)
+    given = digest()
+    site.run("DELETE FROM given_passwords")
+    assert len({before, given, digest()}) == 3
+    site.run("ALTER TABLE given_passwords ADD COLUMN more")
+    with pytest.raises(snapshot_tool.Refused):
+        digest()
+
+
+def test_the_store_alone(site):
+    people = Accounts(site.auth)
+    seen = dict((a["name"], a["seen"]) for a in people.listed()[1])
+    assert set(seen) == set(PEOPLE) and len(set(seen.values())) == 4
+    with pytest.raises(Changed):
+        people.role("vic", "operator", seen="")
+    with pytest.raises(ValueError, match="role must be one of viewer, operator, admin"):
+        people.role("vic", "root")
+    with pytest.raises(ValueError, match="no account"):
+        people.password("nobody", NEW)
+    with pytest.raises(ValueError, match="there is an account of this name"):
+        people.make("vic", NEW, "viewer")
+    told = []
+    people.make("guest", NEW, "viewer", limited=True, given=False, record=told.extend)
+    people.password("olga", NEW, role="viewer", limited=True, record=told.extend)
+    people.password("olga", NEW, limited=True, given=False, record=told.extend)
+    assert told == [("account.added", {"user": "guest", "role": "viewer", "limited": True}),
+                    ("account.role", {"user": "olga", "role": "viewer", "was": "operator", "given": True}),
+                    ("account.limited", {"user": "olga"}), ("account.password", {"user": "olga", "role": "viewer"})]
+    assert site.auth.places_of("olga") == site.auth.places_of("guest") == frozenset()
+
+
+# -- the words of the window ------------------------------------------------------------------------------------------
+@pytest.mark.skipif(not shutil.which("node"), reason="requires Node")
+def test_what_the_window_says():
+    script = """
+const assert = require("node:assert/strict");
+globalThis.document = {addEventListener() {}}; globalThis.addEventListener = () => {};
+""" + "".join((STATIC / n).read_text() for n in ("accounts.js", "people.js")) + """
+const vic = {name: "vic", role: "viewer", on: false}, bob = {name: "bob", role: "admin", on: true};
+const lim = {name: "lim", role: "viewer", on: false, places: 2};
+assert.equal(sayAccount(vic), "vic is a viewer.");
+assert.ok(sayAccount({...vic, given: true}).includes("Another one is asked for"));
+assert.ok(sayAccount(lim).startsWith("lim is a viewer that sees only 2 places. It can have another role only"));
+assert.ok(sayAccount({...lim, shut: true}).includes("A new password lets this person in again"));
+assert.ok(sayAccount({...lim, shut: true, role: "admin"}).includes("Make it a viewer again"));
+assert.ok(!sayNewPassword(vic).includes("limit") && sayNewPassword(lim).includes("keeps its limit, with 2 places"));
+assert.ok(sayNewPassword(bob).includes("second step") && sayNewPassword(bob).includes("tokens"));
+assert.ok(sayRole(vic, "admins").includes("sets one up") && !sayRole(vic, "nobody").includes("sets one up"));
+assert.ok(!sayRole(bob, "admins").includes("sets one up") && sayRole(bob, "admins").includes("tokens"));
+assert.ok(sayDelete(lim).includes("2 places are forgotten") && !sayDelete(vic).includes("forgotten"));
+"""
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0, out.stderr

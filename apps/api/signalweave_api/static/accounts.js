@@ -170,7 +170,7 @@ function placesPicked() {  // "Continue": what will change, and the question for
     const name = picking.name = $("#placesname").value.trim(), password = picking.password = $("#placespassword").value;
     askPerson({ title: `Make the account ${name}`, text: sayPlacesChange(name, true, change, left).replace(" It is signed out on all its devices.", ""), go: "Make it", back,
       path: "/api/accounts/limited", body: { name, new_password: password, add },
-      said: `The account ${name} is made. Tell this person the name and the password.` });
+      said: accountMade(name) });
     return;
   }
   if (!first && !change.add.length && !change.remove.length) { $("#stepmsg").textContent = "Nothing to change: no place was ticked or taken away."; return; }

@@ -148,13 +148,29 @@ From then on, signing in asks for the password and then for the code. So do maki
 - **Sign out everywhere or Reset?** *Sign out everywhere* ends your sessions, for example after you used somebody else's computer. The phone's codes stay good. For a
   lost phone that is not enough: change to another phone, or have it reset. Both also sign out the other devices. API tokens go on working after each of
   them: an admin revokes them in Admin.
-- **"Somebody who knows your password entered wrong codes"**: if that was not you, have a new password set
-  [on the server](DEPLOYMENT.md#lost-phone).
+- **"Somebody who knows your password entered wrong codes"**: if that was not you, change your password at once
+  (**Your sign-in**, **Change your password**).
 - **You are asked for a code and never turned this on?** Somebody knows your password and did. Tell an admin: you need a new password **and** a reset, then turn on your own.
 - **Type a code only into the page you always use.** It does not protect you from a page that only looks like this one.
 
 An admin can ask it of every admin or of everyone: Admin, **Sign-in**. Turn on your own first. Those without one are signed out and set it up when
 they next sign in, so tell them at once: whoever knows the password first can do it.
+
+## Passwords and accounts
+Experimental. **Your own password:** **Your sign-in**, **Change your password**. Enter the new one twice, then the present one, and a code if you have a second step. Your other devices are signed out. An admin's API tokens end with it.
+
+**You were given a password:** sign in with it, and the page asks for one of your own. Do that soon: until then the admin knows it too. If it is refused, somebody may have used it before you. Tell an admin.
+
+**You forgot it:** ask an admin.
+
+For an admin, under **Admin, Sign-in and accounts**. Each step asks for your own password, and a code if you have a second step, and is in the audit log.
+
+- **New account...**: name, role and a first password. Tell the person both, not through a channel that others read. Choose *viewer* unless more is needed. For somebody who is to see only some zones use the other button.
+- **Change...** beside a name: a new password, another role, *Sign out everywhere* for a lost device, *Delete the account*. Be sure who asks for a new password.
+- "Has not chosen a password yet" in the list: the person has not signed in since. If that takes long, ask, or delete the account.
+- Your own account is changed by another admin, except for the password. Have two admins.
+- "This account was changed since you opened this": another admin was faster. Close, and look at the list again.
+- An admin's password was stolen: [what to do](DEPLOYMENT.md#after-an-admins-password-was-stolen).
 
 ## Let somebody see only some places
 Experimental, for an admin. In **Admin, Sign-in** press **Places...** beside a viewer, tick the zones and lines that this person may see, and confirm with your password. The person is signed out and

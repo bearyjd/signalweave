@@ -2049,11 +2049,12 @@ function signedIn(user) {
 $("#tabs").append(...Object.keys(TABS).map((name) => { const b = el("button", name); b.type = "button"; b.onclick = () => go(name); return b; }));
 $("#login").onsubmit = async (ev) => {
   ev.preventDefault();
+  if (!sameTwice($("#login").elements.new_password, $("#loginnewagain"), $("#loginerror"))) return;
   const f = new FormData(ev.target), button = ev.target.querySelector("button");
   button.disabled = true;  // of two sign-ins at once, the page could show one user and the session be the other's
   try {
     const got = await api("/api/login", { method: "POST", body: JSON.stringify(Object.fromEntries(f)) });
-    ev.target.reset(); $("#loginerror").textContent = ""; askLoginCode(false);
+    ev.target.reset(); $("#loginerror").textContent = ""; askLoginCode(false); askLoginNew(false);
     signedIn(await api("/api/me"));
     noteSignIn(got, f.get("code"));
   } catch (e) { if (!loginNeeds(e, f)) $("#loginerror").textContent = e.message; }

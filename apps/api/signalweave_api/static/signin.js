@@ -122,12 +122,12 @@ function clockNote() {  // no code fits if the clocks are apart, and nobody woul
 function clearStep() {
   ["#stepkeytext", "#stepcodelist", "#stepmsg", "#stepsaid", "#stepasktext", "#steptitle", "#stepwhy"].forEach((s) => $(s).replaceChildren());
   $("#steplink").removeAttribute("href");
-  $("#stepask").reset(); $("#stepkey").reset(); clearPlaces();
+  $("#stepask").reset(); askFields([]); $("#stepkey").reset(); clearPlaces();
   $("#stepkept").checked = false; $("#stepdone").disabled = true;
 }
 function showStep(part, title) {
   clearStep();
-  ["home", "ask", "key", "codes", "places"].forEach((p) => ($(`#step${p}`).hidden = p !== part));
+  ["home", "account", "ask", "key", "codes", "places"].forEach((p) => ($(`#step${p}`).hidden = p !== part));
   document.querySelectorAll("#stepbox button:not(#stepdone)").forEach((b) => (b.disabled = false));
   $("#stepclose").hidden = part === "codes";
   $("#steptitle").textContent = title;
@@ -144,7 +144,7 @@ function closeStep() {  // also for who signs out, or leaves the page
 function resetSecondStep() {
   askedFrom = null;
   closeStep(); accountsGen++; accountsSending = accountsAgain = 0; accountsNow = null;
-  codeFields(false); askLoginCode(false);
+  codeFields(false); askLoginCode(false); askLoginNew(false);
   $("#login").reset();
   $("#signinnote").hidden = true; $("#signinnote").replaceChildren();
   $("#accounts").replaceChildren(); accountsSay(); $("#ruleform").reset();
@@ -164,33 +164,39 @@ async function stepRun(form, work) {
     } else if (form.elements.password) form.elements.password.value = "";
     clockNote();
     $("#stepmsg").textContent = e.status < 500 ? e.message
-      : `Not known whether this was done: ${e.message}. Close this and look before you try again.`;
+      : step?.unknown?.(e.message) ?? `Not known whether this was done: ${e.message}. Close this and look before you try again.`;
   } finally { if (n === stepGen) button.disabled = false; }
 }
 // Asks for the password, and the code if there is a second step, and sends both with `body`. `back`: to what was asked before.
 // `said`: for a change that the list of accounts shows, what to say when it is done. The person may close this window at any
 // moment, or the connection fail: the list is loaded again all the same, and the outcome stands beside it.
-function askPerson({ title, text, go, method = "POST", path, body = {}, then, back, said }) {
+// `fields`: what else is asked for, see `askFields`; then `said` may be a function of what was sent. `unknown`: what to say, for
+// a change that the list does not show, when its answer was lost.
+function askPerson({ title, text, go, method = "POST", path, body = {}, then, back, said, fields = [], unknown }) {
   stepGen++;
   showStep("ask", title);
   $("#stepasktext").textContent = text; $("#stepgo").textContent = go;
   $("#stepback").hidden = !back; $("#stepback").onclick = back ?? null;
+  askFields(fields);
   const question = {};
   step = { ask: async (form, current) => {
     const given = { password: form.password.value, code: form.code.value };
+    if (fields.includes("again") && !sameTwice(form.elements.new_password, form.elements.again, $("#stepmsg"))) return;
+    const sent = { ...body, ...asked(form, fields) }, what = fields.includes("name") ? `${title} ${sent.name}` : title;
     if (said) accountsSent();
     let got;
-    try { got = await api(path, { method, body: JSON.stringify({ ...body, ...given }), limit: said ? CHANGE_MS : undefined }); } catch (e) {
-      if (said && !(e instanceof SignedOut)) accountsAnswered(question, e.status < 500 ? `${title}: nothing was changed. ${e.message}`
-        : `${title}: it is not known whether this was done (${e.message}).`, e.status < 500 ? "refused" : "unknown");
+    try { got = await api(path, { method, body: JSON.stringify({ ...sent, ...given }), limit: said || unknown ? CHANGE_MS : undefined }); } catch (e) {
+      if (said && !(e instanceof SignedOut)) accountsAnswered(question, e.status < 500 ? `${what}: nothing was changed. ${e.message}`
+        : `${what}: it is not known whether this was done (${e.message}).`, e.status < 500 ? "refused" : "unknown");
       throw e;
     }
     if (said) {
       if (current()) closeStep();
-      await accountsAnswered(question, said);
+      await accountsAnswered(question, typeof said === "function" ? said(sent) : said);
     } else if (current()) await then(got);
-  } };
-  $("#stepask").elements.password.focus();
+  }, unknown };
+  $("#stepask").querySelector("div:not([hidden]) :is(input, select)")?.focus();
+  if (!fields.length) $("#stepask").elements.password.focus();
 }
 function showKey({ key, link }, title, confirm) {
   showStep("key", title);
@@ -226,6 +232,7 @@ async function openOwn(said = "") {
   if (a.required) lines.push("This server asks for it, so it cannot be turned off.");
   if (a.wrong_codes) lines.push(wrongCodes(a.wrong_codes));
   $("#stepsaid").textContent = lines.join(" ");
+  $("#stepownpassword").hidden = false;
   $("#stepon").hidden = a.on; $("#stepcodesnew").hidden = $("#stepphone").hidden = !a.on;
   $("#stepoff").hidden = !a.on || a.required;
   $("#stepmsg").textContent = said;
@@ -238,7 +245,7 @@ function ownFailed(e, said = "") {
   $("#stepmsg").textContent = `${said} Your sign-in could not be loaded: ${e.message}. Close this and open it again.`.trim();
 }
 const ownAgain = (said) => openOwn(said).catch((e) => ownFailed(e, said));  // after a change, which stands either way
-const wrongCodes = (n) => `Somebody who knows your password entered ${n} wrong codes in the last day. If that was not you, have your password changed on the server.`;
+const wrongCodes = (n) => `Somebody who knows your password entered ${n} wrong codes in the last day. If that was not you, change your password now, under Your sign-in.`;
 function beginOwn(title, text) {
   askPerson({ title, text, go: "Continue", path: "/api/account/second-step", then: (got) => {
     showKey(got, title, async (form, current) => {
@@ -261,6 +268,7 @@ function askLoginCode(on) {
 // What the server still wants after the right password. False if it is something else.
 function loginNeeds(e, f) {
   clockNote();
+  if (loginNew(e, f)) return true;
   if (e.need === "code") {
     const first = $("#logincode").hidden;
     askLoginCode(true);
@@ -269,14 +277,14 @@ function loginNeeds(e, f) {
   }
   if (e.need !== "setup") return false;
   if (!e.key) { askLoginCode(false); return false; }  // it was reset meanwhile: the next try, without a code, gets a key
-  const given = { username: f.get("username"), password: f.get("password") };
+  const given = { username: f.get("username"), password: f.get("password"), new_password: f.get("new_password") };
   stepGen++; $("#loginerror").textContent = "";
   showKey(e, "Set up your second step", async (form, current) => {
     let got;
     try {
       got = await api("/api/login", { method: "POST", body: JSON.stringify({ ...given, code: form.code.value }) });
     } catch (err) {
-      if (current() && (err.restart || err.need === "code")) {  // the key is void, or it is on already
+      if (current() && (err.restart || err.need === "code" || err.need === "password")) {  // the key is void, or it is on already
         closeStep(); askLoginCode(err.need === "code");
         $("#loginerror").textContent = err.message;
         return;
@@ -290,6 +298,7 @@ function loginNeeds(e, f) {
       try { signedIn(await api("/api/me")); } catch (err) { if (!(err instanceof SignedOut)) $("#loginerror").textContent = err.message; }
     });
   });
+  if (given.new_password) step.unknown = ownUnknown;
   $("#stepwhy").textContent = e.message;
   return true;
 }
@@ -348,8 +357,10 @@ async function loadAccounts() {
         path: "/api/accounts/second-step-reset", body: { name: a.name }, said: `The second step of ${a.name} is reset.` });
       td.append(b);
     }
+    if (a.name !== me?.name) td.append(td.firstChild ? " " : "", changeButton(a));
     if (a.role === "viewer" || "places" in a) td.append(td.firstChild ? " " : "", placesButton(a));
     const role = "places" in a ? `${a.role}, ${counted(a.places)}` : a.role;
+    if (a.given && !a.shut) return [a.name, `${role}. Has not chosen a password yet`, el("td", a.on ? "on" : "off", a.on ? "good" : "muted"), td];
     return [a.name, a.shut ? el("td", `${role}. Cannot sign in: "Places..." says why, and what to do`, "error") : role, el("td", a.on ? "on" : "off", a.on ? "good" : "muted"), td];
   }), "There is no account.");
   if (held) focusOn(held);
@@ -399,7 +410,7 @@ function setUpSecondStep() {
   $("#stepkept").onchange = (ev) => { $("#stepdone").disabled = !ev.target.checked; };
   $("#stepdone").onclick = () => { const after = step?.after; closeStep(); Promise.resolve(after?.()).catch(ownFailed); };
   $("#stepclose").onclick = closeStep;
-  setUpPlaces();
+  setUpPlaces(); setUpPeople();
   $("#stepbox").oncancel = (ev) => { if (!$("#stepcodes").hidden && !$("#stepkept").checked) ev.preventDefault(); };
   $("#stepbox").onclose = () => {  // also with the Escape key, which a browser does not let a page refuse twice
     if ($("#stepbox").open) return;  // it was opened again since, and that is not to be closed
@@ -407,7 +418,7 @@ function setUpSecondStep() {
     if (step) closeStep();
     if (after) Promise.resolve(after()).catch(ownFailed);
   };
-  $("#loginagain").onclick = () => { $("#login").reset(); askLoginCode(false); $("#loginerror").textContent = ""; $("#login").username.focus(); };
+  $("#loginagain").onclick = () => { $("#login").reset(); askLoginCode(false); askLoginNew(false); $("#loginerror").textContent = ""; $("#login").username.focus(); };
   $("#ruleform").onsubmit = (ev) => {
     ev.preventDefault();
     const rule = ev.target.rule.value;
