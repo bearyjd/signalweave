@@ -29,6 +29,7 @@ class Seen:
 class Event:
     def __init__(self, wall, quiet):
         self.wall, self.quiet, self.sent, self.dropped, self.owed = wall, quiet, False, False, None
+        self.old = False  # more than 2 days at a try without an answer
 
 
 class World:
@@ -37,7 +38,7 @@ class World:
         self.site, self.did = Site(path), []
         self.seen, self.host, self.on, self.paths = {h: Seen() for h in HOSTS}, "four", True, 0
         self.events, self.found, self.quiet, self.set_back = {}, [], None, False
-        self.words, self.wrote, self.calm = 0, True, False
+        self.words, self.wrote, self.calm, self.knows_old = 0, True, False, True
         unsent = AlertRules.unsent
 
         def looked(rules, *args):
@@ -69,6 +70,9 @@ class World:
             seen.first = None
         if not self.wrote:  # what core learnt while it could not write is lost with it
             self.nothing_owed()
+        if not self.knows_old:
+            for e in self.events.values():
+                e.old = False
 
     def tick(self):
         try:
@@ -78,6 +82,7 @@ class World:
             self.restart()
             return
         self.wrote = self.wrote or not self.site.fault
+        self.knows_old = self.knows_old or not self.site.fault
 
     def nothing_owed(self):
         for e in self.events.values():
@@ -120,10 +125,12 @@ class World:
             assert there > WAIT - 0.01, f"{there:.0f} s after it was reached"
 
     def away(self, seen):
-        seen.first = None
+        seen.first, self.knows_old = None, False
         for e in self.events.values():
-            if (self.site.now - e.wall).total_seconds() > 2 * DAY - 60:
+            age = (self.site.now - e.wall).total_seconds()
+            if age > 2 * DAY - 60:
                 e.owed = None
+            e.old = e.old or age > 2 * DAY + 60
 
     def back(self):
         """What is due when a receiver is there (again) has to be sent, if it stays: what is not a day old, and what was
@@ -144,6 +151,7 @@ class World:
             if not self.set_back:
                 assert len(events) == alert["count"] and not any(e.dropped for e in events)
                 assert not any(e.sent for e in events), "sent twice"
+                assert not any(e.old for e in events), "sent though it was too old"
             for e in events:
                 e.sent = True
 

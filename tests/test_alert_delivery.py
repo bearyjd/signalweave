@@ -849,6 +849,52 @@ def test_what_was_due_when_it_was_back_is_kept_by_a_core_that_started_with_a_ful
     assert ha.connected == [0] and [(t, b["alerts"][0]["kind"]) for t, b in ha.got] == [(120, "activity")]
 
 
+@pytest.mark.parametrize("fails", [True, False])
+def test_a_try_without_an_answer_drops_what_is_too_old_before_the_store_can_be_read(site, fails):
+    """There for moments after 23 and 46 hours. Core is started again after 49, with a full disk: its first try fails or
+    not, and the receiver is back before the store is."""
+    site.use(RULE, SYSTEM)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    times = [23 * HOURS, 46 * HOURS, 49 * HOURS]
+    ha = Starting(site, [(t, t + 60) for t in times[:2]] + [(times[2] + 30 * fails, FOREVER)])
+    ha.run(20)
+    for t in times[:2]:
+        site.now = ha.t0 + timedelta(seconds=t)
+        ha.run(t + 200)
+    assert site.sender._kept and not ha.got
+    site.now, site.fault = ha.t0 + timedelta(seconds=times[2]), "unwritable"
+    restart(site)
+
+    def recovers():
+        site.fault = None
+    ha.run(times[2] + 900, {times[2] + 60: recovers})
+    assert len(ha.connected) == 3 and len(ha.got) == (0 if fails else 1)
+
+
+@pytest.mark.parametrize("away, sent, last", [
+    (0, 480, ("status", 503)), (5, 480, ("status", 503)), (400, 520, ("status", 503)), (3600, 3720, ("status", 503)),
+    (-60, 60, ("status", 503)),  # the clock was set back
+    (5, 125, ("timeout", None))])
+def test_a_receiver_that_refused_has_its_pause_after_a_restart_too(site, away, sent, last):
+    """In seconds from the last try. Core connects at once, and the 2 minutes run beside the pause. For a receiver that
+    did not answer there is only the wait."""
+    due(site)
+    site.answer = ("status", 503)
+    assert [len(site.after(minutes=m)) for m in (0, 1, 1, 2)] == [1] * 4
+    site.answer = last
+    assert len(site.after(minutes=4)) == 1  # the next one in 8 minutes
+    refused, count = site.now, len(site.sent)
+    site.now += timedelta(seconds=away)
+    site.answer = (None, 200)
+    restart(site)
+    site.after()
+    assert site.sender._reached
+    while len(site.sent) == count and site.now < refused + timedelta(hours=2):
+        site.after(seconds=5)
+    assert (site.now - refused).total_seconds() == sent
+
+
 @pytest.mark.parametrize("change, sent", [
     (on_and_off, 0), (lambda s: save(s.settings, s.now, address=SECRET + "2"), 1)], ids=["off and on", "path"])
 def test_a_new_address_is_tried_at_once_and_the_same_one_after_its_pause(site, change, sent):

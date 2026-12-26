@@ -467,9 +467,10 @@ class Sender:
     *What an alert may hold.* What arrived in the last 24 hours. When core reaches the receiver, what is due then is
     kept: `_kept` is the time of arrival from which on it counts, and when that ends, a day later. So no limit can end
     in the wait, however often the receiver was there before, nor in quiet hours that begin in it. What was kept before
-    and still is stays in it. Only a try without an answer takes from it: what arrived more than 2 days before. It ends
-    when an alert is delivered or nothing is due. This is stored, and compared at every look, so it is written as soon
-    as the store takes it. A new address or switching on drops what is from before, as ever.
+    and still is stays in it. Only a try without an answer takes from it: what arrived more than 2 days before, `_cut`,
+    also if what is stored can only be read later. It ends when an alert is delivered or nothing is due. This is stored,
+    and compared at every look, so it is written as soon as the store takes it. A new address or switching on drops
+    what is from before, as ever.
 
     Not seen: a receiver that is off only between two tries, one behind a proxy that answers in its place, and one that
     is saved under another name (or its number) while it starts: that one begins a wait of its own.
@@ -488,8 +489,10 @@ class Sender:
         self._failures = 0
         self._reached: dict[tuple[str, int], float] = {}
         self._kept: tuple[datetime, datetime] | None = None
+        self._cut: datetime | None = None
         self._ahead = timedelta()  # the time base of the alerts, less the wall clock
         self._next = 0.0
+        self._rest = 0.0  # the end of the pause that a start of core fell into: until then it only connects
         self._last: tuple[dict, bool, list | None] | None = None  # (settings, whether problems are sent, quiet hours)
         self._fault_told = False
         self._tested: tuple[str, dict | None] | None = None  # the latest test and its result
@@ -571,7 +574,7 @@ class Sender:
         if alerts and self._clock() >= self._next:
             if _receiver(conf) not in self._reached:
                 self._record(conf, marks, self._attempt(conf, lambda: None))  # only a connection
-            if not self._ready(conf):
+            if not self._ready(conf) or self._clock() < self._rest:
                 return
             held: dict[str, Any] = {}
 
@@ -599,15 +602,21 @@ class Sender:
         """Take up what is stored, if core was restarted, or the address or the switch was changed."""
         if self._on == conf["on"]:
             return
-        if not stored.get("result"):  # a new address: the pause was for another one
-            self._next = 0.0
+        self._marks, self._failures = stored.get("rules", {}), stored.get("failures", 0)
+        result = stored.get("result")
+        if not result:  # a new address: the pause was for another one
+            self._next = self._rest = 0.0
+        elif result["status"] is not None:  # core was started again, and the receiver had answered
+            ago = (self._wall() - parse_ts(result["at"])).total_seconds()
+            if ago >= 0:  # else the clock was set back
+                self._rest = self._clock() + self._pause() - ago
         if stored.get("kept"):
             since, end = map(parse_ts, stored["kept"])
+            since = max(since, self._cut) if self._cut else since
             if self._kept is None:
                 self._kept = since, end
             elif self._kept[1] - LONGEST <= end:  # reached before this could be read, and it still counted then
                 self._kept = min(since, self._kept[0]), max(end, self._kept[1])
-        self._marks, self._failures = stored.get("rules", {}), stored.get("failures", 0)
         self._on = conf["on"]
 
     def _due(self, conf: dict, now: datetime) -> tuple[list[dict], dict, dict]:
@@ -709,8 +718,9 @@ class Sender:
         reason, status = self._send(conf, make)
         if reason not in (None, "nothing") and status is None:
             self._reached.pop(_receiver(conf), None)
+            self._cut = self._wall() + self._ahead - 2 * LONGEST
             if self._kept:
-                self._kept = max(self._kept[0], self._wall() + self._ahead - 2 * LONGEST), self._kept[1]
+                self._kept = max(self._kept[0], self._cut), self._kept[1]
         elif _receiver(conf) not in self._reached:
             self._reached[_receiver(conf)] = self._clock()
             now = self._wall() + self._ahead

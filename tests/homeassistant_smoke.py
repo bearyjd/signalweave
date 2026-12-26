@@ -562,12 +562,12 @@ def webhook(t: Trial) -> None:
     entity = until(lambda: t.states().get("automation.signalweave_alert"), 20)
     check(entity and entity["state"] == "on", "Home Assistant takes the automation as it is written")
     t.address(WEBHOOK)
-    pressed = time.monotonic()  # the first contact
     got = t.test_button()
     ran = until(t.last_run, 10)
     log = (t.ha / "home-assistant.log").read_text()
     check(got.get("result", {}).get("reason", "?") is None and ran and "notify" not in log,
           "with no phone the automation runs, sends nothing and logs no error")
+    reached = datetime.fromisoformat(ran).timestamp() if ran else time.time()  # just after the first contact
     t.ha_ask("/api/mobile_app/registrations", {
         "app_id": "trial", "app_name": "Trial", "app_version": "1", "device_name": "Phone", "device_id": "trial-phone",
         "manufacturer": "none", "model": "none", "os_name": "none", "os_version": "1", "supports_encryption": False,
@@ -591,8 +591,9 @@ def webhook(t: Trial) -> None:
     t.say("porch", "porch-cam", "vision.vehicle.entered", {"track_id": "a1", "category": "car"}, zone="Porch")
     said = time.monotonic()
     message = t.next_push(180)
-    check(time.monotonic() - pressed >= 119, "the first alert waits until core has reached it for 2 minutes",
-          f"{time.monotonic() - pressed:.0f} s after the first test")
+    waited = time.time() - reached
+    check(waited >= 119, "the first alert waits until core has reached it for 2 minutes",
+          f"{waited:.0f} s after Home Assistant ran it for the first test")
     check(message is not None and "in Porch: 1 (simulated)." in message and "more" not in message,
           f"an arrival reaches the phone's service ({time.monotonic() - said:.0f} s)", message)
     t.dashboard()

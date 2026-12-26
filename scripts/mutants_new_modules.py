@@ -462,6 +462,7 @@ EQUIVALENT: dict[str, str] = {
         "set at the first look, before it is used",
     "delivery:Sender.__init__:const:0.0#1":
         "set at the first look; before it, a steady clock that is past its first second",
+    "delivery:Sender.__init__:const:0.0#2": "a clock that never says less than a second",
     "delivery:Sender.tick:cmp:now > self._kept[1]#1":
         "they differ in one microsecond",
     "delivery:Sender._begin:const:0.0#1":
