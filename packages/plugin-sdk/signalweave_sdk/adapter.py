@@ -71,7 +71,7 @@ class SensorAdapter(abc.ABC):
     def stop(self) -> None:
         self.health.state = "stopped"
 
-    def set_moving(self, moving: bool) -> None:
+    def set_moving(self, moving: bool) -> None:  # noqa: B027 - optional: most sensors have no use for it
         """The node is moving, or stands. A sensor with other settings for that takes them at its next measurement."""
 
     def last_events(self) -> list[Event]:

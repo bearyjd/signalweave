@@ -2624,3 +2624,22 @@ and it says so. `FORBIDDEN_KEYS`, the identifier check and the rules of AGENTS.m
 
 **Cost of reversing.** High for item 2: it would need another ADR, the owner's approval and new rules for retention,
 access and consent.
+
+### ADR-0046: A node can tell that it moves, and its sensors take other settings by themselves
+
+**Status:** accepted 2026-12-27, experimental. **Context.** A box that travels in a car needs other radio settings than
+one at home, and what it reads on the road must not count as what is usual at home.
+
+**Decision.**
+1. A GPS with `motion = true` (off by default) says `moving` from the receiver's speed, with two thresholds and hold
+   times. It needs no position. Without a fix or a speed nothing changes.
+2. The node tells every sensor. The radio takes the `mobile` table of its own block in `edge.toml` (bands, period,
+   gain). No sensor is stopped or swapped, and the server cannot set the table. Swapping prepared sensors (ADR-0031)
+   was not used: a bad driver setting would then restart the node into it again every time it moved.
+3. Radio readings taken while moving carry `moving`, and the baseline leaves them out.
+4. `moving` is not in the event lists that viewers get.
+
+**Consequences.** A server older than this refuses events with `moving`, so it is updated first. When a box stops, it
+counts as moving for `still_after_s` more; when it starts, the first seconds count as standing.
+
+**Cost of reversing.** Low: drop the key, the setting and the table. Schema stays 1.

@@ -8,8 +8,8 @@ the spread (median absolute deviation, never below `MIN_SPREAD_DB`) taken the sa
 fixed sentence with the band label and a whole number of decibels.
 
 Each reading is compared with the cell of its own UTC hour. Readings flagged `overflow` or `rate_suspect` are left out,
-and `uncalibrated` ones are only compared with other uncalibrated ones (a different scale). Readings taken while the node
-was moving are left out too (ADR-0046).
+and `uncalibrated` ones are only compared with other uncalibrated ones (a different scale). Readings taken while the
+node was moving are left out too (ADR-0046).
 
 Hours are UTC hours, said so in the text: local hours would move the cells twice a year in places with daylight saving.
 Nothing here is measured against a radio: the numbers it works on are whatever the sensor reported (a simulated one

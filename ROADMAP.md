@@ -50,7 +50,8 @@ Decided by the owner on 2026-12-23: alerts may leave the dashboard. Built, exper
 Decided by the owner on 2026-12-27 ([what it does and does not](docs/ANTI-STALKING.md), ADR-0045). In this order, one
 change each:
 1. Name and scope (done with this text).
-2. The box knows that it moves (from GPS speed, no position needed) and its radio uses other settings then.
+2. The box knows that it moves (from GPS speed, no position needed) and its radio uses other settings then (built, experimental,
+   ADR-0046).
 3. Sweep: a signal strength meter per band, to search one's own car and belongings. Experimental, receive-only.
 4. "An unrecognized device is on the network", as yes or no, the latest only.
 5. A timeline of movement, radio activity, counts and registered devices.

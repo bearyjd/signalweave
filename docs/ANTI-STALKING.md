@@ -47,7 +47,7 @@ anybody who passes by. The rules are in [AGENTS.md](../AGENTS.md) and [PRIVACY.m
 | "Louder than usual" | A comparison with earlier weeks, for an operator or a token through the programming interface; the dashboard does not show it. Needs 7 days of usable readings | Experimental |
 | Your own devices | "Home" or "away" for devices that you registered, on your local network. A sleeping phone can read as away | Experimental |
 | Unrecognized device | "Something that is not registered is on your network", with nothing about it | Planned |
-| Moving or standing | A box in a car notices that it moves and changes what its radio does | Planned |
+| Moving or standing | A box in a car notices that it moves and changes what its radio does ([how](DEPLOYMENT.md#a-node-in-a-car-experimental)) | Experimental, hardware-dependent; not tried on the road |
 | Sweep | A signal strength meter to search your car and belongings for something that transmits | Planned |
 | Timeline | Movement, radio levels, counts and your devices side by side | Planned |
 | Records | CSV export and reports | Experimental. One handover file with checksums and notes is planned |

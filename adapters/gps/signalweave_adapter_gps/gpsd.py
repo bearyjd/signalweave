@@ -29,7 +29,7 @@ def sends_position(config: dict) -> bool:
 
 
 def tells_motion(config: dict) -> bool:
-    """The setting `motion`: whether to tell that the receiver moves. Off unless asked for: it shows when you travelled."""
+    """The setting `motion`: whether to tell that the receiver moves. Off unless asked for: it shows when you travel."""
     wanted = config.get("motion", False)
     if not isinstance(wanted, bool):
         raise ValueError("motion takes true or false")

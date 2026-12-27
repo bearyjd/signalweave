@@ -34,8 +34,9 @@ same way and under the same flags.
 
 config: source ("soapy" | "file" | "synthetic"), bands ([{name, center_hz, sample_rate}]),
 period_s, fft_size, averages, spectrum_bins (0 disables), occupancy_threshold_db,
-calibration_db, mobile (a table with any of bands, period_s, gain_db, used while the node moves; ADR-0046), driver (soapy args, e.g. "driver=bladerf"), driver_root (full path of a SoapySDR installation
-of your own, whose driver modules are used instead of the system's), gain_db, path (cf32 file).
+calibration_db, driver (soapy args, e.g. "driver=bladerf"), driver_root (full path of a SoapySDR installation
+of your own, whose driver modules are used instead of the system's), gain_db, path (cf32 file), mobile (a table with any
+of bands, period_s and gain_db, used while the node moves; ADR-0046).
 """
 from __future__ import annotations
 
