@@ -62,7 +62,8 @@ def camera(core, since, until, zones=("Door",)):
 def test_each_row_says_what_is_known_and_nothing_else(core):
     band(core, ago(hours=5), -60)
     band(core, ago(hours=5, seconds=-5), -40)
-    for n in range(0, 61, 5):
+    alive(core, "gps", ago(hours=2), ago(hours=1))
+    for n in range(0, 61):
         put(core, "gps.fix", ago(hours=2, minutes=-n), sensor="gps", fix="3d", moving=False)
     put(core, "gps.fix", ago(minutes=30), sensor="gps", fix="3d", moving=True)
     put(core, "vision.person.entered", ago(hours=1), sensor="cam", zone="Door", track_id="a1")
@@ -86,6 +87,31 @@ def test_a_receiver_without_a_fix_and_a_single_report_do_not_show_standing(core)
     assert False not in timeline(core, NOW, 24)["moving"][0]["cells"][:at_cell(1)]
 
 
+def test_moving_then_silence_and_reports_without_moving_never_show_standing(core):
+    alive(core, "gps", ago(hours=5), NOW)
+    for n in range(0, 60, 10):
+        put(core, "gps.fix", ago(hours=4, minutes=-n), sensor="gps", fix="3d", moving=True)
+    put(core, "gps.fix", ago(hours=2), sensor="gps", fix="3d", moving=False)
+    for n in range(1, 60):
+        put(core, "gps.fix", ago(hours=2, minutes=-n), sensor="gps", fix="none")
+    assert False not in timeline(core, NOW, 6)["moving"][0]["cells"]
+
+
+def test_standing_needs_a_receiver_that_ran(core):
+    for n in range(0, 61):
+        put(core, "gps.fix", ago(hours=2, minutes=-n), sensor="gps", fix="3d", moving=False)
+    assert False not in timeline(core, NOW, 24)["moving"][0]["cells"]
+
+
+def test_a_short_stay_inside_a_cell_is_there(core):
+    alive(core, "lan", ago(hours=23), NOW)
+    put(core, "presence.enrolled_device", ago(hours=20), sensor="lan", enrollment_ref="phone", present=False)
+    put(core, "presence.enrolled_device", ago(minutes=299), sensor="lan", enrollment_ref="phone", present=True)
+    put(core, "presence.enrolled_device", ago(minutes=287), sensor="lan", enrollment_ref="phone", present=False)
+    cells = timeline(core, NOW, 168)["devices"][0]["present"]
+    assert cells.count(True) == 1 and cells[-1] is False
+
+
 def test_a_device_state_holds_only_while_its_sensor_runs(core):
     alive(core, "lan", ago(hours=30), ago(hours=10))
     put(core, "presence.enrolled_device", ago(hours=30), sensor="lan", enrollment_ref="phone", present=True)
@@ -96,7 +122,7 @@ def test_a_device_state_holds_only_while_its_sensor_runs(core):
     assert set(timeline(core, NOW, 24)["devices"][0]["present"][at_cell(9):]) == {None}
     put(core, "presence.enrolled_device", ago(hours=3), sensor="lan", enrollment_ref="phone", present=False)
     cells = timeline(core, NOW, 24)["devices"][0]["present"]
-    assert cells[at_cell(3)] is False and cells[-1] is False and cells[at_cell(5)] is None
+    assert cells[at_cell(3) + 1] is False and cells[-1] is False and cells[at_cell(5)] is None
     put(core, "presence.enrolled_device", ago(minutes=1), sensor="lan", enrollment_ref="phone", present=False,
         withdrawn=True)
     assert timeline(core, NOW, 24)["devices"] == []

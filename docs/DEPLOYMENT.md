@@ -1057,7 +1057,8 @@ The Timeline tab (operators and admins) shows one period, 6 hours, 24 hours or 7
 whether a node with a GPS moved, the loudest reading of each radio band (shaded against that band only), the visits each
 camera zone and line counted, and whether your registered devices were there. A hatched cell means that the camera was
 not watching, that its view was dark, blocked or moved, or that this is not known; an empty one that nothing is known.
-Neither means that nothing happened. "Standing" is shown only where a receiver with a fix reported throughout. A
+Neither means that nothing happened. "Standing" is shown only where a running receiver with a fix said so throughout, at least every 3
+minutes. A device is "there" in a cell if it was there for any of it, "not there" only if that was known for all of it. A
 device's state is shown only while its sensor ran without a break since the state was reported, so after a restart or a
 fault the row is empty until it is reported again. Device reports are kept 7 days: one that has not changed for longer
 is not shown. Two things in the same cell are not thereby connected: the page draws them side by side and judges

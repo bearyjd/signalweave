@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from signalweave_analytics.spans import GAP
 from signalweave_events import format_ts, parse_ts
 
 from .coverage import COUNTED, CROSSED, Coverage, Scope, coverage
@@ -16,6 +15,7 @@ VISITS = tuple(f"vision.{kind}.entered" for kind in ("vehicle", "person", "anima
     "vision.person.detected",)
 PRESENCE = "presence.enrolled_device"
 SLACK = timedelta(seconds=1)  # times are stored by the second
+HOLD = timedelta(minutes=3)  # a receiver reports every minute: this long a "standing" speaks for itself and no longer
 
 
 def _covers(spans: list[tuple[datetime, datetime]], a: datetime, b: datetime) -> bool:
@@ -76,31 +76,34 @@ def timeline(core: CoreService, now: datetime, hours: int) -> dict:
                 simulated.add(("band", *key))
 
         # the box: only reports of a receiver that had a fix say anything. Without one the node's `moving` is what it
-        # held before (ADR-0046).
-        fixes: dict[str, list] = {}
-        for e in read("gps.fix", format_ts(start - GAP)):
+        # held before (ADR-0046), and a report without `moving` is from a node that does not know yet.
+        fixes: dict[tuple, list] = {}
+        for e in read("gps.fix", format_ts(start - HOLD)):
             m = e["metadata"]
-            if "moving" not in m:
-                continue
-            fixes.setdefault(e["node_id"], []).append(
-                (parse_ts(e["timestamp"]), m["moving"] if m.get("fix") in ("2d", "3d") else None))
+            fixes.setdefault((e["node_id"], e["sensor_id"]), []).append(
+                (parse_ts(e["timestamp"]), m.get("moving") if m.get("fix") in ("2d", "3d") else None))
             if e["provenance"].get("synthetic"):
                 simulated.add(("moving", e["node_id"]))
+        up: dict[tuple, list] = {}
+        if fixes:
+            ran = coverage(core, start - HOLD, now, now, Scope(("gps.fix",), sensors=tuple(sorted(fixes))))
+            up = {k: [(s.start, s.end) for s in v if s.state == "watched"] for k, v in ran.sensors.items()}
         moving: dict[str, list] = {}  # node -> cells: None not known, True moved, False stood
-        for node, said in fixes.items():
+        for key, said in sorted(fixes.items()):
+            if all(value is None for _, value in said):
+                continue
             said.sort(key=lambda s: s[0])
-            # each report with a fix speaks until the next one, but no longer than a gap
-            held = [(at, min(after, at + GAP)) for (at, value), (after, _) in
-                    zip(said, [*said[1:], (now, None)], strict=True) if value is not None]
-            row = [None] * CELLS
+            # "standing" speaks until the next report, but not for long; "moving" never says anything of standing
+            stood = [(at, min(after, at + HOLD)) for (at, value), (after, _) in
+                     zip(said, [*said[1:], (now, None)], strict=True) if value is False]
+            row = moving.setdefault(key[0], [None] * CELLS)
             for i in range(CELLS):
                 a, b = start + step * i, min(start + step * (i + 1), now)
                 inside = [value for at, value in said if a <= at < b or (i == CELLS - 1 and at == now)]
                 if True in inside:
                     row[i] = True
-                elif None not in inside and _covers(held, a, b):
+                elif row[i] is None and None not in inside and _covers(stood, a, b) and _covers(up.get(key, []), a, b):
                     row[i] = False  # it stood for all of the cell, as far as can be told
-            moving[node] = row
 
         # cameras: a row for each zone and line, each with what was watched of that one
         counted: dict[tuple, list] = {}
@@ -153,14 +156,19 @@ def timeline(core: CoreService, now: datetime, hours: int) -> dict:
         said.sort(key=lambda s: s[0])
         if said[-1][1] is None:  # withdrawn: nothing of it is shown
             continue
-        cells, at, state, i = [None] * CELLS, None, None, 0
+        cells, before, i = [None] * CELLS, None, 0
+        ran = running.get((node, sensor), [])
         for n in range(CELLS):
-            end = min(start + step * (n + 1), now)
-            while i < len(said) and said[i][0] <= end:
-                at, state = said[i]
+            a, b = start + step * n, min(start + step * (n + 1), now)
+            while i < len(said) and said[i][0] <= a:
+                before = said[i]
                 i += 1
-            if state is not None and _covers(running.get((node, sensor), []), at, end):
-                cells[n] = state
+            inside = [value for at, value in said[i:] if at <= b]
+            # "there" for any of the cell; "not there" only if that was known for all of it
+            if True in inside or (before and before[1] is True and _covers(ran, before[0], a)):
+                cells[n] = True
+            elif before and before[1] is False and _covers(ran, before[0], b):
+                cells[n] = False
         devices.append({"node_id": node, "ref": ref, "present": cells,
                         "simulated": (PRESENCE, node, ref) in simulated or (node, sensor) in simulated})
 
