@@ -48,12 +48,13 @@ import os
 import re
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Protocol
 
 import numpy as np
 from signalweave_events import make_event
 from signalweave_events.privacy import LABEL
+from signalweave_events.regions import sweep_bands
 from signalweave_sdk import Capabilities, Reason, SensorAdapter, seconds_since
 
 log = logging.getLogger("signalweave.sdr")
@@ -497,8 +498,12 @@ class SpectrumAdapter(SensorAdapter):
                     and (above is None or value > above))
 
         sweep = self.config.get("sweep", {})
-        if not isinstance(sweep, dict) or set(sweep) - {"bands", "period_s", "gain_db", "for_s"}:
-            raise ValueError("sweep takes a table with bands, period_s, gain_db and for_s only")
+        if not isinstance(sweep, dict) or set(sweep) - {"bands", "region", "period_s", "gain_db", "for_s"}:
+            raise ValueError("sweep takes a table with bands or region, period_s, gain_db and for_s only")
+        if "region" in sweep:
+            if "bands" in sweep:
+                raise ValueError("sweep takes bands or region, not both")
+            sweep = {**sweep, "bands": sweep_bands(sweep["region"])}
         if sweep and not sweep.get("bands"):
             raise ValueError("sweep.bands names no band")
         if ("period_s" in sweep and not number(sweep["period_s"], 0)
@@ -647,6 +652,23 @@ class SpectrumAdapter(SensorAdapter):
             raise TimeoutError(Reason(f"SDR delivered too few distinct samples ({len(clean)} of {n})"))
         return clean, overflow, factor, suspect
 
+    def _band(self, band: dict, n: int, fft: int) -> tuple:
+        """(psd, power, floor, occupancy, overflow, factor, suspect) of a band. A band wider than the radio takes at
+        once is read slice by slice, and the loudest slice is the band: a transmitter is narrow and in one of them."""
+        if self._sweeping and "slices" not in band:
+            band = {**band, "center_hz": band["center_hz"] + band["sample_rate"] / 8}
+        loudest, lost, repeats, doubted = None, False, 1, False
+        for center in band.get("slices") or [band["center_hz"]]:
+            if self._source is None:  # closed by a band that failed
+                self._source = self._open()
+            iq, overflow, factor, suspect = self._measurement({**band, "center_hz": center}, n, fft)
+            psd = power_spectrum(iq, fft)
+            got = (psd, *measure(psd, float(self.config.get("occupancy_threshold_db", 6))))
+            if loudest is None or got[1] > loudest[1]:
+                loudest = got
+            lost, repeats, doubted = lost or overflow, max(repeats, factor), doubted or suspect
+        return (*loudest, lost, repeats, doubted)
+
     def poll(self, now: datetime):
         job = self._job
         if job and job.thread.is_alive():
@@ -772,14 +794,12 @@ class SpectrumAdapter(SensorAdapter):
         worst = 1
         failed = None  # why a band of the sweep could not be read
         bands = self._now_set("bands", self.bands, moving)
+        began = self._clock()
         for band in bands:
             # A sweep tunes an eighth of the width above the centre: what is left out around the tuned frequency (the
             # receiver's own spike) must not be the very frequency that was asked for.
-            tuned = ({**band, "center_hz": band["center_hz"] + band["sample_rate"] / 8} if self._sweeping else band)
             try:
-                if self._source is None:  # closed by a band that failed
-                    self._source = self._open()
-                iq, overflow, factor, suspect = self._measurement(tuned, n, fft)
+                psd, power, floor, occupancy, overflow, factor, suspect = self._band(band, n, fft)
             except Exception as exc:  # noqa: BLE001 - raised by `_publish`, after what was measured
                 if self._sweeping:  # the other bands are still searched
                     failed = type(exc).__name__
@@ -788,8 +808,6 @@ class SpectrumAdapter(SensorAdapter):
                     raise
                 return events, worst, _to_raise_later(exc)
             worst = max(worst, factor)
-            psd = power_spectrum(iq, fft)
-            power, floor, occupancy = measure(psd, float(self.config.get("occupancy_threshold_db", 6)))
             flags = ([] if offset is not None else ["uncalibrated"]) + (["overflow"] if overflow else [])
             score = 1.0
             if factor > 1:
@@ -807,6 +825,7 @@ class SpectrumAdapter(SensorAdapter):
                           privacy_class="public", timestamp_uncertainty_ms=1000.0)
             shift = offset or 0.0
             if self._sweeping:  # a level to search by, seen by operators only and kept for days
+                common["when"] = now + timedelta(seconds=max(0.0, self._clock() - began))  # a pass takes seconds
                 events.append(make_event(event_type="rf.sweep", retention_category="short", metadata={
                     "band": band["name"], "center_hz": band["center_hz"], "power_dbm": round(power + shift, 2),
                     "occupancy": round(occupancy, 3), "band_count": len(bands)}, **common))

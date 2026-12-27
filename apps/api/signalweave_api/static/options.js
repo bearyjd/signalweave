@@ -73,7 +73,7 @@ function drawOptions(list) {
     const row = [s.node_id, s.sensor_id, cell];
     if (admin) {
       const td = el("td");
-      if (!s.waiting) td.append(...s.choices.filter((o) => !o.chosen).map((o) => choiceButton(s.node_id, s.sensor_id, o)));
+      if (!s.waiting) td.append(...s.choices.filter((o) => !o.chosen && !o.option.startsWith("scan-")).map((o) => choiceButton(s.node_id, s.sensor_id, o)));
       row.push(td);
     }
     return row;

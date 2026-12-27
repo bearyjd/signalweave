@@ -88,6 +88,7 @@ from signalweave_core.walktest import WALK_SECONDS, WalkTests
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.commands import ABSENT, SAME_NAME, starts_real, validate_settings
 from signalweave_events.privacy import EVENT_TYPES, NAME
+from signalweave_events.regions import COUNTRIES
 from signalweave_events.zone_presets import ZONE_PRESETS
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -2095,7 +2096,9 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                        band_count=m.get("band_count"), flags=e["quality"].get("flags", []),
                        simulated=bool(e["provenance"].get("synthetic")))
             row["points"].append([received, m["power_dbm"]])
-        return {"rows": [rows[k] for k in sorted(rows)], "until": format_ts(ref)}
+        return {"rows": [rows[k] for k in sorted(rows)], "until": format_ts(ref),
+                "countries": sorted(([code, name, plan] for code, (name, plan) in COUNTRIES.items()),
+                                    key=lambda row: row[1])}
 
     @app.get("/api/storage")
     def storage(who=Depends(operator_or_token), c: CoreService = Depends(core)):

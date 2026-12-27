@@ -2,7 +2,7 @@
 // Sweep (ADR-0047): a signal strength meter per band, for searching one's own car and belongings. The quiet reading and
 // the peaks are kept in this page only. Data is written with textContent only. Nothing old is shown as current.
 
-const SWEEP_EVERY_MS = 2000, SWEEP_FRESH_S = 10, SWEEP_WAIT_MS = 5000;
+const SWEEP_EVERY_MS = 2000, SWEEP_FRESH_S = 20, SWEEP_WAIT_MS = 5000;
 let sweepTimer = null, sweepRun = 0, sweepSince = "", sweepPeaks = {}, sweepQuiet = {}, sweepData = null;
 let sweepSeen = {}, sweepClearNext = false;  // every row shown so far: a radio that falls silent stays, as silent
 
@@ -52,7 +52,7 @@ function sweepQuietOf(data) {
 
 // What to say under the meter, worst first.
 function sweepNotes(rows) {
-  if (!rows.length) return ["NOTHING IS BEING SEARCHED: no sweep readings in the last 10 minutes. An admin starts a sweep by choosing the sweep setting of the radio under Admin; if it is chosen already, choose installed first. If a sweep was started just now and nothing comes, the radio is not delivering."];
+  if (!rows.length) return ["NOTHING IS BEING SEARCHED: no sweep readings in the last 10 minutes. An admin starts one with Scan; after one has ended, press Stop scan first. If a scan was started just now and nothing comes within a minute, the radio is not delivering."];
   const notes = [], radios = {};
   for (const r of rows) (radios[`${r.node} ${r.sensor}`] ??= []).push(r);
   for (const [name, of] of Object.entries(radios)) {
@@ -80,6 +80,9 @@ function sweepBlank(note) {
 function sweepForget() {
   sweepStop(); sweepPeaks = {}; sweepQuiet = {}; sweepSince = ""; sweepSeen = {}; sweepClearNext = false;
   sweepBlank("");
+  sweepRadios = [];
+  ["#sweepradio", "#sweepcountry", "#sweepstate"].forEach((s) => $(s).replaceChildren());
+  $("#sweepstartrow").hidden = true;
 }
 
 function sweepClear() {
@@ -117,11 +120,53 @@ function sweepDraw(answer) {
   $("#sweepnote").textContent = sweepNotes(rows).join(" ");
 }
 
+// The radios that can be told to scan, from what their nodes offer (options.js). A scan is a choice like any other, so
+// it is sent the same way and takes the password.
+let sweepRadios = [];
+async function sweepOffers() {
+  if (!me || me.role !== "admin") return;
+  const mine = session, list = await api("/api/sensor-options").catch(() => []);
+  if (mine !== session) return;
+  sweepRadios = list.filter((s) => s.choices.some((o) => o.option.startsWith("scan-")));
+  const pick = $("#sweepradio"), had = pick.value;
+  pick.replaceChildren(...sweepRadios.map((s, i) => Object.assign(el("option", `${s.node_id} ${s.sensor_id}`), { value: String(i) })));
+  if (sweepRadios[had]) pick.value = had;
+  $("#sweepradiorow").hidden = sweepRadios.length < 2;
+  sweepState();
+}
+function sweepState() {
+  const radio = sweepRadios[$("#sweepradio").value], now = radio?.choices.find((o) => o.chosen)?.option || "";
+  $("#sweepscan").disabled = !radio || radio.waiting || now.startsWith("scan-");
+  $("#sweepstop").disabled = !radio || radio.waiting || !now.startsWith("scan-");
+  $("#sweepstate").textContent = !radio ? "No radio offers a scan: its node needs a fixed gain (gain_db) set for it."
+    : radio.waiting ? "Waiting for the node." : now.startsWith("scan-") ? `Scan chosen (${now.slice(5)}).` : "";
+}
+function sweepCountries(countries) {
+  const pick = $("#sweepcountry");
+  if (pick.options.length) return;
+  pick.replaceChildren(...countries.map(([code, name, plan]) => Object.assign(el("option", name), { value: code, title: plan })));
+  const here = (navigator.language.split("-")[1] || "").toUpperCase();  // the browser's own setting; nothing is sent
+  if (countries.some((c) => c[0] === here)) pick.value = here;
+}
+function sweepSend(option, title, go) {
+  const radio = sweepRadios[$("#sweepradio").value];
+  if (!radio || !option) return;
+  askFirst(title, `${radio.node_id} changes as soon as it receives it.`, go, true,
+    (more) => api(`/api/nodes/${encodeURIComponent(radio.node_id)}/settings`, { method: "POST",
+      body: JSON.stringify({ options: { [radio.sensor_id]: option }, ...more }) }),
+    (out) => { $("#sweepstate").textContent = sentText(out); $("#sweepscan").disabled = $("#sweepstop").disabled = true; });
+}
+function sweepScan() {
+  const country = $("#sweepcountry").selectedOptions[0];
+  if (country) sweepSend(`scan-${country.title}`, `Scan the bands used in ${country.textContent}?`, "Start the scan");
+}
+function sweepEnd() { sweepSend("installed", "Stop the scan?", "Stop the scan"); }
+
 async function sweepPoll() {
   const run = sweepRun, data = await api("/api/sweep", { limit: SWEEP_WAIT_MS }).catch(() => null);
   if (run !== sweepRun) return;  // stopped or forgotten meanwhile
   if (tab !== "Radio" || !me || me.role === "viewer") return sweepStop();
-  if (data) sweepDraw(data);
+  if (data) { sweepCountries(data.countries || []); sweepDraw(data); }
   else sweepBlank("The server does not answer: there are no current readings.");
   sweepTimer = setTimeout(sweepPoll, SWEEP_EVERY_MS);
 }
@@ -129,5 +174,7 @@ async function sweepPoll() {
 // Called each time the Radio page is drawn.
 function sweepShow() {
   $("#sweepcard").hidden = !me || me.role === "viewer";
+  $("#sweepstartrow").hidden = !me || me.role !== "admin";
+  if (!$("#sweepcard").hidden) sweepOffers();
   if (!$("#sweepcard").hidden && sweepTimer === null) { sweepBlank(""); sweepTimer = 0; sweepPoll(); }
 }
