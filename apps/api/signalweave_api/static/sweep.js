@@ -136,7 +136,7 @@ async function sweepOffers() {
 }
 function sweepState() {
   const radio = sweepRadios[$("#sweepradio").value], now = radio?.choices.find((o) => o.chosen)?.option || "";
-  $("#sweepscan").disabled = !radio || radio.waiting || now.startsWith("scan-");
+  $("#sweepscan").disabled = !radio || radio.waiting || now.startsWith("scan-") || !$("#sweepcountry").options.length;
   $("#sweepstop").disabled = !radio || radio.waiting || !now.startsWith("scan-");
   $("#sweepstate").textContent = !radio ? "No radio offers a scan: its node needs a fixed gain (gain_db) set for it."
     : radio.waiting ? "Waiting for the node." : now.startsWith("scan-") ? `Scan chosen (${now.slice(5)}).` : "";
@@ -147,6 +147,7 @@ function sweepCountries(countries) {
   pick.replaceChildren(...countries.map(([code, name, plan]) => Object.assign(el("option", name), { value: code, title: plan })));
   const here = (navigator.language.split("-")[1] || "").toUpperCase();  // the browser's own setting; nothing is sent
   if (countries.some((c) => c[0] === here)) pick.value = here;
+  sweepState();
 }
 function sweepSend(option, title, go) {
   const radio = sweepRadios[$("#sweepradio").value];

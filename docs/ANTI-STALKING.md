@@ -59,7 +59,7 @@ anybody who passes by. The rules are in [AGENTS.md](../AGENTS.md) and [PRIVACY.m
 
 A sweep measures how strong the signal is, not what it says or who sends it.
 
-- It hears only the bands it is tuned to. GPS trackers that report over the mobile network need those bands set.
+- It hears only the bands of the country you pick, from a list that may be incomplete, or those you set yourself.
 - It can miss a short burst, or one that hops, between two readings.
 - A tracker can be silent for hours and will not show while it is.
 - A logger that records and never transmits does not show at all.

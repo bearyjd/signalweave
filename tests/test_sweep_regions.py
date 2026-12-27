@@ -87,3 +87,24 @@ def test_a_radio_with_a_fixed_gain_offers_a_scan_for_every_region_with_nothing_p
 @pytest.mark.parametrize("block", [{}, {"gain_db": "30"}, {"gain_db": True}])
 def test_a_radio_without_a_fixed_gain_offers_no_scan(block):
     assert not offered(**block)
+
+
+def test_a_chosen_scan_is_a_radio_that_sweeps_that_region():
+    cfg = EdgeConfig(node_id="n", adapters=[{"type": "sdr", "id": "sdr", "source": "synthetic", "gain_db": 30}])
+    radio = SensorOptions(cfg).build("n-sdr", "scan-japan")
+    assert radio._sweep["bands"] == sweep_bands("japan") and radio._sweep["gain_db"] == 30
+
+
+def test_the_server_lists_the_countries_for_the_page(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from signalweave_api.app import create_app
+    from signalweave_api.auth import AuthStore
+
+    auth = AuthStore(str(tmp_path / "auth.db"))
+    auth.set_user("me", "password-for-tests-1", "admin")
+    app = create_app(str(tmp_path / "core.db"), str(tmp_path / "auth.db"), secure_cookie=False)
+    with TestClient(app, base_url="http://localhost") as client:
+        client.post("/api/login", json={"username": "me", "password": "password-for-tests-1"},
+                    headers={"x-signalweave": "1"})
+        listed = client.get("/api/sweep").json()["countries"]
+    assert ["US", "United States", "americas"] in listed and len(listed) == len(COUNTRIES)
