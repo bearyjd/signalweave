@@ -206,6 +206,9 @@ class Mending(up.Upkeep):
     def say_limits_lost(self, old):
         self.protected(up.LIMITS_LOST, old) if self.asked == "back" else super().say_limits_lost(old)
 
+    def say_given_lost(self, old):
+        self.protected(up.GIVEN_LOST, old) if self.asked == "back" else super().say_given_lost(old)
+
 
 class Onward(Mending):
     """The end of an upgrade that was cut off after the new version had been in use: what is there now is of that

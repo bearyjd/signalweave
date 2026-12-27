@@ -2542,7 +2542,8 @@ the container that listens to the network must not have it.
 7. *Limits*: one backup in 12 hours, one upgrade or way back in an hour, at most 8 backups of the helper on the disk (somebody has to delete some then), 2 GiB left free, at most 20 refusals a
    day in the log, whatever they are refused for; after those, a refusal that took a look at podman begins the pause of its kind like a request that was carried out. What stopped the server is always recorded. The times are in the helper's notes, not in the database.
 8. *Stricter than the terminal*, because nobody reads the warnings: refused if any container was stopped by hand or taken away (`install` says that this is meant); if the way back would put the snapshot in the place of the data (that brings back what was
-   deleted and undoes withdrawn consent); if the older version does not know the second step or the limits of accounts that have them.
+   deleted and undoes withdrawn consent); if the older version does not know the second step, the limits of accounts, or given passwords (ADR-0042),
+   and some account has one of these.
 9. *The page keeps asking while the server is away* and shows how it ended from the helper's report, which is written again after each restart. If no
    answer came to a request it says that this is not known, and looks. Every answer of the API carries a digest of the page's files, so an open page of the version before says so,
    for every role. It is not the version, because the page is handed out before the sign-in.

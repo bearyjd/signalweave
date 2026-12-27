@@ -492,12 +492,13 @@ def test_the_way_back_never_puts_the_snapshot_in_the_place_of_the_data(server):
 
 
 @pytest.mark.parametrize("answer", [(0, "2\n"), (1, "")])
-@pytest.mark.parametrize("which", ["second_step", "limited"])
+@pytest.mark.parametrize("which", ["second_step", "limited", "given_passwords"])
 def test_the_way_back_does_not_take_protection_away(server, which, answer):
     one = upgraded(server)
     server.fail[f"name='{which}'"] = lambda _: answer
     server.fail["name='second_step'"] = server.fail.get("name='second_step'", lambda _: (0, "0\n"))
     server.fail["name='limited'"] = server.fail.get("name='limited'", lambda _: (0, "0\n"))
+    server.fail["name='given_passwords'"] = server.fail.get("name='given_passwords'", lambda _: (0, "0\n"))
     ask(server, "back", ONE, TWO)
     turns(server, 1, one)
     assert last(server) == ("refused", "data") and image_in_use(server) == BUILT

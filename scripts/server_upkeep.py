@@ -132,6 +132,13 @@ db = sqlite3.connect("file:/data/auth.db?mode=ro", uri=True)
 there = db.execute("SELECT 1 FROM sqlite_master WHERE name='limited'").fetchone()
 known = importlib.util.find_spec("signalweave_api.places")
 print(0 if known or not there else db.execute("SELECT count(*) FROM limited").fetchone()[0])"""
+# How many passwords that an admin gave are still to be replaced (ADR-0042), if this image does not know that
+GIVEN_LOST = """import importlib.util, sqlite3
+db = sqlite3.connect("file:/data/auth.db?mode=ro", uri=True)
+there = db.execute("SELECT 1 FROM sqlite_master WHERE name='given_passwords'").fetchone()
+known = importlib.util.find_spec("signalweave_api.accounts")
+print(0 if known or not there else db.execute("SELECT count(*) FROM users u JOIN given_passwords g "
+                                              "ON g.name=u.name AND g.salt=u.salt").fetchone()[0])"""
 # All of it or nothing: what was moved is moved back. The live file has a second name until its successor is there.
 PUT_IN_PLACE = """import os, pwd, shutil, sys
 work, *names = sys.argv[1:]
@@ -2023,6 +2030,7 @@ class Upkeep:
             if not self.dry:
                 self.say_steps_lost(old)
                 self.say_limits_lost(old)
+                self.say_given_lost(old)
             self.begun("switching", backup=str(target), back=True)
             self.change(f"write the image {old} to {self.env_file}", lambda: self.set_image_back(
                 old, target, lambda: active and not self.moved_on(active) and (
@@ -2093,6 +2101,18 @@ class Upkeep:
             self.say(f"    Accounts that see only some places: {count}. THEY CANNOT SIGN IN while {old} runs: it does "
                      "not know limits. Do not give them a new password there: with it they would see everything. They "
                      "can sign in again after the next upgrade.")
+
+    def say_given_lost(self, old: str) -> None:
+        """An older version takes a password that an admin gave like any other, so the admin who knows it can go on
+        using it."""
+        code, text = self.box(old, "python", "-c", GIVEN_LOST, mounts=[(self.volume, "/data", "ro")])
+        count = text.strip()
+        if code or not count.isdigit():
+            self.say(f"    Whether {old} knows that a password which an admin gave has to be replaced could not be "
+                     "checked. If it does not, such a password signs in and stays.")
+        elif int(count):
+            self.say(f"    Passwords that an admin gave and nobody has replaced yet: {count}. While {old} runs they "
+                     "sign in without having to be replaced, so whoever gave one can use it.")
 
     def step(self, what: str, result: tuple[int, str]) -> str:
         if result[0]:

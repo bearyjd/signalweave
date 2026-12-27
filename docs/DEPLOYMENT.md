@@ -1307,6 +1307,8 @@ Nothing of it is lost. After the next upgrade it is on again, and sessions made 
 
 **A version from before accounts could be limited to places does not let those in**, because it would show them everything. The command says how many there are. They can sign in again after the next upgrade.
 
+**A version from before passwords could be given in the dashboard does not ask for them to be replaced.** The command says how many are still to be replaced. While it runs, the admin who gave one can sign in with it.
+
 It checks for free space at the backup before it stops anything: it keeps what it replaces there. If it fails before it has changed
 data, it starts the version that ran again and ends with status 1. The two databases are replaced together or not at all. It reports success only when core and the dashboard are healthy **and**
 run the image it went back to; otherwise it ends with status 3. Ctrl-C does not stop a rollback once it has begun to stop the server.

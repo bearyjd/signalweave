@@ -1004,6 +1004,38 @@ def test_going_back_to_a_version_without_limits_says_so(server, answer, said):
     assert said in text if said else "some places" not in text
 
 
+@pytest.mark.parametrize("answer, said", [
+    ((0, "2\n"), "nobody has replaced yet: 2. While signalweave:local runs"), ((0, "0\n"), None),
+    ((1, "disk I/O error"), "has to be replaced could not be checked"), (None, None)])
+def test_going_back_to_a_version_without_given_passwords_says_so(server, answer, said):
+    cli(server, "upgrade", "--image", NEW)
+    if answer:
+        server.fail["signalweave_api.accounts"] = lambda _: answer
+    code, text = cli(server, "rollback", backups(server)[0])
+    assert code == 0 and running(server), text
+    assert said in text if said else "an admin gave" not in text
+
+
+def test_what_is_asked_about_given_passwords_counts_those_still_to_be_replaced(tmp_path):
+    file = tmp_path / "auth.db"
+    store = AuthStore(str(file))
+    for name in ("ada", "vic"):
+        store.set_user(name, PW, "viewer")
+
+    def asked(known):
+        script = su.GIVEN_LOST.replace("/data/auth.db", str(file))
+        if not known:  # as in an image without the module
+            script = script.replace('"signalweave_api.accounts"', '"signalweave_api.not_there"')
+        env = {**os.environ, "PYTHONPATH": str(ROOT / "apps/api")}
+        return subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=env,
+                              check=True).stdout.strip()
+    assert asked(False) == "0"
+    with closing(sqlite3.connect(file)) as db, db:
+        db.execute("INSERT INTO given_passwords SELECT name, salt FROM users WHERE name='vic'")
+        db.execute("INSERT INTO given_passwords VALUES ('ada', x'00')")  # of a password that was replaced
+    assert asked(False) == "1" and asked(True) == "0"
+
+
 # ------------------------------------------------------------------------------------------------ restore
 
 def restore(h, made, *extra, project="second"):

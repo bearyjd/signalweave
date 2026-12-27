@@ -81,7 +81,8 @@ class Machine(Quick):
     def box(self, cmd):
         if su.PUT_IN_PLACE in cmd:
             self.said_at = len(self.typed), len(log(self))
-        return (0, "0\n") if su.STEPS_LOST in cmd or su.LIMITS_LOST in cmd else super().box(cmd)
+        asked = (su.STEPS_LOST, su.LIMITS_LOST, su.GIVEN_LOST)
+        return (0, "0\n") if any(q in cmd for q in asked) else super().box(cmd)
 
     def write(self, text):
         if not sys._getframe(1).f_code.co_filename.endswith("server_helper.py"):  # that is no terminal
