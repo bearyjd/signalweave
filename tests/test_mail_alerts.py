@@ -901,3 +901,51 @@ def test_nothing_is_sent_or_signed_in_without_tls_whatever_smtplib_does(loopback
     there = conf(box.port, host="mail.lan", security=security, user=user, password=PASSWORD if user else "")
     assert send_mail(there, lambda: BODY, cafile=cert[0]) == ("tls", None)
     assert not box.mails and not any(s.upper().startswith(("AUTH", "MAIL")) for s in box.said)
+
+
+def test_a_test_asked_for_before_the_marks_are_stored_does_not_drop_them(site, monkeypatch):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    lock_after_sending(site, monkeypatch)
+    site.settings.test(site.now, "root")
+    [mail] = site.after(seconds=5)
+    assert mail["Subject"] == "SignalWeave test"
+    site.restart()
+    assert site.after(minutes=40) == [] and site.after(minutes=40) == []
+
+
+@pytest.mark.parametrize("change", ["recipients", "off and on"])
+def test_a_failure_that_could_not_be_stored_does_not_come_back_after_a_change(site, monkeypatch, change):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    site.answer = ("recipients", 550)
+    lock_after_sending(site, monkeypatch)
+    if change == "recipients":
+        keep(site.settings, site.now, recipients=["new@site.lan"])
+    else:
+        keep(site.settings, site.now, enabled=False)
+        keep(site.settings, site.now)
+    site.after(seconds=5)
+    report = site.settings.report(site.now)
+    assert report["result"] is None and report["failures"] == 0
+
+
+def test_a_storage_warning_that_fails_is_told_once_the_store_works_again(site):
+    site.use(SYSTEM)
+    site.fault = "unwritable"
+    site.answer = ("status", 554)
+    for _ in range(3):
+        site.after(minutes=11)
+    site.fault = None
+    site.after(seconds=5)
+    assert maildelivery.failing(site.core) == (3, "the mail server refused the message (status 554)")
+
+
+def test_what_is_known_of_a_success_holds_for_the_same_readers_only(site):
+    there = conf(2525, to=["a@b", "c@d"]) | {"on": "1"}
+    site.sender._note(there, {"reason": None})
+    assert site.sender._pending(there | {"on": "2", "recipients": ["c@d", "a@b"]})
+    for other in ({"recipients": ["a@b"]}, {"port": 25}, {"host": "192.168.1.9"}):
+        assert site.sender._pending(there | other) == {}

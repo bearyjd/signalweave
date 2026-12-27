@@ -496,6 +496,10 @@ class Sender:
     def _receiver(self, conf: dict) -> tuple[str, int]:
         return _receiver(conf)
 
+    def _whom(self, conf: dict) -> Any:
+        """Whom a result speaks of: another one has nothing to do with it."""
+        return conf["address"]
+
     def _message(self, conf: dict, alerts: list[dict], *, test: bool = False, mark: str = "") -> bytes:
         return message(conf, alerts, self.tz, test=test, mark=mark)
 
@@ -520,7 +524,8 @@ class Sender:
         self._last: tuple[dict, bool, list | None] | None = None  # (settings, whether problems are sent, quiet hours)
         self._fault_told = False
         self._tested: tuple[str, dict | None] | None = None  # the latest test and its result
-        self._unstored: tuple[str, dict, int] | None = None  # (`on`, result, failures) that the store did not take yet
+        # (`on`, `_whom`, result, failures) of the last send, while the store has not taken it
+        self._unstored: tuple[str, Any, dict, int] | None = None
 
     # -- the thread --------------------------------------------------------------------------------------
     def run(self, stop: threading.Event) -> None:
@@ -571,8 +576,10 @@ class Sender:
         if conf is None or not conf["enabled"]:
             self._last = None
         if conf is None:
-            self._on = None
+            self._on = self._unstored = None
             return
+        if self._unstored:  # first of all, also while sending is off: what a send came to and the marks with it
+            self._record(conf)
         if test:
             result = None
 
@@ -589,21 +596,21 @@ class Sender:
                     if result is None:  # the settings were changed: if it still waits, it goes with the new ones
                         return
                 self._tested = test["id"], result
-            self._record(conf, None, self._tested[1], test["id"])
+            self._record(conf, self._tested[1], test["id"])
             return
         if not conf["enabled"]:
             return
         self._marks = marks
-        if marks != stored.get("rules", {}) or self._unstored:
-            self._record(conf, marks, None)
+        if marks != stored.get("rules", {}):
+            self._record(conf)
         elif self._kept_json() != stored.get("kept"):
-            self._keep(conf, marks)
+            self._keep(conf)
         if alerts and self._clock() >= self._next:
             if self.WAITS and self._receiver(conf) not in self._reached:
                 if result := self._attempt(conf, lambda: None):  # only a connection
-                    self._record(conf, marks, result)
+                    self._record(conf, result)
                 else:
-                    self._keep(conf, marks)
+                    self._keep(conf)
             if not self._ready(conf) or self._clock() < self._rest:
                 return
             held: dict[str, Any] = {}
@@ -626,12 +633,13 @@ class Sender:
                 return
             if result["reason"] is None:
                 self._marks, self._kept = held["after"], None
-            self._record(conf, self._marks, result)
+            self._record(conf, result)
 
     def _begin(self, conf: dict, stored: dict) -> None:
         """Take up what is stored, if core was restarted, or the address or the switch was changed."""
         if self._on == conf["on"]:
             return
+        stored = stored | self._pending(conf)
         self._marks, self._failures = stored.get("rules", {}), stored.get("failures", 0)
         result = stored.get("result")
         if not result:  # a new address: the pause was for another one
@@ -767,21 +775,36 @@ class Sender:
                 **(more[0] if more else {}),
                 **({"fresh": True} if test and reason is None and not self._ready(conf) else {})}
 
-    def _keep(self, conf: dict, marks: dict) -> None:
+    def _keep(self, conf: dict) -> None:
         """Store `_kept`. It is for a restart alone, so a store that takes nothing now does not hold up the alert."""
         try:
-            self._record(conf, marks, None)
+            self._record(conf)
             self._unkept = False
         except self.core.storage.transient_errors as exc:
             if not self._unkept:
                 log.warning("what is due could not be noted for a restart: %s", type(exc).__name__)
             self._unkept = True
 
-    def _record(self, conf: dict, marks: dict | None, result: dict | None, test: str | None = None) -> None:
-        """Store it, unless the address or the switch was changed meanwhile. A result that the store does not take
-        is kept and stored with what comes next: else the warning of a failure would outlast the success."""
+    def _note(self, conf: dict, result: dict) -> None:
+        """Remember what a send came to until the store takes it."""
+        self._unstored = conf["on"], self._whom(conf), result, self._failures
+
+    def _pending(self, conf: dict) -> dict[str, Any]:
+        """What is not stored yet of the last send, as far as it still says something under the settings `conf`: it
+        was to the same receiver, and after sending was switched on anew only a success does."""
+        if self._unstored is None:
+            return {}
+        on, whom, result, failures = self._unstored
+        if whom != self._whom(conf) or on != conf["on"] and result["reason"] is not None:
+            return {}
+        return {"result": result, "failures": failures}
+
+    def _record(self, conf: dict, result: dict | None = None, test: str | None = None) -> None:
+        """Store all that is known in memory alone (the marks, what is kept, the last result), unless the address or
+        the switch was changed meanwhile. There is one way to write it, so that no write leaves a part of it behind:
+        what the store does not take is stored with whatever comes next."""
         if result is not None:
-            self._unstored = conf["on"], result, self._failures
+            self._note(conf, result)
         with self.core.db:
             self.core.storage.begin_write("audit")
             if test and (_load(self.core, self.TEST) or {}).get("id") == test:
@@ -789,12 +812,9 @@ class Sender:
             now = _load(self.core, self.KEY)
             if now is None or now["on"] != conf["on"]:
                 return
-            state = {**(_load(self.core, self.STATE) or {}), "kept": self._kept_json()}
-            if marks is not None:
-                there = {r["id"] for r in AlertRules(self.core).load()["rules"]}
-                state["rules"] = {i: m for i, m in marks.items() if i in there}
-            if self._unstored and self._unstored[0] == conf["on"]:
-                state |= {"result": self._unstored[1], "failures": self._unstored[2]}
+            there = {r["id"] for r in AlertRules(self.core).load()["rules"]}
+            state = {**(_load(self.core, self.STATE) or {}), "kept": self._kept_json(),
+                     "rules": {i: m for i, m in self._marks.items() if i in there}, **self._pending(conf)}
             _store(self.core, self.STATE, state)
         self._unstored = None
 
@@ -809,10 +829,13 @@ class Sender:
             # a store that did not answer is not asked again: that could take all the time there is
             return self._message(conf, [alert]) if self._may_say_fault(readable) and self._last[0] == conf else None
         if self.WAITS and self._receiver(conf) not in self._reached:
-            self._attempt(conf, lambda: None)
+            if probe := self._attempt(conf, lambda: None):
+                self._note(conf, probe)
         if not self._ready(conf):
             return
         result = self._attempt(conf, make)
+        if result is not None:  # stored once the store takes writes again
+            self._note(conf, result)
         self._fault_told = result is not None and result["reason"] is None
 
     def _may_say_fault(self, look: bool = True) -> bool:

@@ -138,6 +138,8 @@ deleting events, ending a consent or masking a zone does not reach a message tha
 ## When something is sent
 - About 15 to 20 seconds after the event reached the server, at most one message in 30 seconds (a test does not wait), and per rule at most one per cooldown. The
   next message then counts everything since the last one, up to 24 hours back.
+- While the server's store takes nothing, what was sent is known in memory alone: if core is restarted then, a message can arrive
+  again. How the word of a full disk went is shown once the store takes writes again.
 - A system problem is sent when it appears, not again while it stands. It counts while it is on core's list: deleting a report does
   not take a problem off the list before core's next check.
 - Quiet hours hold back both. A problem that still stands is sent when they end; activity that happened or arrived in them is only in
