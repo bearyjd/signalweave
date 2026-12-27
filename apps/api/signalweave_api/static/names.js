@@ -156,6 +156,8 @@ const NAMES = {
     "retention.shortened": "Confirmed keeping data for less time",
     "retention.sweep": "Removed data past its age limit",
     "restore.carried": "Took over events stored since the backup",
+    "server.request": "Asked the helper on the server for something",
+    "server.result": "What the helper on the server did",
     "sensor.setup": "A camera's zones, software or choice changed",
     "countcheck.started": "Started a count check",
     "countcheck.stopped": "Stopped a count check",

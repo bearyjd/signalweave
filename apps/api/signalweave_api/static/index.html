@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="signalweave-page" content="PAGE">
 <title>SignalWeave</title>
 <link rel="stylesheet" href="/static/app.css">
 </head>
@@ -14,6 +15,7 @@
 </header>
 <div id="simbanner" class="simbanner" role="status" hidden></div>
 <div id="alertbanners" role="status"></div>
+<div id="newpage" class="simbanner info" role="status" hidden></div>
 <div id="signinnote" class="simbanner info" role="status" hidden></div>
 <main>
   <form id="login" class="card narrow" hidden>
@@ -287,6 +289,10 @@
         its settings stay on the node, and masks always stay. A sensor that is switched off stays off.</p>
       <p id="optionsmsg" role="status"></p>
       <div class="scroll"><table id="options" class="stack"></table></div></div>
+    <div class="card admin" id="servercard"><h2>Server</h2>
+      <p class="muted">Experimental. What is done here is done by a helper on the server, if somebody installed it. It downloads nothing and deletes nothing.</p>
+      <p id="servermsg" role="status"></p>
+      <div id="server"></div></div>
     <div class="card"><h2>Versions</h2>
       <p class="muted">Experimental. A node can be switched to a version that was prepared on it, or back, if it was installed for that.
         Nothing is downloaded. If the server gets no event from the new version within five minutes, the node goes back by itself.</p>
@@ -455,6 +461,7 @@
 <script src="/static/lines.js"></script>
 <script src="/static/options.js"></script>
 <script src="/static/versions.js"></script>
+<script src="/static/server.js"></script>
 <script src="/static/countcheck.js"></script>
 <script src="/static/signin.js"></script>
 <script src="/static/accounts.js"></script>

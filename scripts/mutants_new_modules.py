@@ -273,11 +273,136 @@ TARGETS: dict[str, Target] = {
                                "knows_schema", "from_the_bundle", "say_folder", "version_of", "which_bundle",
                                "running_broker", "broker_word", "same_broker", "broker_of", "way_to_start",
                                "pin", "have_broker", "left_broker", "other_than", "other_way")),
+    # what a power cut at each step does is in tests/test_server_power_cuts.py, which is too slow for this
+    "server_helper": Target("scripts/server_helper.py",
+                            ("tests/test_gaps_server_helper.py", "tests/test_server_unknowns.py",
+                             "tests/test_server_requests.py", "tests/test_server_helper.py")),
+    "server_journal": Target("scripts/server_upkeep.py",
+                             ("tests/test_gaps_server_journal.py", "tests/test_server_unknowns.py",
+                              "tests/test_server_helper.py", "tests/test_server_requests.py"),
+                             ("state_dir", "keep", "kept", "journal", "unfinished", "along", "begun", "over",
+                              "make_ready", "log_to", "listing", "exists", "rows", "unseen", "unseen_now", "save",
+                              "commit", "expect", "missing", "note_lost", "tell_lost", "lost_was_told",
+                              "unused_since")),
+    "server_requests": Target("apps/core/signalweave_core/serverhelper.py", ("tests/test_server_routes.py",)),
 }
 
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
+    "server_helper:<module>:const:0#1":
+        "where in the search path the folder stands: nothing else there has these names",
+    "server_helper:Host.small:const:90#1":
+        "how long a command may take, or how much it may say, where nobody says otherwise",
+    "server_helper:Host.small:const:20000#1":
+        "how long a command may take, or how much it may say, where nobody says otherwise",
+    "server_helper:Host.small:const:1#1":
+        "one byte more is read, and the answer is refused as before",
+    "server_helper:Host.small:swap:late.cancel()#1":
+        "two steps of the clean-up that do not touch each other",
+    "server_helper:Log.flush:early:def flush(self) -> None:     pass#1":
+        "does nothing, only because a stream has it",
+    "server_helper:Helper.watch:arith:now - since#1":
+        "saves taking the lock; the same is looked at again under it",
+    "server_helper:Helper.watch:guard:if not any((now - since >= STOPPED_S for since in self.quiet.values())#1":
+        "saves taking the lock; the same is looked at again under it",
+    "server_helper:Helper.watch:swap:self.wanted.discard(s)#1":
+        "the line in the log, or what is said, before or after the step",
+    "server_helper:Helper.start:cmp:now - self.began > GIVE_UP_S#1":
+        "the end of a period, to the last second",
+    "server_helper:Helper.start:const:300#1":
+        "how long a command may take, or how much it may say, where nobody says otherwise",
+    "server_helper:Helper.start:cmp:now - self.began < OFTEN_S#1":
+        "the end of a period, to the last second",
+    "server_helper:Helper.needs_stopped:ret:return False#1":
+        "None is as false for the caller",
+    "server_helper:Helper.settled:ret:return False#1":
+        "None is as false for the caller",
+    "server_helper:Helper.settled:ret:return False#2":
+        "None is as false for the caller",
+    "server_helper:Helper.settled:ret:return False#3":
+        "None is as false for the caller",
+    "server_helper:Helper.close:ret:return False#1":
+        "None is as false for the caller",
+    "server_helper:Helper.go_back:const:0#1":
+        "each command writes how often it was tried",
+    "server_helper:Helper.go_back:ret:return False#1":
+        "None is as false for the caller",
+    "server_helper:Helper.go_back:ret:return False#2":
+        "None is as false for the caller",
+    "server_helper:Helper.go_back:cmp:now - self.began < ADDRESS_S#1":
+        "the end of a period, to the last second",
+    "server_helper:Helper.go_back:ret:return False#3":
+        "None is as false for the caller",
+    "server_helper:Helper.go_back:ret:return False#4":
+        "None is as false for the caller",
+    "server_helper:Helper.go_back:ret:return False#5":
+        "None is as false for the caller",
+    "server_helper:Helper.go_back:ret:return False#6":
+        "None is as false for the caller",
+    "server_helper:Helper.when_prepared:const:0#1":
+        "only compared with the value before, and no file has one of these",
+    "server_helper:Helper.when_prepared:ret:return 0#1":
+        "only compared with the value before, and no file has one of these",
+    "server_helper:Helper.save:ret:return False#1":
+        "None is as false for the caller",
+    "server_helper:Helper.free_from:cmp:last > now#1":
+        "the end of a period, to the last second",
+    "server_helper:Helper.free_from:cmp:free > now#1":
+        "the end of a period, to the last second",
+    "server_helper:systemctl:const:60#1":
+        "how long a command may take, or how much it may say, where nobody says otherwise",
+    "server_helper:install:const:448#1":
+        "the mode is also set by the next line, or by the mask of the program",
+    "server_helper:remove:swap:(notes / up.HELPER).unlink(missing_ok=True)#1":
+        "the line in the log, or what is said, before or after the step",
+    "server_helper:remove:swap:with work.alone(work.env_file):     if path.exists():         systemct#1":
+        "the line in the log, or what is said, before or after the step",
+    "server_helper:status:const:60#1":
+        "how long a command may take, or how much it may say, where nobody says otherwise",
+    "server_helper:Log.__init__:const:0#1": "it is only compared with an earlier value of itself",
+    "server_helper:Log.write:const:1#1": "the number is only compared with an earlier one",
+    "server_helper:Helper.__init__:const:0#1":
+        "one more look for a list that was not told, which there is at the start anyway",
+    "server_helper:Onward.upgrade:const:300#1": "how long podman may take to start four containers",
+    "server_helper:Onward.upgrade:const:0#2": "`go_back` asks the journal how it ended, not this number",
+    "server_helper:Onward.upgrade:ret:return 0#1": "`go_back` asks the journal how it ended",
+    "server_helper:Helper.begin:swap:self.write()#1": "neither of the two reads what the other writes",
+    "server_helper:Helper.watch:bool:up.unfinished(note) and s in names(note.get('ran'))#1":
+        "without a service to take out, the journal is written as it was",
+    "server_helper:Helper.go_back:drop:work.lost_was_told()#1":
+        "`over` did that for a command that ends with 1 and noted nothing",
+    "server_helper:Helper.go_back:if:self.close(note | {'stage': 'ended', 'status': 0, 'action': 'rollback'#1":
+        "the same: `over` has marked the list as told",
+    "server_helper:Helper.go_back:const:0#4": "`begun` always writes the number of tries",
+    "server_helper:Helper.mended:const:240#1": "how long podman may take to stop them",
+    "server_helper:Helper.mended:swap:self.eyes.ask('stop', '-t', '60', *(c['id'] for c in again), timeout=2#1":
+        "whether the line comes before or after it",
+    "server_helper:Helper.mended:drop:self.start_again()#1":
+        "what ran before and does not run is late then, and `turn` starts what is late",
+    "server_helper:Helper.along_now:ret:return {}#1": "it is only compared, and neither is what was prepared",
+    "server_helper:Helper.do:cmp:backups_of(self.to, self.project) >= MAX_BACKUPS#1":
+        "`Careful` looks again under the same lock, before anything is stopped",
+    "server_helper:Helper.do:const:200#1": "how many answered requests are remembered: one is too old long before",
+    "server_helper:Helper.do:bool:work.made or ''#1": "`finish` finds the same directory by its notes",
+    'server_helper:Helper.do:swap:self.say(f"Asked for in the dashboard: {action} ({asked[\'id\']}).")#1':
+        "whether the log or the dashboard hears of it first",
+    "server_helper:install:swap:up.keep(notes / up.JOURNAL, note | {'stage': 'ended'})#1":
+        "the list was told some lines above, so it does not matter which of the two is noted first",
+    "server_journal:Upkeep.make_ready:const:448#1":
+        "the mode is also set by the next line, or by the mask of the program",
+    "server_journal:Upkeep.rows:guard:if text is None:     return None#1":
+        "None ends in the TypeError below, which returns None too",
+    "server_journal:Upkeep.unseen_now:ret:return ''#1": "`unseen` only asks whether it is empty, and returns '' itself",
+    "server_journal:keep:const:1#1": "how far the lines of the file are indented",
+    "server_requests:ServerHelper._raw:bool:row and isinstance(row[0], bytes)#1":
+        "without a row it is a TypeError, which both callers take for no report and no request",
+    "server_requests:ServerHelper._raw:const:0#3": "only PostgreSQL gives no bytes: the suite on PostgreSQL has it",
+    "server_requests:ServerHelper._raw:if:row#1": "as above; without a row the TypeError means the same as None",
+    "server_requests:ServerHelper.ask:swap:self.refuse(action, target, now)#1":
+        "two looks inside one transaction, and either ends it",
+    "server_requests:ServerHelper.ask:swap:self.core.db.execute(self.core.storage.upsert_setting_sql, (REQUEST_KE#1":
+        "two writes of one transaction",
     "lines_sim:SimVision.on_outage:swap:self._plan_day(now.date())#1":
         "the order of two steps that do not touch each other",
     **{f"lines_camera:CameraAdapter.apply_remote:{how}:self._tell_tracker(*self.tracker.zones, *zones)#1":

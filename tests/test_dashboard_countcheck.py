@@ -169,7 +169,7 @@ def test_what_waited_is_not_asked_for_after_a_sign_out():
     node("""
 let session = 0, leaving = false, clockAsked = 0, clockSkew = 0;
 const ANSWER_MS = 1000, sent = [];
-class SignedOut extends Error {} class LoadError extends Error {}
+class SignedOut extends Error {} class LoadError extends Error {} const checkPage = () => {};
 globalThis.fetch = async (path) => { sent.push(path);
   return { ok: true, status: 200, headers: { get: () => null }, text: async () => "" }; };
 """ + app[app.index("async function api("):app.index("// Tables with the class")] + """

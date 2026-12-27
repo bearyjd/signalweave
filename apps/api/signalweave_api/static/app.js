@@ -59,6 +59,7 @@ async function api(path, { as, limit, again, ...options } = {}) {  // `limit`: h
   try {
     const r = await fetch(path, { signal: limit ? AbortSignal.timeout(limit) : options.method || as === "blob" ? undefined : AbortSignal.timeout(ANSWER_MS),
       ...options, headers: { "x-signalweave": "1", "content-type": "application/json" } });
+    checkPage(r.headers.get("x-signalweave-page"));
     const at = Date.parse(r.headers.get("date"));  // to the second
     if (at && asked >= clockAsked) {  // an answer that a newer one overtook may be from before the server's clock was set
       clockAsked = asked;
@@ -1453,6 +1454,7 @@ async function admin() {
     ? "This is the LAB profile: synthetic identifier events are accepted."
     : "Production profile. The lab is a separate deployment with its own data.";
   document.querySelectorAll(".admin").forEach((n) => (n.hidden = me.role !== "admin"));
+  loadServer();  // by itself: it goes on while the server is away and the rest of this fails
   const [storage, days, adapters, nodes] = await Promise.all([api("/api/storage"), api("/api/retention"), api("/api/adapters"),
     api("/api/nodes")]);
   const [commands, pushes, forgotten] = await Promise.all([api("/api/commands"), api("/api/pushes"),
@@ -1997,6 +1999,7 @@ for (const format of ["csv", "jsonl"]) {
 function forget(keepAddress) {
   forgetFirstRun();
   forgetOptions();
+  forgetServer();
   forgetPlaces(keepAddress);
   resetAlerts();
   resetCount();

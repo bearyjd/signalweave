@@ -1306,7 +1306,7 @@ def test_a_sensor_that_never_said_what_it_is_has_a_name_that_turns(site):
             site.store("sensor.lines" if line else "sensor.zones", m + 0.2, sensor="eye", zone="Kerb",
                        **({"points": DIAGONAL} if line else {"polygon": SQUARE}))
             cameras.update(site.core, site.ago(minutes=m))
-    for m in (9 * 1440 - 1, 100):  # that it can tell a vehicle is known by these
+    for m in (9 * 1440 - 1, 1):  # that it can tell a vehicle is known by these; the last one is of today
         site.visit(m, "Kerb", f"t{m}", sensor="eye")
     site.store("vision.vehicle.crossed_in", 5000, sensor="eye", zone="Kerb")
     cameras.update(site.core, site.now + timedelta(seconds=90))

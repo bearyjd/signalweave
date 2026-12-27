@@ -26,6 +26,7 @@ import hmac
 import json
 import os
 import re
+import sqlite3
 import struct
 import sys
 import time
@@ -97,7 +98,7 @@ LEFTOVERS = """() => [
       "linelist", "linesaid", "linestoday", "lines",
       "countlist", "countmsg", "countnote", "storage", "nodes", "adapters",
       "cmdmsg", "commands", "pushresults", "options", "optionsmsg", "versions",
-      "versionsmsg", "asktitle", "asktext", "askgo", "askerror",
+      "versionsmsg", "server", "servermsg", "asktitle", "asktext", "askgo", "askerror",
       "retention", "retentionmsg", "datamsg", "levelmsg", "consents", "consentmsg", "forgetmsg",
       "chain", "audit", "tokens", "tokenmsg", "tokentext", "tokencurl", "tokencopied",
       "accounts", "accountsmsg", "signinnote", "steptitle", "stepsaid", "stepasktext", "stepkeytext", "stepcodelist",
@@ -3166,7 +3167,7 @@ EMPTY_CARDS = """() => [...document.querySelectorAll(".card")].filter((c) => c.c
 COMMAND = re.compile(r"firstrun|pi_deploy|podman|journalctl|python -m|scripts/|--\w")
 # every control that changes something on the server or a node: an admin's
 ADMIN_CONTROLS = ("#maintenancetools, #zonetools, #setupcard, #attention button, #adapters button, #commands button, "
-                  "#options button, #versions button, #retention input, #retention button, "
+                  "#options button, #versions button, #server button, #retention input, #retention button, "
                   "#nodes button[aria-label^=Forget], "
                   "#forgotten button, #privacycontrols, #data, #audit, #histexport")
 
@@ -3767,6 +3768,226 @@ def set_up_second_step(page, who: str) -> tuple[Phone, list[str]]:
     page.check("#stepkept")
     page.click("#stepdone")
     return phone_app, listed
+
+
+def server_card(page, tab, bad_responses: list[tuple[int, str]]) -> None:
+    """The server's own version and what its helper can do (ADR-0043), on a phone. The answers are made up here."""
+    first, second, asked_id = "1" * 32, "2" * 32, "3" * 32
+    idle = {"at": "2026-12-01T12:00:00Z", "project": "signalweave", "person": False, "open": None,
+            "doing": None, "offer": {"id": first, "version": "1.3", "why": None},
+            "back": {"id": second, "version": "1.1", "until": "2026-12-08T12:00:00Z", "why": None},
+            "free_from": {"backup": "2099-01-01T00:00:00Z", "change": None}, "backups": 2, "most": 8, "last": None}
+    says = {"version": "1.2", "possible": True, "runs": False, "helper": None, "request": None}
+    away, asked, posts = [False], [], []
+
+    def state(route) -> None:
+        asked.append(1)
+        if away[0]:
+            route.abort()
+        else:
+            route.fulfill(content_type="application/json", body=json.dumps(says))
+
+    def write(route) -> None:
+        posts.append(route.request.post_data_json)
+        if posts[-1].get("password") != "right":
+            route.fulfill(status=403, content_type="application/json", body=json.dumps({"detail": "Not confirmed."}))
+            return
+        says["request"] = {"id": asked_id, "action": posts[-1]["action"], "asked": "2026-12-01T12:00:00Z",
+                           "state": "waiting"}
+        route.fulfill(content_type="application/json", body=json.dumps({"id": asked_id}))
+
+    def again() -> None:
+        before = len(asked)
+        tab("Overview")
+        tab("Admin")
+        for _ in range(100):
+            if len(asked) > before:
+                break
+            page.wait_for_timeout(100)
+        page.wait_for_timeout(200)
+    page.route("**/api/server", state)
+    page.route("**/api/server/requests", write)
+    page.set_viewport_size({"width": 390, "height": 844})
+    card, said, buttons = page.locator("#server"), page.locator("#servermsg"), page.locator("#server button")
+    again()
+    check("server card: without a helper it says which command installs one, and offers nothing",
+          "server_helper.py install --updates" in card.inner_text() and "Runs version 1.2" in card.inner_text()
+          and not buttons.count(), card.inner_text())
+    wide = "document.documentElement.scrollWidth - innerWidth"
+    check("server card phone: the command fits", page.evaluate(wide) <= 0)
+    before = len(asked)
+    page.wait_for_timeout(4000)
+    check("server card: with nothing asked for it does not go on asking", len(asked) == before, len(asked) - before)
+    says.update(runs=True, helper=idle | {"offer": idle["offer"] | {"why": "changed"}, "person": True})
+    again()
+    check("server card: after an upgrade that ended badly it offers nothing", not buttons.count()
+          and "server_helper.py status" in card.inner_text(), card.inner_text())
+    says["helper"] = idle | {"open": "upgrade", "person": True}
+    again()
+    check("server card: a command that did not end at the server is named, with the command that says how to end it",
+          not buttons.count() and "An upgrade was begun on the server and did not end" in card.inner_text()
+          and "server_helper.py status" in card.inner_text(), card.inner_text())
+    says["helper"] = idle | {"offer": idle["offer"] | {"why": "changed"}, "back": None}
+    again()
+    check("server card: a prepared version that does not fit any more is told and not offered", not buttons.count()
+          and "changed since it was prepared" in card.inner_text(), card.inner_text())
+    says["helper"] = idle | {"offer": None, "project": "porch", "back": idle["back"] | {"why": "changed"}}
+    again()
+    check("server card: a way back that is not open any more has no button, and names the command for the server",
+          not buttons.count() and "changed since the switch" in card.inner_text()
+          and "server_upkeep.py rollback DIRECTORY --project porch" in card.inner_text(), card.inner_text())
+    says["possible"] = False
+    again()
+    check("server card: with PostgreSQL it tells nobody to install a helper", "PostgreSQL" in card.inner_text()
+          and "install" not in card.inner_text(), card.inner_text())
+    says.update(possible=True, helper=idle)
+    again()
+    check("server card: what is possible has a button, and what is not yet says from when",
+          buttons.all_inner_texts() == ["Switch to 1.3", "Go back to 1.1"] and "Possible again" in card.inner_text(),
+          (buttons.all_inner_texts(), card.inner_text()))
+    check("server card phone: it fits", page.evaluate(wide) <= 0)
+    card.scroll_into_view_if_needed()
+    snapshot(page, "phone-server")
+    buttons.first.click()
+    box = page.locator("#askbox")
+    expect(box).to_be_visible()
+    check("server card: the question names both versions and asks for the password", "1.2" in box.inner_text()
+          and "1.3" in box.inner_text() and page.locator("#askpw").is_visible(), box.inner_text())
+    snapshot(page, "phone-server-question")
+    page.fill("#askpw", "wrong")
+    page.click("#askgo")
+    expect(page.locator("#askerror")).to_have_text("Not confirmed.")
+    page.fill("#askpw", "right")
+    page.click("#askgo")
+    expect(box).to_be_hidden()
+    expect(said).to_contain_text("Asked for")
+    check("server card: only the action, the number and the password are sent, and then no second one is offered",
+          posts[-1] == {"action": "upgrade", "target": first, "password": "right"} and not buttons.count(), posts[-1:])
+    says["request"]["state"] = "taken"
+    says["helper"] = idle | {"doing": {"id": asked_id, "action": "upgrade"}}
+    expect(said).to_contain_text("at work", timeout=8000)
+    away[0] = True
+    expect(said).to_contain_text("does not answer now", timeout=8000)
+    check("server card: while the server is away the page stays and waits", card.is_visible()
+          and page.locator("#login").is_hidden())
+    away[0] = False
+    says["request"]["state"] = "answered"
+    says.update(version="1.3", helper=idle | {"offer": None, "last": {
+        "id": asked_id, "action": "upgrade", "result": "done", "reason": None, "at": "2026-12-01T12:03:00Z",
+        "lost": False}})
+    expect(card).to_contain_text("The switch to the prepared version", timeout=8000)
+    check("server card: when the server is back it shows the result and the new version",
+          "is done." in card.inner_text() and "Runs version 1.3" in card.inner_text() and not said.inner_text(),
+          card.inner_text())
+    says["helper"]["last"].update(result="went_back", reason="unhealthy")
+    again()
+    check("server card: an upgrade that went back says so", "the version before runs again" in card.inner_text(),
+          card.inner_text())
+    away[0] = True
+    again()
+    expect(said).to_contain_text("could not be reached")
+    away[0] = False
+    says["version"] = "1.4"
+    expect(card).to_contain_text("Runs version 1.4", timeout=8000)
+    check("server card: opened while the server was away, it shows the server when that is back", not said.inner_text(),
+          said.inner_text())
+    note = page.locator("#newpage")
+    check("a page that the server still hands out says nothing", note.is_hidden())
+    page.route("**/api/server", lambda route: route.fulfill(
+        content_type="application/json", headers={"x-signalweave-page": "0" * 16}, body=json.dumps(says)))
+    again_after(page, tab)
+    check("an old page says so, with a button to load the new one", note.is_visible()
+          and note.locator("button").inner_text() == "Load the new page" and page.evaluate(wide) <= 0,
+          note.inner_text())
+    page.evaluate("$('#newpage').replaceChildren(); $('#newpage').hidden = true")
+    for path in ("**/api/server", "**/api/server/requests"):
+        page.unroute(path)
+    bad_responses[:] = [r for r in bad_responses if r != (403, "/api/server/requests")]
+    page.set_viewport_size({"width": 1100, "height": 900})
+    page.evaluate("forgetServer()")
+    tab("Overview")
+    tab("Admin")
+    tab("Overview")
+
+
+def again_after(page, tab) -> None:
+    tab("Overview")
+    tab("Admin")
+    page.wait_for_timeout(500)
+
+
+def server_requests(page, tab, bad_responses: list[tuple[int, str]]) -> None:
+    """The same card with the real routes: a request goes into core's database, and what the helper would write there is
+    written here (SW_CORE_DB). Once the answer to the request is lost on the way back, and once the request itself."""
+    db = os.environ.get("SW_CORE_DB")
+    if not db or not WRITE:
+        not_run("server card: with the real routes", "SW_CORE_DB is not set, or not SW_WRITE_TESTS=1")
+        return
+    offer = {"id": "4" * 32, "version": "9.9", "why": None}
+
+    def row(key: str) -> dict:
+        with contextlib.closing(sqlite3.connect(db, timeout=20)) as c:
+            got = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return json.loads(got[0]) if got else {}
+
+    def helper_says(**change) -> None:
+        said = {"v": 1, "at": f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}", "project": "porch", "person": False,
+                "open": None, "doing": None, "offer": offer, "back": None,
+                "free_from": {"backup": None, "change": None}, "backups": 0, "most": 8, "last": None} | change
+        with contextlib.closing(sqlite3.connect(db, timeout=20)) as c, c:
+            c.execute("INSERT OR REPLACE INTO settings VALUES ('server_helper', ?)", (json.dumps(said),))
+
+    def ask(button: str) -> None:
+        page.locator("#server button", has_text=button).click()
+        page.fill("#askpw", PASSWORD)
+        page.click("#askgo")
+        expect(page.locator("#askbox")).to_be_hidden(timeout=15000)
+    card, said = page.locator("#server"), page.locator("#servermsg")
+    helper_says()
+    again_after(page, tab)
+    ask("Switch to 9.9")
+    expect(said).to_contain_text("Asked for")
+    first = row("server_request")
+    check("server requests: the server wrote down the action and the number, and nothing of the password",
+          set(first) == {"id", "action", "target", "asked"} and first["action"] == "upgrade"
+          and first["target"] == offer["id"], first)
+    helper_says(doing={"id": first["id"], "action": "upgrade"})
+    expect(said).to_contain_text("at work", timeout=8000)
+    last = {"id": first["id"], "action": "upgrade", "result": "went_back", "reason": "unhealthy", "at": first["asked"],
+            "lost": True}
+    helper_says(last=last)
+    expect(card).to_contain_text("the version before runs again: the new version did not work", timeout=8000)
+    check("server requests: then it offers again what is possible", card.locator("button").count() == 2
+          and not said.inner_text(), card.inner_text())
+    check("server requests: and it is told that the data is that of the snapshot, and what has to be repeated",
+          "have to be repeated" in card.inner_text(), card.inner_text())
+
+    def answer_lost(route) -> None:
+        route.fetch()
+        route.abort()
+    page.route("**/api/server/requests", answer_lost)
+    ask("Make a backup")
+    expect(said).to_contain_text("Asked for", timeout=8000)
+    second = row("server_request")
+    check("server requests: an answer that was lost does not hide that the request arrived",
+          second["action"] == "backup" and second["id"] != first["id"], second)
+    helper_says(last={"id": second["id"], "action": "backup", "result": "done", "reason": None, "at": second["asked"],
+                      "lost": False})
+    expect(card).to_contain_text("The backup", timeout=8000)
+    check("server requests: and its result is shown", "is done." in card.inner_text(), card.inner_text())
+    page.unroute("**/api/server/requests")
+    page.route("**/api/server/requests", lambda route: route.abort())
+    ask("Make a backup")
+    expect(said).to_contain_text("not known whether", timeout=8000)
+    expect(said).to_contain_text("does not have what you asked for", timeout=45000)
+    check("server requests: one that never arrived is told too", row("server_request") == second, row("server_request"))
+    page.unroute("**/api/server/requests")
+    with contextlib.closing(sqlite3.connect(db, timeout=20)) as c, c:
+        c.execute("DELETE FROM settings WHERE key IN ('server_helper', 'server_request')")
+    page.evaluate("forgetServer()")
+    again_after(page, tab)
+    check("server requests: without a helper the card says how to get one", "install --updates" in card.inner_text())
+    tab("Overview")
 
 
 def fits_phone(page, what: str, name: str, width: int = 390) -> None:
@@ -5042,6 +5263,8 @@ def main() -> None:
         phone(page, tab, "admin")
         sensor_choices(page, tab, "admin", bad_responses)
         node_versions(page, tab, "admin", bad_responses)
+        server_card(page, tab, bad_responses)
+        server_requests(page, tab, bad_responses)
         analytics_cards(page, tab, "admin")
         reports(page, tab, "admin", bad_responses)
         event_history(page, tab, "admin", bad_responses)

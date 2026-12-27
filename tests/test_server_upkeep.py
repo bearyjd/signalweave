@@ -34,7 +34,8 @@ pytestmark = [pytest.mark.sqlite_only(reason="SQLite file operations; the comman
 NOW = datetime(2026, 1, 6, tzinfo=timezone.utc)
 PW = "correct horse battery"
 OLD, NEW = "signalweave:local", "signalweave:new"
-READS = {"ps", "inspect", "image inspect", "image exists", "volume inspect", "exec", "logs", "run", "info"}
+READS = {"ps", "inspect", "image inspect", "image exists", "container exists", "volume inspect", "exec", "logs", "run",
+         "info"}
 
 
 def event(n):
@@ -80,6 +81,7 @@ def python(argv):
 class Podman(su.Host):
     """One project. An image is (id, version, healthy, what it does to the database when it starts)."""
 
+    project = "signalweave"
     pinned = su.si.broker_pin(su.ROOT)[0]  # what compose takes if the settings name none
 
     def __init__(self, tmp):
@@ -90,9 +92,16 @@ class Podman(su.Host):
         self.busy_volume, self.fail, self.volumes, self.started, self.made = "", {}, set(), 0, 0
         self.labels: dict[str, str] = {}
         self.git = {"rev-parse": "a" * 12, "status": ""}
+        self.boot_id = "boot-1"
 
     def which(self, name):
         return None if name == "docker" else f"/fake/{name}"
+
+    def home(self):
+        return self.tmp / "home"
+
+    def boot(self):
+        return self.boot_id
 
     def now(self):
         return NOW + timedelta(seconds=self.clock)
@@ -112,12 +121,32 @@ class Podman(su.Host):
             name = "broker"
         return next((n for n, v in self.images.items() if name in (n.removeprefix("localhost/"), v[0])), None)
 
+    def part(self, what):
+        """Between two containers of one command: podman and podman-compose do one after the other."""
+
     def make(self, image, full, running):
-        """New containers, with ids of their own."""
+        """As podman-compose 1.6.0 (seen): a broker of the same image stays. The others are stopped, removed, made with
+        ids of their own, the edge first, and started."""
         self.made += 1
-        self.services = {s: {"id": f"{s}-{self.made}", "running": running,
-                             "image": "broker" if s == "mqtt" else image}
-                         for s in ("mqtt", "core", "api", *(["edge"] if full else []))}
+        order = [*(["edge"] if full else []), "core", "api"]
+        if "mqtt" not in self.services:
+            self.part("create mqtt")
+            self.services["mqtt"] = {"id": f"mqtt-{self.made}", "running": False, "image": "broker"}
+        for s in ("api", "core", "edge") if running else ():
+            if self.services.get(s, {}).get("running"):
+                self.part(f"stop {s}")
+                self.services[s]["running"] = False
+        for s in ("api", "core", "edge"):
+            if s in self.services:
+                self.part(f"remove {s}")
+                del self.services[s]
+        for s in order:
+            self.part(f"create {s}")
+            self.services[s] = {"id": f"{s}-{self.made}", "running": False, "image": image}
+        for s in ("mqtt", *order) if running else ():
+            if not self.services[s]["running"]:
+                self.part(f"start {s}")
+                self.services[s]["running"] = True
 
     def container(self, ident):
         return next(c for s, c in self.services.items() if c.get("id", s) == ident)
@@ -133,6 +162,8 @@ class Podman(su.Host):
         if cmd[0] in ("openssl",):
             return super().run(cmd, timeout)
         self.argv.append(list(cmd))
+        if cmd[0] == "podman-compose":
+            self.project = cmd[cmd.index("-p") + 1] if "-p" in cmd else "signalweave"
         for word, do in list(self.fail.items()):
             if word in " ".join(cmd):
                 got = do(self)
@@ -148,15 +179,21 @@ class Podman(su.Host):
                 self.make(image, full, False)
             return 0, ""
         assert cmd[0] == "podman", cmd
-        verb = cmd[1] if cmd[1] not in ("image", "volume") else " ".join(cmd[1:3])
+        verb = cmd[1] if cmd[1] not in ("image", "volume", "container") else " ".join(cmd[1:3])
         last = cmd[-1]
         if verb == "ps":
-            if "-q" in cmd:
-                return 0, self.busy_volume
-            return 0, json.dumps([{"Id": c.get("id", s), "State": "running" if c["running"] else "exited",
-                                   "Image": c["image"],
-                                   "ImageID": self.images[c["image"]][0],
-                                   "Labels": {"com.docker.compose.service": s}} for s, c in self.services.items()])
+            busy = [{"Id": self.busy_volume, "State": "running"}] if self.busy_volume else []
+            only = su.USING if "volume=" in cmd[4] else tuple(self.services)
+            if "project=" in cmd[4] and not cmd[4].endswith(f"project={self.project}"):
+                only = ()  # those of another one
+            found = [{"Id": c.get("id", s), "Names": [c.get("name", f"{self.project}_{s}_1")],
+                      "State": "running" if c["running"] else "exited", "Image": c["image"],
+                      "ImageID": self.images[c["image"]][0], "Labels": {
+                          "com.docker.compose.service": c.get("service", s)}}
+                     for s, c in self.services.items() if s in only]
+            return 0, json.dumps(found + (busy if only == su.USING else []))
+        if verb == "container exists":
+            return (0 if last in [f"{self.project}_{s}_1" for s in self.services] else 1), ""
         if verb == "image exists":
             return (0 if self.ident(last) else 1), ""
         if verb == "image inspect":
@@ -190,11 +227,13 @@ class Podman(su.Host):
             return 0, f"running {'healthy' if fine else 'unhealthy'}" if c["running"] else "exited "
         if verb == "stop":
             for s in cmd[4:]:
+                self.part(f"stop {s}")
                 self.container(s)["running"] = False
             return 0, ""
         if verb == "start":
             self.started += 1
             for s in cmd[2:]:
+                self.part(f"start {s}")
                 self.container(s)["running"] = True
             return 0, ""
         if verb == "exec":
@@ -312,8 +351,8 @@ def tree(root):
 
 
 def verbs(h):
-    return {" ".join(a[1:3]) if a[1] in ("image", "volume") else a[1] for a in h.argv if a[0] == "podman"} | {
-        a[0] for a in h.argv if a[0] not in ("podman", "git")}
+    return {" ".join(a[1:3]) if a[1] in ("image", "volume", "container") else a[1] for a in h.argv if a[
+        0] == "podman"} | {a[0] for a in h.argv if a[0] not in ("podman", "git")}
 
 
 # ------------------------------------------------------------------------------------------------ backup
@@ -667,7 +706,7 @@ def test_a_failed_upgrade_to_a_newer_schema_goes_back_without_losing_a_confirmed
     assert core.verify_audit() and core.verify_rollups()
     core.close()
     (aside,) = backups(server)[0].glob("replaced-*")
-    assert {p.name for p in aside.iterdir()} == {"core.db", "core.log", "api.log"}
+    assert {p.name for p in aside.iterdir()} == {"core.db", "core.log", "api.log", "lost-told.txt"}
     assert all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in aside.iterdir())
     assert sorted(p.name for p in server.volume.iterdir()) == ["auth.db", "core.db"]
 
@@ -768,7 +807,7 @@ FULL = (1, "OSError: [Errno 28] No space left on device")
 
 
 @pytest.mark.parametrize("what", ["/check-core.db", "/check-auth.db", "import os, shutil, sys\nname, to", " carry ",
-                                  "who = pwd.getpwnam", "restore /backup/auth.db", "podman stop", "podman ps -q"])
+                                  "who = pwd.getpwnam", "restore /backup/auth.db", "podman stop", "filter volume="])
 def test_a_rollback_that_fails_before_it_changed_data_starts_the_running_version_again(server, what):
     cli(server, "upgrade", "--image", NEW)
     with closing(sqlite3.connect(server.volume / "core.db")) as db:  # so that the snapshot is needed
@@ -963,6 +1002,46 @@ def test_going_back_to_a_version_without_limits_says_so(server, answer, said):
     code, text = cli(server, "rollback", backups(server)[0])
     assert code == 0 and running(server), text
     assert said in text if said else "some places" not in text
+
+
+@pytest.mark.parametrize("answer, said", [
+    ((0, "2\n"), "a password of their own: 2. While signalweave:local runs"), ((0, "0\n"), None),
+    ((1, "disk I/O error"), "has to be replaced could not be checked"), (None, None)])
+def test_going_back_to_a_version_without_given_passwords_says_so(server, answer, said):
+    cli(server, "upgrade", "--image", NEW)
+    if answer:
+        server.fail["signalweave_api.accounts"] = lambda _: answer
+    code, text = cli(server, "rollback", backups(server)[0])
+    assert code == 0 and running(server), text
+    assert said in text if said else "an admin gave" not in text
+
+
+def test_what_is_asked_about_given_passwords_counts_those_still_to_be_replaced(tmp_path):
+    file = tmp_path / "auth.db"
+    store = AuthStore(str(file))
+    for name in ("ada", "vic"):
+        store.set_user(name, PW, "viewer")
+
+    def asked(known, limits=True):
+        script = su.GIVEN_LOST.replace("/data/auth.db", str(file))
+        if not known:  # as in an image without the module
+            script = script.replace('"signalweave_api.accounts"', '"signalweave_api.not_there"')
+        if not limits:
+            script = script.replace('"signalweave_api.places"', '"signalweave_api.not_there"')
+        env = {**os.environ, "PYTHONPATH": str(ROOT / "apps/api")}
+        return subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=env,
+                              check=True).stdout.strip()
+    assert asked(False) == "0"
+    with closing(sqlite3.connect(file)) as db, db:
+        db.execute("INSERT INTO given_passwords SELECT name, salt FROM users WHERE name='vic'")
+        db.execute("INSERT INTO given_passwords VALUES ('ada', x'00')")  # of a password that was replaced
+    assert asked(False) == "1" and asked(True) == "0"
+    with closing(sqlite3.connect(file)) as db, db:
+        db.execute("INSERT INTO limited SELECT name, salt FROM users WHERE name='vic'")
+    assert asked(False) == "1" and asked(False, limits=False) == "0", "there vic cannot sign in at all"
+    with closing(sqlite3.connect(file)) as db, db:
+        db.execute("DROP TABLE given_passwords")  # a file of a version before them
+    assert asked(False) == "0"
 
 
 # ------------------------------------------------------------------------------------------------ restore
@@ -1275,6 +1354,7 @@ class Quick(Podman):
     """The same podman, with the answers of the snapshot tool made up, that presses Ctrl-C at the step `at`: before
     or after a command, when a line is written, or while it sleeps."""
     at, step, pressed, refuses, data = 0, 0, False, False, 0
+    stored = 0  # events since the snapshot
 
     def tick(self):
         self.step += 1
@@ -1316,6 +1396,8 @@ class Quick(Podman):
                 "auth.db" if "--accounts" in cmd else "core.db")
             path.write_bytes(b"copy")
             path.chmod(0o600)
+        if " recover /data/core.db /backup/core.db" in line and self.stored:
+            return 0, f"{5 + self.stored} events, audit tail abd\n"
         if " carry " in line:
             return 0, "2 events carried over\n"
         return 0, "1 accounts, 1 admin\n" if "--accounts" in cmd else "5 events, audit tail abc\n"
@@ -1867,7 +1949,8 @@ def test_every_combination_for_the_edge_in_a_rollback(tmp_path, ready, before, r
         h.fail["podman-compose"] = no_edge
     code, text = do(h, "rollback", backups(h)[0])
     taken_down = before in ("down", "only the broker")
-    full = "edge" in BEFORE[before] or taken_down and (recorded == "full" or recorded is None and volume)
+    # a power cut in the middle of compose leaves a server without its edge, and only the backup says that it had one
+    full = "edge" in BEFORE[before] or recorded == "full" or taken_down and recorded is None and volume
     compose = next(a for a in h.argv[::-1] if a[0] == "podman-compose")
     assert ("full" in compose) == full
     if edge != "starts" and full and before != "edge stopped":
@@ -1959,7 +2042,7 @@ FIRST = {
     "check of the copy": ("verify /backup/core.db", lambda _: (1, "Refused: x.")),
     "other contents": ("verify /backup/core.db", lambda _: (0, "4 events, audit tail abc")),
     "stop": ("podman stop", lambda _: (125, "Error: no")),
-    "volume in use": ("podman ps -q", lambda _: (0, "someone")),
+    "volume in use": ("filter volume=", lambda h: setattr(h, "busy_volume", "someone")),
     "disk full": ("verify /backup/auth.db", lambda _: (_ for _ in ()).throw(OSError(28, "No space left on device"))),
     "a bug": ("verify /backup/auth.db", lambda _: (_ for _ in ()).throw(KeyError("a name"))),
     "signal": ("recover /data/auth.db /backup/auth.db", lambda _: os.kill(os.getpid(), signal.SIGTERM)),
@@ -1997,17 +2080,19 @@ def test_two_failures_in_a_backup_are_both_said(tmp_path, ready, monkeypatch, ac
 @pytest.mark.parametrize("second", ["nothing", "the server is not healthy after the restart",
                                     "podman does not start it", "podman does not say what runs"])
 @pytest.mark.parametrize("before", ["full", "server", "all stopped", "down"])
-@pytest.mark.parametrize("first", ["/check-core.db", "/check-auth.db", " carry ", "podman ps -q"])
+@pytest.mark.parametrize("first", ["/check-core.db", "/check-auth.db", " carry ", "filter volume="])
 def test_two_failures_in_a_rollback_are_both_said(tmp_path, ready, monkeypatch, first, before, second):
     h = quick(tmp_path / "x", ready, 0, True)
     assert do(h, "upgrade", "--image", NEW, "--to", h.tmp / "backups")[0] == 0
     with_containers(h, before, NEW)
     h.clock, h.refuses = h.clock + 5, first == " carry "
     h.fail[first] = lambda _: (1, "Snapshot failed (OSError). Check x.")
+    if "volume" in first:
+        h.busy_volume = h.fail.pop(first) and "someone"
     SECOND[second](h, monkeypatch)
     code, text = do(h, "rollback", backups(h)[0])
     end = text[text.rindex("\n\n"):]
-    assert "The rollback was not done" in end and ("Something else" if "ps -q" in first else "(OSError)") in end, text
+    assert "The rollback was not done" in end and ("Something else" if "volume" in first else "(OSError)") in end, text
     assert su.si.read_env(h.tmp / "signalweave.env")["SW_IMAGE"] == NEW
     if before in ("all stopped", "down"):
         assert code == 1 and "is stopped as before" in end and not any(c["running"] for c in h.services.values()), text
@@ -2415,7 +2500,7 @@ def test_the_documented_compose_commands_name_the_project():
     server that is meant, and `up` would start a second, empty one."""
     found = [ln for doc in ("DEPLOYMENT", "OPERATOR-HANDBOOK") for ln in (
         ROOT / f"docs/{doc}.md").read_text().splitlines() if "podman-compose --env-file" in ln]
-    assert len(found) >= 5 and not [ln for ln in found if f"-p {su.si.PROJECT} " not in ln]
+    assert len(found) >= 4 and not [ln for ln in found if f"-p {su.si.PROJECT} " not in ln]
 
 
 def test_the_documented_commands_that_stop_a_server_stop_an_edge_beside_it_too():

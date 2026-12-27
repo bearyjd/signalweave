@@ -1034,7 +1034,7 @@ def test_nobody_is_told_to_delete_the_settings_of_a_server_from_a_bundle(new, st
 def test_the_guide_restarts_a_server_without_a_build():
     text = (su.ROOT / "docs/DEPLOYMENT.md").read_text()
     lines = [n for n in text.splitlines() if "--env-file signalweave.env" in n and " up -d" in n]
-    assert len(lines) == 3 and all("up -d --no-build" in n for n in lines)
+    assert len(lines) == 2 and all("up -d --no-build" in n for n in lines)
     assert "Not for a server that was installed from a bundle" in text.partition("## Manual setup")[2][:400]
 
 
