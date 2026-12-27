@@ -958,3 +958,19 @@ def test_a_storage_warning_to_new_recipients_counts_from_nothing(site):
     site.fault = None
     site.after(seconds=5)
     assert site.settings.report(site.now)["failures"] == 1 and maildelivery.failing(site.core) is None
+
+
+def test_a_storage_warning_after_a_restart_adds_to_the_stored_count(site):
+    site.use(SYSTEM)
+    site.answer = ("status", 554)
+    for _ in range(3):
+        site.settings.test(site.now, "root")
+        site.after(seconds=5)
+        site.now += timedelta(minutes=3)
+    assert maildelivery.failing(site.core)[0] == 3
+    site.restart()
+    site.fault = "unwritable"
+    assert len(site.after(minutes=11)) == 1
+    site.fault = None
+    site.after(seconds=5)
+    assert maildelivery.failing(site.core)[0] == 4

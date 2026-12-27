@@ -514,6 +514,7 @@ class Sender:
         self._of: str | None = None
         self._result: dict[str, Any] | None = None
         self._failures = 0
+        self._based = False  # the two hold what is stored for `_of`, or a success since, after which it says nothing
         self._reached: dict[tuple[str, int], float] = {}
         self._kept: tuple[datetime, datetime] | None = None
         self._cut: datetime | None = None
@@ -631,9 +632,9 @@ class Sender:
 
     def _begin(self, conf: dict, stored: dict) -> None:
         """Take up what is stored, if core was restarted, or the address or the switch was changed."""
+        self._counts(conf["on"], stored)  # before anything can be written
         if self._on == conf["on"]:
             return
-        self._counts(conf["on"], stored)
         self._marks, result = stored.get("rules", {}), self._result
         if not result:  # a new address: the pause was for another one
             self._next = self._rest = 0.0
@@ -758,7 +759,8 @@ class Sender:
             self._kept = min(now - LONGEST, self._kept[0] if self._kept else now), now + LONGEST
         if reason == "nothing":
             return None
-        self._counts(conf["on"], {})  # new settings, not seen in the store yet: they start at nothing
+        self._counts(conf["on"])
+        self._based = self._based or reason is None
         self._failures = 0 if reason is None else self._failures + 1
         if reason is None:
             self._rest = 0.0
@@ -780,11 +782,17 @@ class Sender:
                 log.warning("what is due could not be noted for a restart: %s", type(exc).__name__)
             self._unkept = True
 
-    def _counts(self, on: str, stored: dict) -> None:
-        """Take up the last result and the failures in a row of the settings `on`, unless they are held already. They
-        belong to one `on` and start at nothing for the next, and only here and in `_attempt` they are set."""
+    def _counts(self, on: str, stored: dict | None = None) -> None:
+        """Hold the last result and the failures in a row of the settings `on`; only here and in `_attempt` they are
+        set, and they start at nothing for the next `on`. `stored` is what the store says, None where it was not read:
+        a send that fails after a start of core and before the first read (a full disk) is counted by itself, and what
+        was stored is added at that read, so that it is never written over by the smaller count."""
         if self._of != on:
-            self._of, self._result, self._failures = on, stored.get("result"), stored.get("failures", 0)
+            self._of, self._result, self._failures, self._based = on, None, 0, False
+        if stored is not None and not self._based:
+            self._result = self._result or stored.get("result")
+            self._failures += stored.get("failures", 0)
+            self._based = True
 
     def _unsaved(self, stored: dict) -> bool:
         """Whether what is held in memory is not what is stored."""

@@ -1533,6 +1533,44 @@ def test_a_look_with_nothing_new_writes_nothing(site, monkeypatch):
     assert writes == []
 
 
+@pytest.mark.parametrize("ticks_in_fault", [1, 3])
+def test_a_storage_warning_after_a_restart_adds_to_the_stored_count(site, ticks_in_fault):
+    """Three tests fail; core starts again with a store that takes nothing, before it looked at the state once."""
+    site.use(SYSTEM)
+    site.answer = ("status", 500)
+    for _ in range(3):
+        site.settings.test(site.now, "root")
+        site.after(seconds=5)
+        site.now += timedelta(minutes=3)
+    assert delivery.failing(site.core)[0] == 3
+    site.restart()
+    site.known()
+    site.fault = "unwritable"
+    for _ in range(ticks_in_fault):
+        assert len(site.after(minutes=11)) == 1
+    site.fault = None
+    site.after(seconds=5)
+    report = site.settings.report(site.now)
+    assert report["failures"] == 3 + ticks_in_fault and report["result"]["test"] is False
+    assert delivery.failing(site.core) is not None
+
+
+def test_a_storage_warning_that_is_taken_after_a_restart_ends_the_stored_count(site):
+    site.use(SYSTEM)
+    site.answer = ("status", 500)
+    for _ in range(3):
+        site.settings.test(site.now, "root")
+        site.after(seconds=5)
+        site.now += timedelta(minutes=3)
+    site.restart()
+    site.known()
+    site.fault, site.answer = "unwritable", (None, 200)
+    assert len(site.after(minutes=11)) == 1
+    site.fault = None
+    site.after(seconds=5)
+    assert site.settings.report(site.now)["failures"] == 0 and delivery.failing(site.core) is None
+
+
 def test_the_thread_goes_on_after_a_failure_and_logs_no_secret(site, monkeypatch, caplog, logged):
     monkeypatch.setattr(delivery, "TICK_S", 0.01)
     calls = []
