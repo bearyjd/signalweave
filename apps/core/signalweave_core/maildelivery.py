@@ -286,9 +286,9 @@ class MailSettings(delivery.Settings):
         conf = delivery._load(self.core, self.KEY)
         if conf is None:
             return {"configured": False}
-        state = delivery._load(self.core, self.STATE) or {}
         rules = {r["id"]: r for r in AlertRules(self.core).load()["rules"]}
-        test = delivery._load(self.core, self.TEST)
+        test = delivery._load(self.core, self.TEST)  # before the result, as for an address
+        state = delivery._load(self.core, self.STATE) or {}
         waits = bool(test) and timedelta() <= wall - parse_ts(test["at"]) < delivery.TEST_WAITS
         report = {"configured": True, "server": shown(conf), "security": conf["security"],
                   "password": bool(conf["password"]), "count": len(conf["recipients"]), "enabled": conf["enabled"],

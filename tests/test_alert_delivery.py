@@ -16,7 +16,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
-from signalweave_core import CoreService, advisories, delivery
+from signalweave_core import CoreService, advisories, delivery, maildelivery
 from signalweave_core.alertrules import ACTIVITY_TYPES, AlertRules
 from signalweave_core.attention import Attention
 from signalweave_core.delivery import Sender, Settings, on_site, post, split
@@ -1725,3 +1725,26 @@ def test_api_who_may_do_what(tmp_path):
     trail = ask("admin", "GET", "/api/audit").text
     assert "alert.delivery_changed" in trail and "verysecret" not in trail and "t0ken" not in trail
     assert ask("admin", "DELETE").status_code == 200 and ask("operator", "GET").json() == {"configured": False}
+
+
+@pytest.mark.parametrize("kind", ["address", "mail"])
+def test_a_test_that_is_reported_as_done_has_its_own_result(tmp_path, monkeypatch, kind):
+    """The sender stores the result and ends the request between two reads of the status."""
+    old, new = {"ok": True, "at": "2026-01-01T00:00:00Z"}, {"ok": False, "at": "2026-01-01T00:01:00Z"}
+    conf = {"enabled": True, "on": "1", "rules": [], "token": "", "format": "json", "address": "http://10.0.0.2/x",
+            "host": "10.0.0.2", "port": 25, "security": "none", "password": "", "user": "",
+            "sender": "a@site.lan", "recipients": ["b@site.lan"], "paused": False}
+    made = (delivery.Settings if kind == "address" else maildelivery.MailSettings)
+    core = CoreService(str(tmp_path / "core.db"))
+    wall = datetime(2026, 1, 1, 0, 1, tzinfo=timezone.utc)
+    stored = {made.KEY: conf, made.STATE: {"result": old, "failures": 0}, made.TEST: {"at": format_ts(wall)}}
+
+    def load(_core, key):
+        got = stored.get(key)
+        if key in (made.STATE, made.TEST):  # after the first of the two, the sender commits
+            stored[made.STATE], stored[made.TEST] = {"result": new, "failures": 1}, None
+        return got
+    monkeypatch.setattr(delivery, "_load", load)
+    said = made(core).report(wall)
+    core.close()
+    assert said["testing"] or said["result"] == new

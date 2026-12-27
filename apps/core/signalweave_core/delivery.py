@@ -308,11 +308,14 @@ class Settings:
         return {"receiver": shown(conf["address"])}
 
     def report(self, wall: datetime) -> dict[str, Any]:
-        conf, state = _load(self.core, self.KEY), _load(self.core, self.STATE) or {}
+        conf = _load(self.core, self.KEY)
         if conf is None:
             return {"configured": False}
         rules = {r["id"]: r for r in AlertRules(self.core).load()["rules"]}
+        # The request before the result: the sender stores the result as it ends the request, so one that is gone
+        # here has its result below.
         test = _load(self.core, self.TEST)
+        state = _load(self.core, self.STATE) or {}
         waits = bool(test) and timedelta() <= wall - parse_ts(test["at"]) < TEST_WAITS
         return {"configured": True, "receiver": shown(conf["address"]), "format": conf["format"],
                 "token": bool(conf["token"]), "enabled": conf["enabled"], "paused": conf.get("paused", False),
