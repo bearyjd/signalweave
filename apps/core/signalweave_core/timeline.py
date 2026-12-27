@@ -90,8 +90,6 @@ def timeline(core: CoreService, now: datetime, hours: int) -> dict:
             up = {k: [(s.start, s.end) for s in v if s.state == "watched"] for k, v in ran.sensors.items()}
         moving: dict[str, list] = {}  # node -> cells: None not known, True moved, False stood
         for key, said in sorted(fixes.items()):
-            if all(value is None for _, value in said):
-                continue
             said.sort(key=lambda s: s[0])
             # "standing" speaks until the next report, but not for long; "moving" never says anything of standing
             stood = [(at, min(after, at + HOLD)) for (at, value), (after, _) in
