@@ -682,27 +682,6 @@ JSON queries of this backend fail where SQLite's do not (such a body cannot pass
 
 **Cost of reversing.** Low: a second module and a handful of fragments. SQLite never depends on it.
 
-### ADR-0045: The anti-stalking tool suite works from activity and registered devices, never from other people's identifiers
-
-**Status:** accepted 2026-12-27. **Context.** An operator wants to know whether they are being tracked, also by devices
-that phones do not warn about. The direct way, keeping radio identifiers and matching them over time and place, would
-track everybody who comes near.
-
-**Decision.**
-1. The suite ([ANTI-STALKING.md](ANTI-STALKING.md)) is built from counts, radio signal strength, devices that the
-   operator registered, the box's own movement, and records for handover.
-2. No identifier of an unregistered device is kept, hashed, matched or accepted from another tool. Where unregistered
-   devices are told at all, it is as one yes or no about the present moment.
-3. Nothing is classified as following or not belonging. A person draws that conclusion from the records.
-4. A search for a hidden transmitter is a signal strength meter for the operator's own property, receive-only.
-5. What moves with the box is switched among prepared settings (ADR-0031); no new kind of remote command.
-
-**Consequences.** The suite cannot say that the same device was near twice, so it cannot detect a follower by itself,
-and it says so. `FORBIDDEN_KEYS`, the identifier check and the rules of AGENTS.md are unchanged.
-
-**Cost of reversing.** High for item 2: it would need another ADR, the owner's approval and new rules for retention,
-access and consent.
-
 ## Open questions
 - Zone polygons are in image space; world-space mapping would be needed for speed or distance.
 - Clock reconciliation across nodes with `timestamp_uncertainty_ms`.
@@ -2620,3 +2599,28 @@ ADR-0028 and the owner's limits hold unchanged; this says only what mail adds.
    is due is mailed; a rule changed or quiet hours changed meanwhile are not known to the mail side.
 
 **Cost of reversing.** Low, as for ADR-0028: drop the module, the routes, the form and the rows. Mails stay where they went.
+
+### ADR-0045: The anti-stalking tool suite works from activity and registered devices, never from other people's identifiers
+
+**Status:** accepted 2026-12-27. **Context.** An operator wants to know whether they are being tracked, also by devices
+that phones do not warn about. The direct way, keeping radio identifiers and matching them over time and place, would
+track everybody who comes near.
+
+**Decision.**
+1. The suite ([ANTI-STALKING.md](ANTI-STALKING.md)) is built from counts, radio signal strength, devices that the
+   operator registered, the box's own movement, and records for handover.
+2. No identifier of an unregistered device is kept, counted, sent, followed over time or taken from another tool. The
+   presence sensor reads the addresses on the local network, compares each with the registered ones by a keyed hash and
+   discards the rest at once; nothing else looks at one. The check on incoming data knows fields and formats, not every
+   way of writing a value ([PRIVACY.md](PRIVACY.md), limits).
+3. Where unregistered devices are told at all, it is as one yes or no, of which only the latest is kept: no history that
+   could be laid beside counts of people or vehicles.
+4. Nothing is classified as following or not belonging. A person draws that conclusion from the records.
+5. A search for a hidden transmitter is a signal strength meter for the operator's own property, receive-only.
+6. What a moving box does differently is written on the node, in the sensor's own settings. The server cannot set it.
+
+**Consequences.** The suite cannot say that the same device was near twice, so it cannot detect a follower by itself,
+and it says so. `FORBIDDEN_KEYS`, the identifier check and the rules of AGENTS.md are unchanged.
+
+**Cost of reversing.** High for item 2: it would need another ADR, the owner's approval and new rules for retention,
+access and consent.

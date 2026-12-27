@@ -3,52 +3,90 @@
 For somebody who wants to know whether they are being watched or tracked, and to keep a record they can hand over.
 It is meant for trackers other than the ones that phones already warn about.
 
+**SignalWeave cannot detect any tracker today.** The sweep that is meant to help with searching is planned, not built.
+
 **If you are in danger, call the emergency services.** A stalking or victim support service can help you plan for your
 safety. Nothing here replaces them, and a finding of nothing does not mean that you are safe.
+
+## If you find a tracker
+
+It may still be telling somebody where it is, and so where you are.
+
+- **Do not take it home, to a shelter, to an advocate or to any place that has to stay secret.** If you already drove
+  there, tell the people there.
+- If you feel unsafe, go to a police station or a busy public place first, and contact the police and a support service
+  from there.
+- Photograph it where it is. Ask the police before you remove or disable it: it can be evidence, and whoever placed it
+  may notice.
 
 ## What it does not do
 
 - It does not say who is following you.
-- It does not recognise a phone, a car or a tracker that it has met before.
+- It does not recognise a phone, a car or a tracker that you did not register, however often it has been near.
 - It does not decide that anything is "following" you or "does not belong".
-- It does not capture, store or compare IMSI, IMEI, MAC, Bluetooth or tyre sensor identifiers of devices that are not
-  registered as yours, not even as hashes, and it does not accept them from another tool.
+- It does not keep, count or send the identifiers of devices that are not registered as yours, and builds no history
+  of them. It takes no identifiers from another tool: known identifier fields, MAC addresses written with separators and
+  numbers of 14 to 16 digits are refused. A value written another way can get through
+  ([limits](PRIVACY.md)).
 
-The reason: a system that can do those things for a person who is followed can do them to anybody who passes by. The
-rules are in [AGENTS.md](../AGENTS.md) and [PRIVACY.md](PRIVACY.md), and are tested in the code.
+One thing does look at other devices: the sensor for your own devices reads the list of addresses on your local
+network, compares each with your registered ones by a keyed hash, and discards the rest at once.
+
+The reason for these limits: a system that can follow other people's devices for a person who is followed can follow
+anybody who passes by. The rules are in [AGENTS.md](../AGENTS.md) and [PRIVACY.md](PRIVACY.md).
 
 ## What it does
 
+"Experimental" means built and not proven; "hardware-dependent" means it rests on the hardware you use.
+
 | Part | What you get | State |
 |---|---|---|
-| Activity | People, vehicles and animals counted by zone and line; how strong radio bands are, and when one is louder than usual | Built. The radio part is experimental and its accuracy is not measured |
-| Your own devices | "Home" or "away" for devices that you registered | Built; only devices on your local network |
+| Camera counts | People, vehicles and animals by zone and line | Experimental, hardware-dependent |
+| Radio levels | How strong the bands are that the radio is set to (as delivered: 2.4 GHz Wi-Fi and 433 MHz, no mobile phone band) | Experimental, hardware-dependent, not calibrated |
+| "Louder than usual" | A comparison with earlier weeks, for an operator or a token through the programming interface; the dashboard does not show it. Needs 7 days of usable readings | Experimental |
+| Your own devices | "Home" or "away" for devices that you registered, on your local network. A sleeping phone can read as away | Experimental |
 | Unrecognized device | "Something that is not registered is on your network", with nothing about it | Planned |
-| Moving or standing | A box in a car notices that it moves and changes what its sensors do | Planned |
-| Sweep | A signal strength meter to search your car and belongings for something that transmits | Planned, experimental |
-| Timeline | Movement, radio activity, counts and your devices side by side | Planned |
-| Handover | One file with the records of a period, checksums and notes in plain words | Planned. CSV export and reports are built |
+| Moving or standing | A box in a car notices that it moves and changes what its radio does | Planned |
+| Sweep | A signal strength meter to search your car and belongings for something that transmits | Planned |
+| Timeline | Movement, radio levels, counts and your devices side by side | Planned |
+| Records | CSV export and reports | Built. One handover file with checksums and notes is planned |
 
 "Planned" means that it is not there yet.
 
-## What a sweep can and cannot find
+## What a sweep will and will not find
 
 A sweep measures how strong the signal is, not what it says or who sends it.
 
+- It hears only the bands it is tuned to. GPS trackers that report over the mobile network need those bands set.
+- It can miss a short burst, or one that hops, between two readings.
 - A tracker can be silent for hours and will not show while it is.
 - A logger that records and never transmits does not show at all.
 - Phones, car keys, tyre sensors and buildings nearby show too.
 
+## Other ways you can be tracked
+
+No radio sweep shows any of these:
+
+- **Software on your phone** that reports to somebody else (stalkerware).
+- **Shared accounts and location sharing:** your Apple or Google account, a family plan, shared photos or maps.
+- **The app of your car's maker**, if somebody else has access to it.
+- **SignalWeave itself.** It records who of the registered devices is home, what the cameras count and, if asked, where
+  the box is. Anybody with an account on it, such as whoever set it up, can see that. Check the accounts.
+
+If your phone may be watched, search for help from a device that the person cannot reach.
+
 ## Other ways to look
 
-- **Phone warnings.** Current iPhones and Android phones warn about some kinds of Bluetooth tracker. Apple's *Tracker
-  Detect* and the open source app *AirGuard* let an Android phone search. They know the kinds they were made for only.
+- **Phone warnings.** Current iPhones and Android phones warn about some Bluetooth trackers that travel with you while
+  away from their owner. They need Bluetooth, location and notifications on, can take hours, may say nothing about a
+  tracker whose owner is near you, and never warn about a GPS tracker on the mobile network. **No warning does not mean
+  no tracker.** You can also search: the open source app *AirGuard* (Android and iPhone) and Apple's *Tracker Detect*
+  (Android, only for trackers of Apple's Find My network).
 - **Look.** Wheel wells, bumpers, under seats, the boot, the diagnostic socket under the dashboard, the power outlets,
   and inside bags and gifts. A workshop can lift the car.
-- **The police.** If you find a device, photograph it where it is and ask them before you touch or remove it: it can be
-  evidence, and removing it can tell whoever placed it.
 
 ## Keep a record
 
 Write down, the same day: date and time, place, what you saw, who else saw it, and keep photos unchanged. A pattern of
-dated notes is often what a report needs.
+dated notes is often what a report needs. SignalWeave deletes its records by itself (events and GPS after 90 days,
+presence and coarse radio spectra after 7), so export early. Its records identify nobody.
