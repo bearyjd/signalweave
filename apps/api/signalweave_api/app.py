@@ -9,7 +9,9 @@ import json
 import logging
 import os
 import re
+import shutil
 import sqlite3
+import threading
 import time
 from contextlib import asynccontextmanager, contextmanager
 from datetime import date, datetime, timedelta, timezone
@@ -93,12 +95,12 @@ from signalweave_events.zone_presets import ZONE_PRESETS
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import names, secondstep
+from . import handover, names, secondstep
 from . import tokens as tokens_module
 from .accounts import Accounts
 from .auth import CODE_ASKED, EVERYWHERE, NEW_PASSWORD_ASKED, ROLES, SESSION_S, AuthStore, password_trouble
 from .cursors import BadCursor, Cursors
-from .exporting import FORMATS, ClosingStream, as_csv, coverage_rows, jsonl, report_csv
+from .exporting import FORMATS, ClosingFile, ClosingStream, as_csv, coverage_rows, jsonl, report_csv
 from .places import Limits, Place
 from .secondstep import SecondStep, Wrong, is_app_code
 from .tokens import DAYS as TOKEN_DAYS
@@ -2259,6 +2261,45 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                              headers={"Content-Disposition": f"attachment; filename=signalweave.{format}",
                                       "X-SignalWeave-Coverage": "; ".join([watched["state"], *(
                                           f"{k}={watched[k]}" for k in ("watched_s", "length_s"))])})
+
+    building = threading.Lock()  # one bundle at a time: each needs room on disk for all of its period
+
+    @app.get("/api/handover")
+    def handover_bundle(request: Request, who=Depends(admin), when=Depends(period)):
+        """What was recorded in a day or range, as a zip to hand over (ADR-0050). It is built whole before the first
+        byte leaves and recorded in the audit log, with the checksum of its manifest. 409 if events of the period
+        were deleted while it was built; 429 while another is being built."""
+        since, until, z = when
+        if parse_ts(since) >= parse_ts(until):
+            raise HTTPException(422, "until must be after since")
+        if not building.acquire(blocking=False):
+            raise HTTPException(429, "another bundle is being made; try again when it is done")
+        folder, token = None, request.cookies.get(COOKIE, "")
+
+        def still_allowed() -> None:
+            if not auth.session(token):
+                raise HTTPException(401, "not signed in")
+
+        try:
+            folder = handover.work_folder(db_path)
+            c = CoreService(db_path, profile=profile, check_same_thread=False, backfill=False)
+            try:
+                bundle, detail = handover.build(c, folder, since, until, tz=z, now=now(), by=who["name"],
+                                                still_allowed=still_allowed)
+                still_allowed()
+                c.audit(now(), "data.handover", detail)
+            finally:
+                c.close()
+        except BaseException as exc:
+            if folder:
+                shutil.rmtree(folder, ignore_errors=True)
+            if isinstance(exc, history.EventsDeleted):
+                raise HTTPException(409, str(exc)) from None
+            raise
+        finally:
+            building.release()
+        return ClosingFile(bundle, done=lambda: shutil.rmtree(folder, ignore_errors=True),
+                           media_type="application/zip", filename="signalweave-handover.zip")
 
     REPORT_DAYS = 400
 

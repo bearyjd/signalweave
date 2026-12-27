@@ -98,6 +98,12 @@ name to the certificates (repeatable; the LAN address is always included); `--bi
   events it had yet to read were deleted breaks off too: export again. For very
   large ranges use the API directly: `GET /api/export?since=...&until=...&format=csv`. A CSV cell that a spreadsheet could run as a formula
   starts with an apostrophe.
+- **Handover bundle** (experimental, admin): one zip of a period to give to somebody else, with the events (JSON lines and CSV), when nobody was
+  watching, the audit records of the period, a README in plain words, an empty incident log and `MANIFEST.sha256`. From Admin (the same days as
+  an export, "Handover bundle"), or on the server's computer, which can also add your own files, byte for byte and never parsed:
+  `python -m signalweave_api.handover --core-db /data/core.db --since 2026-03-01 --until 2026-03-07 --attach note.txt --out bundle.zip`
+  (in a container, `--attach` and `--out` are paths inside it). It holds account names (audit records) and, if a node sends its position, where
+  it was. The checksums show that a file was not changed after the bundle was made, not that it is true. One is built at a time.
 - An export made from the dashboard begins with rows that say when nobody was watching, unless you untick the box beside the buttons. They are
   no events: their type begins with `coverage.` and their `data` column says `coverage`. Leave them out before you count rows. `coverage.summary` has
   the period, the filters and the seconds watched, not watched and not known; there is one `coverage.gap` for each gap and sensor, and one

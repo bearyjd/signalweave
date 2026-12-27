@@ -2241,6 +2241,20 @@ for (const [id, format] of Object.entries(EXPORTS)) {
     } catch (e) { if (!(e instanceof SignedOut)) $("#datamsg").textContent = `The export failed: ${e.message}.`; }
   };
 }
+// The bundle holds everything of the days, simulated events too (marked), with coverage and the audit records.
+$("#handover").onclick = async () => {
+  const f = $("#data"), msg = $("#datamsg"), button = $("#handover"), mine = session;
+  button.disabled = true;
+  try {
+    const r = await range();
+    if (!r) return;
+    msg.textContent = "Making the bundle…";
+    const file = await api(`/api/handover?${new URLSearchParams(r)}${zoneArg()}`, { as: "blob" });
+    const saved = keep(file, `signalweave-handover-${f.since.value}-to-${f.until.value}.zip`);
+    if (mine === session) msg.textContent = `Saved ${saved}. Its README says what the data shows and what it does not.`;
+  } catch (e) { if (!(e instanceof SignedOut) && mine === session) msg.textContent = `No bundle was made: ${e.message}.`; }
+  finally { button.disabled = false; }
+};
 $("#delete").onclick = async () => {
   $("#datamsg").textContent = "";  // what an earlier export or delete said
   const only = $("#data").simulated.checked;

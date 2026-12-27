@@ -106,6 +106,10 @@ before the capability is enabled.
   `complete` (false if it broke or the receiver went away; the count is then what was read for it, at most one batch
   more than what arrived). If a deletion or the retention sweep takes events that the export had yet to read, the answer
   breaks off and `complete` is false: export again. The export holds no lock and no read open, so it never delays a deletion.
+- A handover bundle (ADR-0050, admin) holds all events and audit records of its period, and files somebody added by hand. It writes
+  `data.handover` in the audit log: who, the period, the number of events and of added files, and the checksum of the manifest; no file
+  names. It is built in a private folder beside the database that is removed when it was sent. What has left is outside retention and
+  deletion.
 - Core keeps a list of the site's cameras that does not expire (ADR-0029): node and sensor names, since when each is expected, its software version and
   its zones' names, each with a short hash of its shape. The audit log records each change of these for as long as it is kept. No shape, picture, event or time of
   activity is in either. A zone that is no longer reported is called that, never "masked".

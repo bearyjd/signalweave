@@ -51,7 +51,7 @@ anybody who passes by. The rules are in [AGENTS.md](../AGENTS.md) and [PRIVACY.m
 | Moving or standing | A box in a car notices that it moves and changes what its radio does ([how](DEPLOYMENT.md#a-node-in-a-car-experimental)) | Experimental, hardware-dependent; not tried on the road |
 | Sweep | A signal strength meter to search your car and belongings for something that transmits ([how](DEPLOYMENT.md#sweep-search-your-car-and-belongings-experimental)) | Experimental, hardware-dependent; never tried with a tracker |
 | Timeline | Movement, radio levels, counts and your devices side by side | Planned |
-| Records | CSV export and reports | Experimental. One handover file with checksums and notes is planned |
+| Records | CSV export, reports and a handover bundle with checksums and notes | Experimental |
 
 "Planned" means that it is not there yet.
 
