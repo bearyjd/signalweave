@@ -514,6 +514,22 @@ def test_the_way_back_does_not_take_protection_away(server, which, answer):
     assert last(server) == ("refused", "data") and image_in_use(server) == BUILT
 
 
+def test_a_way_back_from_the_dashboard_that_was_cut_off_keeps_the_rules_of_the_dashboard(server):
+    """The helper is killed in the middle of it. What it does about it afterwards was still asked in the dashboard."""
+    upgraded(server)
+    ask(server, "back", ONE, TWO)
+    pid = os.fork()
+    if not pid:  # it is killed before it has written the version before into the settings
+        su.Upkeep.set_image_back = lambda *_: os._exit(9)
+        turns(server, 1)
+        os._exit(0)
+    assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 9
+    assert state(server, "upkeep.json")["stage"] == "switching"
+    server.fail["name='given_passwords'"] = lambda _: (0, "2\n")
+    turns(server, 8)
+    assert state(server, "upkeep.json")["stage"] == "person" and "are protected" in log(server)
+
+
 def test_after_an_upgrade_that_ended_badly_nothing_is_done(server):
     path = server.home() / ".local/state/signalweave/signalweave/upkeep.json"
     su.keep(path, {"stage": "person"})
