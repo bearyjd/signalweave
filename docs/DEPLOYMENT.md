@@ -1307,7 +1307,7 @@ Nothing of it is lost. After the next upgrade it is on again, and sessions made 
 
 **A version from before accounts could be limited to places does not let those in**, because it would show them everything. The command says how many there are. They can sign in again after the next upgrade.
 
-**A version from before passwords could be given in the dashboard does not ask for them to be replaced.** The command says how many accounts still wait for a password of their own. While it runs, the admin who gave one can sign in with it, and the dashboard does not offer that way back. Accounts that `only-admin` shut out are counted too, and stay shut.
+**A version from before passwords could be given in the dashboard does not ask for them to be replaced.** The command says how many accounts still wait for a password of their own. While it runs, the admin who gave one can sign in with it, and a way back asked for in the dashboard is refused. Accounts that `only-admin` shut out are counted too, and stay shut.
 
 It checks for free space at the backup before it stops anything: it keeps what it replaces there. If it fails before it has changed
 data, it starts the version that ran again and ends with status 1. The two databases are replaced together or not at all. It reports success only when core and the dashboard are healthy **and**
