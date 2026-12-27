@@ -60,7 +60,8 @@ class Motion:
         self._heard: datetime | None = None  # the last speed
 
     def expire(self, now: datetime) -> None:
-        if self.moving and self._heard and not 0 <= (now - self._heard).total_seconds() < self.lost_after_s:
+        # a clock that is corrected by a moment is no lost receiver (timing.seconds_since allows the same)
+        if self.moving and self._heard and not -1 <= (now - self._heard).total_seconds() < self.lost_after_s:
             self.moving, self._toward = False, None
 
     def see(self, speed: object, now: datetime) -> bool:

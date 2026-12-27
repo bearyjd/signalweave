@@ -1074,7 +1074,7 @@ mobile = { period_s = 10, bands = [{ name = "ism_433", center_hz = 433.92e6, sam
 ```
 
 Update the server before the node: an older server refuses events that carry `moving`. A short time without a fix
-changes nothing; after `lost_after_s` (300) without one, as in a garage or with a GPS that failed, the node stands again.
+changes nothing; after `lost_after_s` (300) without one, as in a garage, a long tunnel or with a GPS that failed, the node stands again.
 It also stands until it has had a fix, which after a cold start can take minutes: **readings from the start of a journey
 go into the "louder than usual" comparison as if they were from home.** Marked readings are left out of it. Camera
 counts are not changed. Only the built-in GPS and radio sensors take part, not plugin sensors.

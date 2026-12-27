@@ -51,6 +51,7 @@ def test_reports_far_apart_do_not_add_up(gap):
 def test_without_a_speed_it_stops_counting_as_moving_after_a_while():
     m = Motion({"moving_after_s": 0})
     m.see(20, at(0))
+    m.expire(at(-0.05))  # the clock is corrected by a moment
     m.expire(at(299))
     assert m.moving is True
     m.expire(at(300))
