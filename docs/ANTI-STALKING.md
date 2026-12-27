@@ -43,7 +43,7 @@ anybody who passes by. The rules are in [AGENTS.md](../AGENTS.md) and [PRIVACY.m
 | Part | What you get | State |
 |---|---|---|
 | Camera counts | People, vehicles and animals by zone and line | Experimental, hardware-dependent |
-| Radio levels | How strong the bands are that the radio is set to (as the installer sets it up: only one narrow band at 915 MHz, so no Wi-Fi, Bluetooth or mobile phone band) | Experimental, hardware-dependent, not calibrated |
+| Radio levels | How strong the bands are that the radio is set to (as the installer sets it up: only one narrow band at 915 MHz, so it does not cover Wi-Fi, Bluetooth or the mobile phone bands) | Experimental, hardware-dependent, not calibrated |
 | "Louder than usual" | A comparison with earlier weeks, for an operator or a token through the programming interface; the dashboard does not show it. Needs 7 days of usable readings | Experimental |
 | Your own devices | "Home" or "away" for devices that you registered, on your local network. A sleeping phone can read as away | Experimental |
 | Unrecognized device | "Something that is not registered is on your network", with nothing about it | Planned |
@@ -72,7 +72,9 @@ No radio sweep shows any of these:
 - **Shared accounts and location sharing:** your Apple or Google account, a family plan, shared photos or maps.
 - **The app of your car's maker**, if somebody else has access to it.
 - **SignalWeave itself.** It records who of the registered devices is home, what the cameras count and, if asked, where
-  the box is. An operator or admin account, such as that of whoever set it up, can see that. Alerts, access tokens and a
+  the box is. Any account can see what the
+  cameras count; an operator or admin account, such as that of whoever set it up, also sees who is home and where the box
+  is. Alerts, access tokens and a
   Home Assistant connection can pass things on to somebody who has no account.
 
 **Talk to a support service before you remove software, stop sharing or change accounts:** the other person may notice,
