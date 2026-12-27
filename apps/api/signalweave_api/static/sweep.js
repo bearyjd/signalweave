@@ -26,6 +26,15 @@ function sweepKeep(data, seen) {
   for (const [key, { row, at }] of Object.entries(seen)) {
     if (!data.rows.some((r) => sweepKey(r) === key)) out.rows.push({ ...row, age_s: row.age_s + (now - at) / 1000 });
   }
+  // a radio that reads all it is asked for has no band that fell silent: what is old of it is from another setting
+  const radio = (r) => `${r.node} ${r.sensor}`, fresh = {};
+  for (const r of data.rows) if (r.age_s <= SWEEP_FRESH_S) (fresh[radio(r)] ??= []).push(r);
+  out.rows = out.rows.filter((r) => {
+    const now_read = fresh[radio(r)];
+    if (r.age_s <= SWEEP_FRESH_S || !now_read || now_read.length < Math.max(...now_read.map((f) => f.band_count))) return true;
+    delete seen[sweepKey(r)];
+    return false;
+  });
   return out;
 }
 

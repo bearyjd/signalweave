@@ -517,6 +517,7 @@ class SpectrumAdapter(SensorAdapter):
         self._sweep_began: float | None = None  # on the monotonic clock: a corrected wall clock changes nothing
         self._home_last: datetime | None = None  # the last round of the usual bands, during a sweep and after it
         self._swept: datetime | None = None  # the last round of the sweep
+        self._unread = 0  # bands the last round of the sweep could not read
         self._clock = time.monotonic
         if sweep and ("gain_db" not in sweep or self.config.get("gain_db") is None):
             # automatic gain turns a stronger signal into the same level: no meter. The usual bands need their own, or
@@ -569,7 +570,7 @@ class SpectrumAdapter(SensorAdapter):
     def stop(self) -> None:
         self._last, self._measured, self._failing = None, False, False  # started again, it measures at once
         self._sweeping, self._sweep_began, self._home_last = False, None, None
-        self._swept = None
+        self._swept, self._unread = None, 0
         job = self._job
         if job:
             with self._lock:
@@ -672,9 +673,13 @@ class SpectrumAdapter(SensorAdapter):
         home_s = float(self._now_set("period_s", 60))
         # never two usual rounds in a row: with a short usual period one would always be due, and nothing be searched
         owed = self._home_last is not None and (self._swept is None or self._swept < self._home_last)
-        if active and self._home_last is not None and (owed or seconds_since(now, self._home_last) < home_s):
+        if active and self._home_last is not None:
             self._sweeping = True
-            if seconds_since(now, self._swept) < float(self._now_set("period_s", 60)):
+            sweep_due = seconds_since(now, self._swept) >= float(self._now_set("period_s", 60))
+            # a usual round that is due goes first, unless a round of the sweep is both owed and due
+            if seconds_since(now, self._home_last) >= home_s and not (owed and sweep_due):
+                self._sweeping = False
+            elif not sweep_due:
                 return []
         elif not active and seconds_since(now, self._home_last if self._sweep else self._last) < home_s:
             return []
@@ -723,6 +728,8 @@ class SpectrumAdapter(SensorAdapter):
 
     def _publish(self, when: datetime, events: list, worst: int, error: Exception | None) -> list:
         """Hand out a round. With `error`, a band failed after `events` were measured."""
+        if self._sweeping:  # a round of the sweep says nothing of the sensor's health (ADR-0047)
+            return events
         if worst > 1:
             self.health.resource["repeat_factor"] = float(worst)
         else:
@@ -749,14 +756,15 @@ class SpectrumAdapter(SensorAdapter):
             self._close()  # the gain is set when the radio is opened
         if self._source is None:
             self._opened_gain = gain
-            self._source = self._open()
+            if not self._sweeping:  # a sweep opens it with its first band, where a failure is caught
+                self._source = self._open()
         fft = int(self.config.get("fft_size", 1024))
         n = fft * int(self.config.get("averages", 64))
         bins = int(self.config.get("spectrum_bins", 128))
         offset = self.config.get("calibration_db")
         events = []
         worst = 1
-        failed = None
+        failed = None  # why a band of the sweep could not be read
         bands = self._now_set("bands", self.bands, moving)
         for band in bands:
             # A sweep tunes an eighth of the width above the centre: what is left out around the tuned frequency (the
@@ -768,7 +776,7 @@ class SpectrumAdapter(SensorAdapter):
                 iq, overflow, factor, suspect = self._measurement(tuned, n, fft)
             except Exception as exc:  # noqa: BLE001 - raised by `_publish`, after what was measured
                 if self._sweeping:  # the other bands are still searched
-                    failed = _to_raise_later(exc)
+                    failed = type(exc).__name__
                     continue
                 if not events:
                     raise
@@ -806,10 +814,12 @@ class SpectrumAdapter(SensorAdapter):
                 events.append(make_event(event_type="rf.spectrum", retention_category="short", metadata={
                     "band": band["name"], "center_hz": band["center_hz"], "span_hz": band["sample_rate"],
                     "bins_dbm": [round(float(v) + shift, 1) for v in db(grouped)]}, **common))
-        if failed:
-            if not events:
-                raise failed
-            # not a fault of the adapter: it would come and go with each usual round, only while searching, and so tell
-            # anybody who sees the sensor's health. The dashboard says that a band is missing (`band_count`).
-            log.warning("%s: a band of the sweep cannot be read (%s)", self.sensor_id, type(failed).__name__)
+        if self._sweeping:
+            # Never raised: health that came and went only while searching would tell anybody who sees it of the
+            # search. The dashboard says what is not being read (`band_count`, or nothing at all).
+            unread = len(bands) - len(events)
+            if unread and unread != self._unread:
+                log.warning("%s: %d of %d bands of the sweep cannot be read (%s)",
+                            self.sensor_id, unread, len(bands), failed)
+            self._unread = unread
         return events, worst, None

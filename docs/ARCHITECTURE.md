@@ -2658,7 +2658,9 @@ the energy it sends, with the antenna close to it.
    above its centre, so that the receiver's own spike, which is left out, is not on the frequency asked for.
 2. It is started by choosing a prepared setting (ADR-0031). No new kind of command. It ends by itself after `for_s`
    (1800, at most 7200) on a monotonic clock.
-3. An event type of its own: operators only, `short` retention, not in the radio baseline or the Radio charts.
+3. An event type of its own: operators only, `short` retention, not in the radio baseline or the Radio charts. A round of the sweep
+   changes nothing of the sensor's health, which everybody signed in can see: a band it cannot read is logged, and the
+   usual rounds are what report a failed radio.
 4. The quiet reading and peaks live in the open page. Core judges nothing and raises no alarm.
 5. Age is judged by when a reading arrived and how long it took, per node, radio and band. A failed or late one is
    shown as no reading, never as the level.

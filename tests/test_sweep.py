@@ -206,17 +206,20 @@ const data = { until: t(59), rows: [row("a", 1, [[t(50), -60], [t(54), -40], [t(
 const peaks = {}, seen = {};
 sweepKeep(data, seen);
 const kept = sweepKeep({ until: "2026-01-05T12:20:59Z", rows: [] }, seen).rows.map((r) => [r.band, r.age_s]);
+const other = ["x", "y", "z"].map((b) => row(b, 1, [[t(59), -50]]));
+const renamed = sweepKeep({ until: "2026-01-05T12:21:00Z", rows: other }, seen);
 const rows = sweepRows(data, peaks, { "n s a": -70, "n s b": -70 }, "");
 console.log(JSON.stringify([rows.map((r) => [r.power, r.stale, r.peak, r.above]), sweepQuietOf(data), sweepNotes(rows),
-  sweepRows(data, {}, {}, t(56)).map((r) => r.peak), sweepNotes([]), kept]));'''
+  sweepRows(data, {}, {}, t(56)).map((r) => r.peak), sweepNotes([]), kept, renamed.rows.map((r) => r.band)]));'''
     ran = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
-    rows, quiet, notes, after_clear, nothing, kept = json.loads(ran.stdout)
+    rows, quiet, notes, after_clear, nothing, kept, renamed = json.loads(ran.stdout)
     assert rows == [[-55, False, -40, 15], [-20, True, -20, None]]  # an old level is compared with nothing
     assert quiet == {"n s a": -55}  # the middle one, of current bands only
     assert "1 of 3" in notes[0] and "doubtful" in " ".join(notes)
     assert after_clear == [-55, None]
     assert "NOTHING IS BEING SEARCHED" in nothing[0]
     assert kept == [["a", 1201], ["b", 1290]]  # a silent radio stays, as silent, not vanished
+    assert renamed == ["x", "y", "z"]  # all that is asked for is read: the old names were another setting
 
 
 def test_a_short_usual_period_does_not_starve_the_sweep():
@@ -240,3 +243,25 @@ def test_a_first_failure_is_retried_at_once_with_a_sweep_table():
         poll(a, 0)
     with pytest.raises(OSError):
         poll(a, 2)  # past the sweep, well before the usual period
+
+
+def test_a_sweep_that_reads_nothing_says_nothing_of_the_sensors_health():
+    source = Recording()
+    a = SpectrumAdapter("s", "n", {**CONFIG, "sweep": {"gain_db": 30, "bands": [
+        {"name": "gone", "center_hz": 2.4e9, "sample_rate": 2e6}]}}, source=source)
+    a._clock = lambda: a.seconds
+    a.seconds = 0.0
+    a.start()
+    a._open = lambda: source  # another gain opens the radio again
+    assert what(poll(a, 0)) == USUAL
+    source.dead = 2.4e9 + 250e3  # only where the sweep tunes: an eighth above
+    for n in range(1, 40):
+        events = poll(a, n * 2.0)
+        assert what(events) in (set(), USUAL) and a.ready
+
+
+def test_a_slow_sweep_does_not_hold_back_the_usual_rounds():
+    a = radio(period_s=1000)
+    a.config["period_s"] = 60
+    usual = [n for n in range(0, 301, 10) if what(poll(a, float(n))) == USUAL]
+    assert usual == [0, 60, 120, 180, 240, 300]
