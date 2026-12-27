@@ -20,7 +20,7 @@ function tlStrip(name, simulated, cells, look, at) {
   return row;
 }
 const TL_WORDS = { moved: "moving", stood: "standing", none: "not known", level: "measured", seen: "something counted",
-  quiet: "watched, nothing counted", silent: "not watched", home: "there", away: "not there" };
+  quiet: "watched, nothing counted", silent: "not watched or view in doubt", home: "there", away: "not there" };
 
 async function periodTimeline() {
   const mine = session, data = await api(`/api/timeline?hours=${Number($("#tlhours").value) || 24}`);
@@ -30,7 +30,7 @@ async function periodTimeline() {
 
 function drawPeriod(data) {
   const box = $("#tlrows"), start = Date.parse(data.start), step = data.cell_s * 1000;
-  const at = (i) => timeIn(start + i * step, shownZone()).replace(/:\d\d( |$)/, "$1");
+  const at = (i) => timeIn(start + i * step, shownZone()).replace(/(\d\d:\d\d):\d\d/, "$1");
   const rows = [], head = (text) => rows.push(el("h3", text));
   if (data.moving.length) {
     head("The box");
@@ -48,15 +48,19 @@ function drawPeriod(data) {
     }
   }
   if (data.cameras.length) {
-    head("Cameras, visits counted");
+    head("Cameras, visits and crossings counted");
     for (const camera of data.cameras) {
-      const zones = camera.zones.length ? camera.zones : [{ zone: "", counts: camera.watched.map(() => 0) }];
+      const zones = camera.zones.length ? camera.zones
+        : [{ zone: "", counts: camera.watched.map(() => 0), watched: camera.watched }];
       for (const z of zones) {
         const most = Math.max(1, ...z.counts);
-        rows.push(tlStrip(`${camera.node_id} ${camera.sensor_id}${z.zone ? ` ${z.zone}` : ""}`, camera.simulated, z.counts, (n, i) => {
-          if (n) return ["seen", n / most, `${n} counted${camera.watched[i] === "watched" ? "" : ", not watched throughout"}`];
-          if (camera.watched[i] === "watched") return ["quiet", null, "watched, nothing counted"];
-          return camera.watched[i] ? ["silent", null, "not watched, or not known"] : ["none", null, "not known"];
+        const name = `${camera.node_id} ${camera.sensor_id}${z.zone ? ` ${z.line ? "line " : ""}${z.zone}` : ""}`;
+        rows.push(tlStrip(name, camera.simulated, z.counts, (n, i) => {
+          const state = z.watched[i];
+          if (n) return ["seen", n / most, `${n} counted${state === "watched" ? "" : ", not watched throughout"}`];
+          if (state === "watched") return ["quiet", null, "watched, nothing counted"];
+          if (state === "noted") return ["silent", null, "view dark, blocked, moved or in doubt"];
+          return state ? ["silent", null, "not watched, or not known"] : ["none", null, "not known"];
         }, at));
       }
     }
@@ -64,7 +68,7 @@ function drawPeriod(data) {
   if (data.devices.length) {
     head("Your registered devices");
     for (const d of data.devices) {
-      rows.push(tlStrip(`${d.node_id} ${d.ref}`, false, d.present, (v) => v === null ? ["none", null, "not known"]
+      rows.push(tlStrip(`${d.node_id} ${d.ref}`, d.simulated, d.present, (v) => v === null ? ["none", null, "not known"]
         : v ? ["home", null, "there"] : ["away", null, "not there"], at));
     }
   }

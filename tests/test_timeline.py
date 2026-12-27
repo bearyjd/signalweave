@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from signalweave_api.app import create_app
 from signalweave_api.auth import AuthStore
+from signalweave_core import cameras
 from signalweave_core.service import CoreService
 from signalweave_core.timeline import CELLS, timeline
 from signalweave_events import make_event
@@ -38,41 +39,85 @@ def band(core, at, level, **more):
         noise_floor_dbm=-90, occupancy=0.1, **more)
 
 
+def alive(core, sensor, since, until, state="ok"):
+    at = since
+    while at <= until:
+        put(core, "sensor.health", at, sensor=sensor, state=state)
+        at += timedelta(minutes=5)
+
+
+def camera(core, since, until, zones=("Door",)):
+    """A camera that runs from `since` to `until` and describes itself every hour, as a node does."""
+    alive(core, "cam", since, until)
+    at = since
+    while at <= until:
+        put(core, "sensor.adapter", at, sensor="cam", adapter="vision", version="1.0", synthetic=True,
+            vision_events=True, vehicle_events=True)
+        for zone in zones:
+            put(core, "sensor.zones", at, sensor="cam", zone=zone, polygon=[0, 0, 1, 0, 1, 1])
+        at += timedelta(hours=1)
+    cameras.update(core, until + timedelta(minutes=5))  # core records the setup from the descriptions
+
+
 def test_each_row_says_what_is_known_and_nothing_else(core):
     band(core, ago(hours=5), -60)
-    band(core, ago(hours=5, seconds=-5), -40, moving=True)
-    put(core, "gps.fix", ago(hours=2), sensor="gps", fix="3d", moving=False)
+    band(core, ago(hours=5, seconds=-5), -40)
+    for n in range(0, 61, 5):
+        put(core, "gps.fix", ago(hours=2, minutes=-n), sensor="gps", fix="3d", moving=False)
+    put(core, "gps.fix", ago(minutes=30), sensor="gps", fix="3d", moving=True)
     put(core, "vision.person.entered", ago(hours=1), sensor="cam", zone="Door", track_id="a1")
     out = timeline(core, NOW, 24)
     assert len(out["bands"][0]["cells"]) == CELLS and out["cell_s"] == 900
     cells = out["bands"][0]["cells"]
     assert cells[at_cell(5)] == -40 and sum(v is not None for v in cells) == 1
     moving = out["moving"][0]["cells"]
-    assert moving[at_cell(5)] is True and moving[at_cell(2)] is False and moving.count(None) == CELLS - 2
+    assert moving[at_cell(2):at_cell(1)] == [False] * 4 and moving[at_cell(0.5)] is True
+    assert moving[0] is None and moving[-1] is None
     camera = out["cameras"][0]
-    assert camera["zones"] == [{"zone": "Door", "counts": camera["zones"][0]["counts"]}]
-    assert sum(camera["zones"][0]["counts"]) == 1 and camera["simulated"] is True
+    assert [z["zone"] for z in camera["zones"]] == ["Door"] and sum(camera["zones"][0]["counts"]) == 1
+    assert camera["simulated"] is True
 
 
-def test_a_device_keeps_its_state_from_before_the_period_and_a_withdrawn_one_is_gone(core):
+def test_a_receiver_without_a_fix_and_a_single_report_do_not_show_standing(core):
+    for n in range(0, 61, 5):
+        put(core, "gps.fix", ago(hours=3, minutes=-n), sensor="gps", fix="none", moving=False)
+    put(core, "gps.fix", ago(hours=1), sensor="gps", fix="3d", moving=False)
+    assert timeline(core, NOW, 168)["moving"][0]["cells"] == [None] * CELLS
+    assert False not in timeline(core, NOW, 24)["moving"][0]["cells"][:at_cell(1)]
+
+
+def test_a_device_state_holds_only_while_its_sensor_runs(core):
+    alive(core, "lan", ago(hours=30), ago(hours=10))
     put(core, "presence.enrolled_device", ago(hours=30), sensor="lan", enrollment_ref="phone", present=True)
-    put(core, "presence.enrolled_device", ago(hours=3), sensor="lan", enrollment_ref="phone", present=False)
-    put(core, "presence.enrolled_device", ago(hours=2), sensor="lan", enrollment_ref="tablet", present=True)
     cells = timeline(core, NOW, 24)["devices"][0]["present"]
-    assert cells[0] is True and cells[at_cell(3)] is False and cells[-1] is False
-    tablet = timeline(core, NOW, 24)["devices"][1]["present"]
-    assert tablet[0] is None and tablet[-1] is True
-    put(core, "presence.enrolled_device", ago(minutes=1), sensor="lan", enrollment_ref="tablet", present=False,
+    assert cells[0] is True and cells[at_cell(12)] is True
+    assert set(cells[at_cell(9):]) == {None}
+    alive(core, "lan", ago(hours=9), NOW)  # running again says nothing of the device until it is reported
+    assert set(timeline(core, NOW, 24)["devices"][0]["present"][at_cell(9):]) == {None}
+    put(core, "presence.enrolled_device", ago(hours=3), sensor="lan", enrollment_ref="phone", present=False)
+    cells = timeline(core, NOW, 24)["devices"][0]["present"]
+    assert cells[at_cell(3)] is False and cells[-1] is False and cells[at_cell(5)] is None
+    put(core, "presence.enrolled_device", ago(minutes=1), sensor="lan", enrollment_ref="phone", present=False,
         withdrawn=True)
-    assert [d["ref"] for d in timeline(core, NOW, 24)["devices"]] == ["phone"]
+    assert timeline(core, NOW, 24)["devices"] == []
 
 
-def test_a_camera_that_stopped_reporting_is_not_shown_as_quiet(core):
-    for n in range(0, 60, 5):
-        put(core, "sensor.health", ago(hours=20, minutes=-n), sensor="cam", state="ok")
-    put(core, "vision.person.entered", ago(hours=20, minutes=-10), sensor="cam", zone="Door", track_id="a1")
-    watched = timeline(core, NOW, 24)["cameras"][0]["watched"]
-    assert watched[-1] != "watched" and watched[at_cell(2)] != "watched"
+def test_a_camera_that_stopped_or_was_blocked_is_not_shown_as_quiet(core):
+    camera(core, ago(hours=20), ago(hours=10), zones=("Door", "Back"))
+    for n in range(0, 4):
+        put(core, "sensor.view", ago(hours=16, minutes=-60 * n), sensor="cam", view="blocked")
+    put(core, "vision.person.entered", ago(hours=19), sensor="cam", zone="Door", track_id="a1")
+    seen = timeline(core, NOW, 24)["cameras"][0]
+    assert [z["zone"] for z in seen["zones"]] == ["Back", "Door"]  # also the one that counted nothing
+    for row in (seen["watched"], *(z["watched"] for z in seen["zones"])):
+        assert row[at_cell(18)] == "watched" and row[at_cell(14)] == "noted"
+        assert row[-1] != "watched" and row[at_cell(5)] != "watched"
+
+
+def test_a_crossing_has_a_row_of_its_own(core):
+    put(core, "vision.person.crossed_in", ago(hours=1), sensor="cam", zone="Gate")
+    [row] = timeline(core, NOW, 24)["cameras"][0]["zones"]
+    assert row["line"] is True and row["zone"] == "Gate" and sum(row["counts"]) == 1
 
 
 def test_only_operators_see_it(tmp_path, core):
