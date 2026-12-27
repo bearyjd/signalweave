@@ -162,3 +162,5 @@ section.unloaded > :not(.ownstate) { display:none; }
   .stack td[data-label] { display:flow-root; padding-left:7rem; } .stack td[data-label=""] { padding-left:0; }
   .stack td[data-label]::before { content:attr(data-label); float:left; width:6.5rem; margin-left:-7rem; color:var(--muted); }
 }
+.sweeprow { display:flex; flex-wrap:wrap; gap:.25rem 1rem; align-items:center; margin:.4rem 0; }
+.sweeprow strong { flex:0 0 9rem; } .sweeprow meter { flex:1 1 12rem; height:1.2rem; }

@@ -2645,3 +2645,21 @@ counts as moving for `still_after_s` more; when it starts, and until there is a 
 first readings of a journey can reach the baseline.
 
 **Cost of reversing.** Low: drop the key, the setting and the table. Schema stays 1.
+
+### ADR-0047: A sweep is a signal strength meter for one's own things, started as a prepared setting
+
+**Status:** accepted 2026-12-27, experimental. **Context.** A hidden tracker of an unknown kind can at best be found by
+the energy it sends, with the antenna close to it.
+
+**Decision.**
+1. The radio adapter has a `sweep` table (bands, period, gain, duration). For that duration after it starts it sends
+   only `rf.sweep`: band, centre, level, busy share. Energy only, no spectrum, nothing demodulated.
+2. It is started by choosing a prepared setting (ADR-0031). No new kind of command. It ends by itself after `for_s`
+   (1800, at most 7200) and the radio goes on with its own bands.
+3. An event type of its own: operators only, `short` retention, not in the radio baseline or the Radio charts.
+4. The quiet reading and peaks live in the open page. Core judges nothing and raises no alarm.
+
+**Consequences.** It does not find a tracker that is silent or never sends, or one on a band that is not set, and says
+so. A server older than this refuses `rf.sweep`.
+
+**Cost of reversing.** Low: drop the table, the event type, the route and the card. Schema stays 1.

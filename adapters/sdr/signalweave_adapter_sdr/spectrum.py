@@ -36,7 +36,8 @@ config: source ("soapy" | "file" | "synthetic"), bands ([{name, center_hz, sampl
 period_s, fft_size, averages, spectrum_bins (0 disables), occupancy_threshold_db,
 calibration_db, driver (soapy args, e.g. "driver=bladerf"), driver_root (full path of a SoapySDR installation
 of your own, whose driver modules are used instead of the system's), gain_db, path (cf32 file), mobile (a table with any
-of bands, period_s and gain_db, used while the node moves; ADR-0046).
+of bands, period_s and gain_db, used while the node moves; ADR-0046), sweep (a table with bands, and optionally
+period_s, gain_db and for_s: for that long after the start, only `rf.sweep` levels of these bands are sent, ADR-0047).
 """
 from __future__ import annotations
 
@@ -52,12 +53,13 @@ from typing import Protocol
 import numpy as np
 from signalweave_events import make_event
 from signalweave_events.privacy import LABEL
-from signalweave_sdk import Capabilities, Reason, SensorAdapter, seconds_since
+from signalweave_sdk import Capabilities, Reason, SensorAdapter, not_after, seconds_since
 
 log = logging.getLogger("signalweave.sdr")
 
 DEFAULT_BANDS = [{"name": "wifi_2g4", "center_hz": 2.437e9, "sample_rate": 20e6},
                  {"name": "ism_433", "center_hz": 433.92e6, "sample_rate": 2e6}]
+SWEEP_MAX_S = 7200
 STUCK_S = 30.0  # beyond a read's own deadline: then the driver is taken to be stuck
 STOP_WAIT_S = 2.0  # how long `stop` waits for a measurement to be abandoned
 # what a driver may say about which radio it is, besides the numbers that are known: what is given as `serial=`, the
@@ -492,12 +494,26 @@ class SpectrumAdapter(SensorAdapter):
             return (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
                     and (above is None or value > above))
 
+        sweep = self.config.get("sweep", {})
+        if not isinstance(sweep, dict) or set(sweep) - {"bands", "period_s", "gain_db", "for_s"}:
+            raise ValueError("sweep takes a table with bands, period_s, gain_db and for_s only")
+        if sweep and not sweep.get("bands"):
+            raise ValueError("sweep.bands names no band")
+        if ("period_s" in sweep and not number(sweep["period_s"], 0)
+                or "gain_db" in sweep and not number(sweep["gain_db"])
+                or "for_s" in sweep and not (number(sweep["for_s"], 0) and sweep["for_s"] <= SWEEP_MAX_S)
+                or not all(number(b.get(k), 0) for b in sweep.get("bands", []) for k in ("center_hz", "sample_rate"))):
+            raise ValueError("sweep: period_s, center_hz and sample_rate take a number above 0, gain_db a number, "
+                             f"for_s at most {SWEEP_MAX_S}")
         # now, not on the road: these are first used when the node moves, with nobody there to read an error
         if ("period_s" in mobile and not number(mobile["period_s"], 0)
                 or "gain_db" in mobile and not number(mobile["gain_db"])
                 or not all(number(b.get(k), 0) for b in mobile.get("bands", []) for k in ("center_hz", "sample_rate"))):
             raise ValueError("mobile: period_s, center_hz and sample_rate take a number above 0, gain_db a number")
-        for band in [*self.bands, *mobile.get("bands", [])]:
+        self._sweep = sweep
+        self._sweeping = False  # decided in `poll`, when no measurement is under way
+        self._sweep_began: datetime | None = None
+        for band in [*self.bands, *mobile.get("bands", []), *sweep.get("bands", [])]:
             if not LABEL.fullmatch(str(band["name"])):
                 raise ValueError(f"band name {band['name']!r}: lower-case letters, digits, _ and - only")
         root = self.config.get("driver_root")
@@ -505,7 +521,10 @@ class SpectrumAdapter(SensorAdapter):
             raise ValueError("driver_root takes the full path of a directory")
 
     def _now_set(self, key: str, default=None, moving: bool | None = None):
-        """A setting as it stands now: the one of `mobile` while the node moves, if it has one."""
+        """A setting as it stands now: the one of `sweep` during a sweep, else the one of `mobile` while the node
+        moves, else the adapter's own."""
+        if self._sweeping and key in ("bands", "period_s", "gain_db"):
+            return self._sweep.get(key, 1 if key == "period_s" else self.config.get(key, default))
         if (self._moving if moving is None else moving) and key in self._mobile:
             return self._mobile[key]
         return self.config.get(key, default)
@@ -516,7 +535,7 @@ class SpectrumAdapter(SensorAdapter):
             self._switched = True
 
     def capabilities(self) -> Capabilities:
-        return Capabilities(("rf.band_power", "rf.spectrum"), timestamp_precision_ms=1000.0,
+        return Capabilities(("rf.band_power", "rf.spectrum", "rf.sweep"), timestamp_precision_ms=1000.0,
                             requires_hardware=True, notes="receive-only, aggregate only")
 
     def _open(self) -> IqSource:
@@ -536,6 +555,7 @@ class SpectrumAdapter(SensorAdapter):
 
     def stop(self) -> None:
         self._last, self._measured, self._failing = None, False, False  # started again, it measures at once
+        self._sweeping, self._sweep_began = False, None
         job = self._job
         if job:
             with self._lock:
@@ -625,6 +645,11 @@ class SpectrumAdapter(SensorAdapter):
                     self._failed(job.started)
                     raise job.error
                 return self._publish(job.started, *job.result)
+        if self._sweep:
+            self._sweep_began = not_after(self._sweep_began, now) or now
+            sweeping = (now - self._sweep_began).total_seconds() < float(self._sweep.get("for_s", 1800))
+            if sweeping != self._sweeping:
+                self._sweeping, self._switched = sweeping, True
         if self._switched:  # only here: a measurement that was under way has been handed out and has set `_last`
             self._switched, self._last = False, None
         if seconds_since(now, self._last) < float(self._now_set("period_s", 60)):
@@ -690,7 +715,7 @@ class SpectrumAdapter(SensorAdapter):
         """
         moving = self._moving  # once: gain and bands of one round come from the same table
         gain = self._now_set("gain_db", moving=moving)
-        if self._source is not None and self._mobile and gain != self._opened_gain:
+        if self._source is not None and (self._mobile or self._sweep) and gain != self._opened_gain:
             self._close()  # the gain is set when the radio is opened
         if self._source is None:
             self._opened_gain = gain
@@ -727,6 +752,11 @@ class SpectrumAdapter(SensorAdapter):
                           quality_score=score, stage="aggregate",
                           privacy_class="public", timestamp_uncertainty_ms=1000.0)
             shift = offset or 0.0
+            if self._sweeping:  # a level to search by, seen by operators only and kept for days
+                events.append(make_event(event_type="rf.sweep", retention_category="short", metadata={
+                    "band": band["name"], "center_hz": band["center_hz"], "power_dbm": round(power + shift, 2),
+                    "occupancy": round(occupancy, 3)}, **common))
+                continue
             events.append(make_event(event_type="rf.band_power", metadata={
                 "band": band["name"], "center_hz": band["center_hz"], "bandwidth_hz": band["sample_rate"],
                 "power_dbm": round(power + shift, 2), "noise_floor_dbm": round(floor + shift, 2),

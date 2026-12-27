@@ -2075,7 +2075,21 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return {"source": source, "band_power": {k: thin(v) for k, v in power.items()},
                 "spectrum": {k: thin(v) for k, v in spectrum.items()},
                 "coverage": seen.as_json(),
-                "provenance": c.synthetic_counts(since, "rf.")}  # the radio page labels simulated data
+                # by type, not "rf.": a count of sweep readings would tell a viewer that there was a sweep
+                "provenance": {k: sum(c.synthetic_counts(since, t)[k] for t in RADIO) for k in ("real", "simulated")}}
+
+    @app.get("/api/sweep")
+    def sweep(seconds: int = Query(120, ge=1, le=600), who=Depends(operator), c: CoreService = Depends(core)):
+        """EXPERIMENTAL (ADR-0047). The readings of a radio that is sweeping, oldest first: per band
+        [time, level, busy share]. `until` is the server's time, to say how old the last one is."""
+        ref = reference(c)
+        rows = c.events("rf.sweep", since=format_ts(ref - timedelta(seconds=seconds)), limit=5000)
+        bands: dict[str, list] = {}
+        for e in rows:
+            m = e["metadata"]
+            bands.setdefault(m["band"], []).append([e["timestamp"], m["power_dbm"], m.get("occupancy")])
+        return {"bands": bands, "until": format_ts(ref),
+                "simulated": any(e["provenance"].get("synthetic") for e in rows)}
 
     @app.get("/api/storage")
     def storage(who=Depends(operator_or_token), c: CoreService = Depends(core)):

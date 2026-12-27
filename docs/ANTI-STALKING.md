@@ -3,7 +3,8 @@
 For somebody who wants to know whether they are being watched or tracked, and to keep a record they can hand over.
 It is meant for trackers other than the ones that phones already warn about.
 
-**SignalWeave cannot detect any tracker today.** The sweep that is meant to help with searching is planned, not built.
+**SignalWeave does not detect trackers by itself.** The sweep helps you search, is experimental and was never tried with a
+tracker.
 
 **If you are in danger, call the emergency services.** A stalking or victim support service can help you plan for your
 safety. Nothing here replaces them, and a finding of nothing does not mean that you are safe.
@@ -48,7 +49,7 @@ anybody who passes by. The rules are in [AGENTS.md](../AGENTS.md) and [PRIVACY.m
 | Your own devices | "Home" or "away" for devices that you registered, on your local network. A sleeping phone can read as away | Experimental |
 | Unrecognized device | "Something that is not registered is on your network", with nothing about it | Planned |
 | Moving or standing | A box in a car notices that it moves and changes what its radio does ([how](DEPLOYMENT.md#a-node-in-a-car-experimental)) | Experimental, hardware-dependent; not tried on the road |
-| Sweep | A signal strength meter to search your car and belongings for something that transmits | Planned |
+| Sweep | A signal strength meter to search your car and belongings for something that transmits ([how](DEPLOYMENT.md#sweep-search-your-car-and-belongings-experimental)) | Experimental, hardware-dependent; never tried with a tracker |
 | Timeline | Movement, radio levels, counts and your devices side by side | Planned |
 | Records | CSV export and reports | Experimental. One handover file with checksums and notes is planned |
 

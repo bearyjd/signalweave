@@ -36,7 +36,8 @@ OPERATING = ("sensor.health", "sensor.adapter", "sensor.zones", "sensor.lines", 
              "node.status", "node.command", "node.software")
 # never for a viewer
 OPERATOR_TYPES = ("presence.", "sensor.zones", "sensor.lines", "sensor.adapter", "sensor.option", "sensor.view",
-                  "node.command", "node.status", "node.software")
+                  "node.command", "node.status", "node.software",
+                  "rf.sweep")  # that somebody is searching for a transmitter is not for viewers
 SAYS = ("adapter", "version", "vision_events", "vehicle_events", "zones")
 CHOICE = "choice"  # the prepared one that is chosen (ADR-0031); without it, what is installed
 LINES = "lines"  # as `zones`, for the lines that it counts at (ADR-0038); without it, there is none

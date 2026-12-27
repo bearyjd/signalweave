@@ -291,6 +291,13 @@
         <option value="real">Real only</option><option value="simulated">Simulated only</option>
         <option value="all">Real and simulated together</option></select></label>
     </div>
+    <div class="card" id="sweepcard" hidden><h2>Sweep (experimental)</h2>
+      <p class="muted">A signal strength meter for searching your own car and belongings. Turn your own phone and devices off, keep away from others, press "This is quiet", then move the antenna slowly around what you search.</p>
+      <p><button type="button" id="sweepsetquiet">This is quiet</button> <button type="button" id="sweepclear">Clear peaks</button></p>
+      <div id="sweepbands" aria-live="off"></div>
+      <p id="sweepnote" class="muted"></p>
+      <p class="bad">Finding nothing does not mean there is nothing. A tracker can be silent for hours, one that never transmits does not show, and only the bands of the sweep setting are heard.</p>
+    </div>
     <p id="rf-source" class="sourceline" hidden></p>
     <ul id="rfwatched" class="watched"></ul>
     <div id="rf"></div>
@@ -488,6 +495,7 @@
 <script src="/static/versions.js"></script>
 <script src="/static/server.js"></script>
 <script src="/static/countcheck.js"></script>
+<script src="/static/sweep.js"></script>
 <script src="/static/signin.js"></script>
 <script src="/static/accounts.js"></script>
 <script src="/static/people.js"></script>

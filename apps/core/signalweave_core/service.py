@@ -246,7 +246,8 @@ def _keep_truncating(path: str) -> None:
 MIN_AUDIT_DAYS = 30
 DEFAULT_RETENTION = {"ephemeral": 1, "short": 7, "standard": 90, "long": 730, "audit": 365}
 # The longest category core will honour per event type, whatever the sender asks for.
-RETENTION_CAP = {"rf.spectrum": "short", "sensor.zones": "short", "sensor.adapter": "short", "node.status": "short",
+RETENTION_CAP = {"rf.spectrum": "short", "rf.sweep": "short",
+                 "sensor.zones": "short", "sensor.adapter": "short", "node.status": "short",
                  "sensor.option": "short", "sensor.lines": "short", "node.software": "short",
                  "presence.enrolled_device": "short", "sensor.health": "long",
                  "audit.privacy_drop": "audit", "wireless.identifier_observed": "ephemeral"}
