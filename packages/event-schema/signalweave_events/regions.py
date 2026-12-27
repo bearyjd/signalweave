@@ -52,7 +52,8 @@ _STEP = 0.75           # of it from one slice to the next, so that the soft edge
 
 
 def sweep_bands(region: object) -> list[dict]:
-    """The bands of a sweep in a country (two-letter code) or a plan. A band wider than one slice has `slices`."""
+    """The bands of a sweep in a country (two-letter code) or a plan. `slices`: where a radio tunes for it, before
+    the sweep moves them (spectrum.py)."""
     plan = COUNTRIES[region][1] if isinstance(region, str) and region in COUNTRIES else region
     if not isinstance(plan, str) or plan not in PLANS:
         raise ValueError("sweep.region: not a country or region that is covered yet")
@@ -63,5 +64,5 @@ def sweep_bands(region: object) -> list[dict]:
         count = 1 if high - low <= rate else math.ceil((high - low) / (rate * _STEP))
         centers = [low + (high - low) * (i + 0.5) / count for i in range(count)]
         band = {"name": name, "center_hz": (low + high) / 2, "sample_rate": rate}
-        bands.append({**band, "slices": centers} if count > 1 else band)
+        bands.append({**band, "slices": centers})
     return bands

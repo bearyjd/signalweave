@@ -660,8 +660,10 @@ class SpectrumAdapter(SensorAdapter):
             band = {**band, "center_hz": band["center_hz"] + band["sample_rate"] / 8}
         loudest, lost, repeats, doubted = None, False, 1, False
         # the receiver's own spike is left out of each reading, so a narrow signal right on a slice's centre is not
-        # heard: every other pass the slices sit an eighth higher. The lowest still reaches the band's edge.
-        moved = band["sample_rate"] / 8 if self._passes % 2 == 0 else 0.0
+        # heard: every other pass the slices sit an eighth higher, and the lowest still reaches the band's edge. A band
+        # of one slice has no such room: it sits an eighth below, then an eighth above.
+        eighth, even = band["sample_rate"] / 8, self._passes % 2 == 0
+        moved = eighth if even else (-eighth if len(band.get("slices", ())) == 1 else 0.0)
         for center in [c + moved for c in band["slices"]] if "slices" in band else [band["center_hz"]]:
             if self._source is None:  # closed by a band that failed
                 self._source = self._open()

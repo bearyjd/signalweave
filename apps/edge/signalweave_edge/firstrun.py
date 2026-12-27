@@ -146,7 +146,7 @@ def switch(text: str, sensor_id: str, kind: str, settings: dict[str, Any] | None
     keep = {"camera": ("zones", "masks", "lines"), "sim-vision": ("zones", "masks", "lines"),
             "gpsd": ("position", "motion", "moving_speed_mps", "still_speed_mps", "moving_after_s", "still_after_s",
                      "lost_after_s"),
-            "sim-gps": ("position", "motion"), "sdr": ("mobile", "sweep")}.get(kind, ())
+            "sim-gps": ("position", "motion"), "sdr": ("mobile", "sweep", "scan")}.get(kind, ())
     place = {"position": False} if kind == "gpsd" and had.get("type") != "gpsd" else {}
     merged = {**PRESETS.get(kind, {}), **place, **{k: had[k] for k in keep if k in had}, **(settings or {})}
     trailing = body[len(body.rstrip("\n")):]  # keep the blank line before the next block

@@ -129,9 +129,11 @@ async function sweepOffers() {
   if (mine !== session) return;
   if (list === null) { $("#sweepstate").textContent = "The server does not say now what the radios offer."; return; }
   sweepRadios = list.filter((s) => s.choices.some((o) => o.option.startsWith("scan-")));
-  const pick = $("#sweepradio"), had = pick.value;
-  pick.replaceChildren(...sweepRadios.map((s, i) => Object.assign(el("option", `${s.node_id} ${s.sensor_id}`), { value: String(i) })));
-  if (sweepRadios[had]) pick.value = had;
+  const pick = $("#sweepradio"), had = pick.value, names = sweepRadios.map((s) => `${s.node_id} ${s.sensor_id}`);
+  if ([...pick.options].map((o) => o.textContent).join() !== names.join()) {  // else an open list would close
+    pick.replaceChildren(...names.map((name, i) => Object.assign(el("option", name), { value: String(i) })));
+    if (sweepRadios[had]) pick.value = had;
+  }
   $("#sweepradiorow").hidden = sweepRadios.length < 2;
   sweepState();
 }
@@ -140,7 +142,7 @@ function sweepState() {
   $("#sweepscan").disabled = !radio || radio.waiting || now.startsWith("scan-") || !$("#sweepcountry").value;
   $("#sweepstop").disabled = !radio || radio.waiting || !now.startsWith("scan-");
   $("#sweepstate").textContent = !radio ? "No radio offers a scan. It needs a fixed gain (gain_db), remote settings and a current version on its node."
-    : radio.waiting ? "Waiting for the node." : now.startsWith("scan-") ? "Scan chosen. It ends by itself; press Stop scan before another." : "";
+    : radio.waiting ? ($("#sweepstate").textContent.startsWith("Sent") ? $("#sweepstate").textContent : "Waiting for the node.") : now.startsWith("scan-") ? "Scan chosen. It ends by itself; press Stop scan before another." : "";
 }
 function sweepCountries(countries) {
   const pick = $("#sweepcountry");
