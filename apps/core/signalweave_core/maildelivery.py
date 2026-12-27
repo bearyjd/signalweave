@@ -375,9 +375,6 @@ class MailSender(delivery.Sender):
     def _receiver(self, conf: dict) -> tuple[str, int]:
         return conf["host"], conf["port"]
 
-    def _whom(self, conf: dict) -> Any:
-        return conf["host"], conf["port"], frozenset(conf["recipients"])
-
     def _ready(self, conf: dict) -> bool:
         return True
 

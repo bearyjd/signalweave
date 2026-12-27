@@ -1410,16 +1410,6 @@ def fail_three_times(site):
     assert delivery.failing(site.core) is not None
 
 
-def test_a_success_that_could_not_be_stored_counts_after_off_and_on(site, monkeypatch):
-    fail_three_times(site)
-    site.answer = (None, 200)
-    lock_after_sending(site, monkeypatch)
-    save(site.settings, site.now, enabled=False)
-    save(site.settings, site.now)
-    assert site.after(seconds=5) == [] and delivery.failing(site.core) is None
-    assert site.settings.report(site.now)["failures"] == 0
-
-
 def test_a_failure_that_could_not_be_stored_is_dropped_by_off_and_on(site, monkeypatch):
     site.use(RULE)
     site.now += timedelta(minutes=1)
@@ -1480,6 +1470,67 @@ def test_a_receiver_that_is_not_there_for_the_storage_warning_is_told_too(site):
     site.fault = None
     site.after(seconds=5)
     assert site.settings.report(site.now)["result"]["reason"] == "connection"
+
+
+def test_an_old_test_result_is_not_written_over_what_came_after_it(site, monkeypatch):
+    """A test is accepted and its request cannot be cleared; then the store fails and the word of that is refused."""
+    site.use(SYSTEM)
+    site.settings.test(site.now, "root")
+    with monkeypatch.context() as m:
+        m.setattr(type(site.core.storage), "begin_write", locked)
+        with pytest.raises(sqlite3.OperationalError):
+            site.after(seconds=5)
+    site.sender._drop()
+    site.fault, site.answer = "unwritable", ("status", 500)
+    for _ in range(3):
+        site.after(minutes=11)
+    site.fault = None
+    assert site.after(seconds=5) == []  # the test is not sent again
+    report = site.settings.report(site.now)
+    assert report["failures"] == 3 and report["result"]["reason"] == "status" and report["testing"] is False
+    assert delivery.failing(site.core) == (3, "the receiver refused the message (status 500)")
+
+
+def test_a_test_is_sent_though_the_store_takes_nothing(site, monkeypatch):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    lock_after_sending(site, monkeypatch)
+    site.settings.test(site.now, "root")
+    count = len(site.sent)
+    with monkeypatch.context() as m:
+        m.setattr(type(site.core.storage), "begin_write", locked)
+        with pytest.raises(sqlite3.OperationalError):
+            site.after(seconds=5)
+        assert len(site.sent) == count + 1 and site.sent[-1]["test"] is True
+        for _ in range(30):  # and only once, though its request stays
+            with pytest.raises(sqlite3.OperationalError):
+                site.after(seconds=5)
+            site.sender._drop()
+        assert len(site.sent) == count + 1
+
+
+@pytest.mark.parametrize("state", [{"failures": 3}, {"failures": 3, "result": {"reason": None, "status": 200}},
+                                   {"failures": 3, "result": {"reason": "not known", "status": None}}])
+def test_a_count_without_an_error_does_not_break_the_list(site, state):
+    site.use(RULE)
+    delivery._store(site.core, delivery.DELIVERY_STATE_KEY, state)
+    site.core.db.commit()
+    assert delivery.failing(site.core) is None
+    advisories.standing(site.core, {"maintenance": []}, set(), None, site.now, 0)
+
+
+def test_a_look_with_nothing_new_writes_nothing(site, monkeypatch):
+    site.use(RULE)
+    writes = []
+    real = Sender._record
+    monkeypatch.setattr(Sender, "_record", lambda self, *a: writes.append(a) or real(self, *a))
+    for _ in range(3):
+        site.after(minutes=1)
+    save(site.settings, site.now, enabled=False)
+    for _ in range(3):
+        site.after(minutes=1)
+    assert writes == []
 
 
 def test_the_thread_goes_on_after_a_failure_and_logs_no_secret(site, monkeypatch, caplog, logged):

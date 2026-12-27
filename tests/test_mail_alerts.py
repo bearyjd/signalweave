@@ -943,9 +943,18 @@ def test_a_storage_warning_that_fails_is_told_once_the_store_works_again(site):
     assert maildelivery.failing(site.core) == (3, "the mail server refused the message (status 554)")
 
 
-def test_what_is_known_of_a_success_holds_for_the_same_readers_only(site):
-    there = conf(2525, to=["a@b", "c@d"]) | {"on": "1"}
-    site.sender._note(there, {"reason": None})
-    assert site.sender._pending(there | {"on": "2", "recipients": ["c@d", "a@b"]})
-    for other in ({"recipients": ["a@b"]}, {"port": 25}, {"host": "192.168.1.9"}):
-        assert site.sender._pending(there | other) == {}
+def test_a_storage_warning_to_new_recipients_counts_from_nothing(site):
+    site.use(SYSTEM, RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    site.answer = ("status", 554)
+    for _ in range(3):
+        site.after(minutes=11)
+    assert maildelivery.failing(site.core)[0] == 3
+    keep(site.settings, site.now, recipients=["new@site.lan"])
+    site.fault = "unwritable"  # before core looked at the new list once
+    [warning] = site.after(minutes=11)
+    assert "cannot store events" in warning.get_content()
+    site.fault = None
+    site.after(seconds=5)
+    assert site.settings.report(site.now)["failures"] == 1 and maildelivery.failing(site.core) is None

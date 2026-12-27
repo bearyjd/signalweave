@@ -55,8 +55,9 @@ TARGETS: dict[str, Target] = {
     "delivery": Target("apps/core/signalweave_core/delivery.py",
                        ("tests/test_alert_delivery.py", "tests/test_gaps_alert_delivery.py",
                         "tests/test_coverage_shown.py", "tests/test_alert_delivery_model.py",
-                        "tests/test_mail_alerts.py")),
-    "maildelivery": Target("apps/core/signalweave_core/maildelivery.py", ("tests/test_mail_alerts.py",)),
+                        "tests/test_mail_alerts.py", "tests/test_alert_delivery_random.py")),
+    "maildelivery": Target("apps/core/signalweave_core/maildelivery.py",
+                           ("tests/test_mail_alerts.py", "tests/test_alert_delivery_random.py")),
     "problems": Target("apps/core/signalweave_core/problems.py",
                        ("tests/test_alert_rules.py", "tests/test_gaps_alert_rules.py",
                           "tests/test_alert_viewer.py", "tests/test_viewer_zones.py")),
@@ -653,8 +654,6 @@ EQUIVALENT: dict[str, str] = {
         "they differ in one microsecond",
     "delivery:Sender._begin:const:0.0#1":
         "a steady clock is past its first second",
-    "delivery:Sender.tick:guard:if not conf['enabled']:     return#1":
-        "nothing is due then, and switching on begins afresh",
     "delivery:Sender._due:const:2#1":
         "some seconds more of slack",
     "delivery:Sender._due:const:2#2":
