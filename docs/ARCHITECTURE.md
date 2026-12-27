@@ -2566,7 +2566,8 @@ some minutes without a dashboard each hour. The checksums tell a change, not who
 
 ### ADR-0044: Alerts by mail are a second way out, through a mail server on the site
 
-**Accepted for building** (2026-12-27; the owner has not confirmed the choices marked below), experimental:
+**Accepted for building** (2026-12-27), experimental. The owner decided point 6 that day; the other choices marked below
+are not confirmed:
 `signalweave_core/maildelivery.py`, [guide](ALERTS.md#send-alerts-by-mail). The second half of item 1 of the roadmap.
 ADR-0028 and the owner's limits hold unchanged; this says only what mail adds.
 
@@ -2585,7 +2586,7 @@ ADR-0028 and the owner's limits hold unchanged; this says only what mail adds.
    `Auto-Submitted`, the same `Message-ID` for a repeat. *(Owner may want the content in the subject, or a named To.)*
 6. *Recipients are not restricted to a domain.* The limit "only the site's own network" is on the server that core
    connects to. What that server relays is outside what core can know. The page, the guide and T35 say so.
-   *(Owner may want an allowed list of domains, or only one.)*
+   Decided by the owner on 2026-12-27: any recipient is allowed, instead of a list of domains kept on the server.
 7. *A server that refuses some recipients* but takes the mail counts as delivered: a retry would send it again to the
    others, and there are no retries for each recipient. **A refused one does not get that alert, also when the refusal
    was temporary (a 4xx code, as greylisting gives for each recipient), and there is no advisory**, however often it is

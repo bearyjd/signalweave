@@ -43,6 +43,8 @@ Decided by the owner on 2026-12-23: alerts may leave the dashboard. Built, exper
 - No cloud service, so no phone push through one. That would be a new decision.
 - A message carries no more than a viewer may see: nothing from masked zones, no identifiers and no enrolled devices.
 - A receiver that fails or hangs never delays core, and the dashboard shows that delivery fails.
+- By mail (ADR-0044) the limit is on the mail server, not on who it mails: any recipient is allowed, also outside the site
+  if that server passes mail on (decided by the owner on 2026-12-27).
 
 ## Alongside: proof on real hardware
 Software cannot replace these. Until they are measured, the claims stay `experimental` or `hardware-dependent`.
