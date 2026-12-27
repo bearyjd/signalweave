@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 from signalweave_events import parse_ts
 from signalweave_events.commands import MIN_KEY_LENGTH, command, sign, too_large, validate_settings
 
-from . import cameras, delivery, homeassistant, privacy_surface
+from . import cameras, delivery, homeassistant, maildelivery, privacy_surface
 from .advisories import disk_warn_bytes
 from .attention import Attention
 from .attention import reference as attention_reference
@@ -224,10 +224,15 @@ def run() -> None:
               clean_start=False, properties=props)
     stop: list[int] = []
     db_path, profile = env.get("SW_DB_PATH", "/data/core.db"), env.get("SW_PROFILE", "production")
-    alerts = delivery.start(lambda: CoreService(db_path, profile=profile, backfill=False),
-                            ZoneInfo(env.get("SW_TIMEZONE") or "UTC"), fault=lambda: watch.fault,
-                            cafile=env.get("SW_MQTT_CAFILE"), ports=env.get("SW_OWN_PORTS", ""),
-                            names=("mqtt", "core", "api", "edge", "prometheus", env.get("SW_MQTT_HOST", "mqtt")))
+    sending = {"fault": lambda: watch.fault, "cafile": env.get("SW_MQTT_CAFILE"), "ports": env.get("SW_OWN_PORTS", ""),
+               "names": ("mqtt", "core", "api", "edge", "prometheus", env.get("SW_MQTT_HOST", "mqtt"))}
+    site_tz = ZoneInfo(env.get("SW_TIMEZONE") or "UTC")
+
+    def connect() -> CoreService:  # a connection of its own for each thread that sends
+        return CoreService(db_path, profile=profile, backfill=False)
+
+    alerts = delivery.start(connect, site_tz, **sending)
+    maildelivery.start(connect, site_tz, alerts, **sending)  # the same event ends both
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
     next_sweep = next_publish = next_commands = next_attention = next_cameras = 0.0
     home_assistant = env.get("SW_HOMEASSISTANT") == "1"

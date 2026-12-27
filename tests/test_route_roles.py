@@ -49,6 +49,11 @@ ROUTES: dict[tuple[str, str], str] = {
     ("DELETE", "/api/alerts/delivery"): "admin",
     ("POST", "/api/alerts/delivery/test"): "admin",
     ("PUT", "/api/alerts/delivery/rules/{rule_id}"): "operator",
+    ("GET", "/api/alerts/mail"): "operator",
+    ("PUT", "/api/alerts/mail"): "admin",
+    ("DELETE", "/api/alerts/mail"): "admin",
+    ("POST", "/api/alerts/mail/test"): "admin",
+    ("PUT", "/api/alerts/mail/rules/{rule_id}"): "operator",
     ("GET", "/api/summary"): "viewer",
     ("GET", "/api/digest"): "viewer",
     ("GET", "/api/progress"): "viewer",
@@ -156,7 +161,8 @@ URLS = {"/api/nodes/{node}/settings/revert": "/api/nodes/node-a/settings/revert"
         "/api/countchecks/{check_id}/stop": "/api/countchecks/0123456789ab/stop",
         "/api/countchecks/{check_id}": "/api/countchecks/0123456789ab",
         "/api/tokens/{token_id}/revoke": "/api/tokens/01234567/revoke",
-        "/api/alerts/delivery/rules/{rule_id}": "/api/alerts/delivery/rules/0123456789abcdef"}
+        "/api/alerts/delivery/rules/{rule_id}": "/api/alerts/delivery/rules/0123456789abcdef",
+        "/api/alerts/mail/rules/{rule_id}": "/api/alerts/mail/rules/0123456789abcdef"}
 # what asks for the password again: this is checked before anything else of the body
 ASK_THE_PASSWORD = {("POST", "/api/account/second-step"), ("POST", "/api/account/second-step/off"),
                     ("POST", "/api/account/recovery-codes"), ("PUT", "/api/accounts/second-step-rule"),
@@ -174,7 +180,8 @@ BODIES = {"/api/delete": {"confirm": "no"}, "/api/privacy/forget": {}, "/api/pri
           "/api/countchecks": {}, "/api/countchecks/{check_id}/taps": {}, "/api/countchecks/{check_id}/stop": {},
           "/api/attention/unignore": {}, "/api/attention/maintenance": {}, "/api/attention/maintenance/end": {},
           "/api/alerts/rules": {}, "/api/alerts/rules/{rule_id}": {}, "/api/alerts/quiet": {},
-          "/api/alerts/delivery": {}, "/api/alerts/delivery/rules/{rule_id}": {},
+          "/api/alerts/delivery": {}, "/api/alerts/delivery/rules/{rule_id}": {}, "/api/alerts/mail": {},
+          "/api/alerts/mail/rules/{rule_id}": {},
           "/api/cameras/remove": {}, "/api/nodes/forget": {}, "/api/nodes/restore": {},
           "/api/nodes/{node}/settings": {}, "/api/nodes/{node}/settings/revert": {}}
 LEAKS = re.compile(r"Traceback|File \"|\.py\b|/home/|/tmp/|/data/|sqlite|Error:|node-a", re.I)

@@ -1023,6 +1023,7 @@ def saved_alerts(page, tab, arrivals: int) -> None:
     page.set_viewport_size({"width": 1100, "height": 900})
 
     delivery_settings(page)
+    mail_settings(page)
     failing = [500]
     page.route("**/api/alerts", lambda route: route.fulfill(status=failing[0], content_type="application/json",
                                                             body='{"detail": "broken"}'))
@@ -1083,6 +1084,54 @@ def delivery_settings(page) -> None:
     page.click("#deliveryremove")
     expect(state).to_contain_text("No alert is sent anywhere")
     check("sending alerts: the address can be removed", not answers(page, "/api/alerts/delivery")["configured"])
+
+
+def mail_settings(page) -> None:
+    """The mail server is made up and mail stays off, so nothing is sent from here."""
+    if answers(page, "/api/alerts/mail")["configured"]:
+        not_run("mailing alerts: the settings", "this server has a mail server already")
+        return
+    state = page.locator("#mailstate")
+    expect(state).to_contain_text("No alert is sent by mail", timeout=15000)
+    check("mailing alerts: without a mail server there is nothing to choose, test or remove",
+          page.locator("#mailrules label").count() == 0 and page.locator("#mailtest").is_hidden()
+          and page.locator("#mailremove").is_hidden())
+    page.fill("#mailhost", "8.8.8.8")
+    page.fill("#mailsender", "signalweave@site.example")
+    page.fill("#mailrecipients", "guard@site.example, night@site.example")
+    page.click("#mailsave")
+    expect(page.locator("#mailmsg")).to_contain_text("Not done")
+    check("mailing alerts: a server on the internet is refused, and what was typed stays",
+          "own network" in page.inner_text("#mailmsg") and page.input_value("#mailhost") == "8.8.8.8")
+    page.fill("#mailhost", "192.168.77.79")
+    page.fill("#mailuser", "smoke")
+    page.fill("#mailpassword", "smokemailpassword")
+    page.click("#mailsave")
+    expect(state).to_contain_text("Switched off: nothing is mailed to 2 recipients through 192.168.77.79:587.")
+    check("mailing alerts: the password is not shown again, the rest is for the admin to edit",
+          page.input_value("#mailpassword") == "" and "smokemailpassword" not in page.content()
+          and page.input_value("#mailrecipients") == "guard@site.example, night@site.example")
+    page.fill("#mailhost", "192.168.77.80")
+    page.click("#mailsave")
+    expect(page.locator("#mailmsg")).to_contain_text("enter the password")
+    check("mailing alerts: another server needs the password again",
+          answers(page, "/api/alerts/mail")["host"] == "192.168.77.79")
+    page.fill("#mailhost", "192.168.77.79")
+    with page.expect_response(lambda r: "/api/alerts/mail" in r.url and r.request.method != "GET"):
+        page.locator("#mailrules input").first.check()
+    expect(page.locator("#mailrules input").first).to_be_checked()
+    check("mailing alerts: a chosen rule is stored", len(answers(page, "/api/alerts/mail")["rules"]) == 1)
+    for width in (1100, 390):
+        page.set_viewport_size({"width": width, "height": 800})
+        over = page.evaluate("document.documentElement.scrollWidth - innerWidth")
+        check(f"mailing alerts: it fits {width}px", over <= 0, over)
+        snapshot(page, f"alerts-mail-{width}")
+    page.set_viewport_size({"width": 1100, "height": 900})
+    page.once("dialog", lambda d: d.accept())
+    page.click("#mailremove")
+    expect(state).to_contain_text("No alert is sent by mail")
+    check("mailing alerts: the mail server can be removed, and the form is empty again",
+          not answers(page, "/api/alerts/mail")["configured"] and page.input_value("#mailrecipients") == "")
 
 
 def new_match(page, tab) -> None:
@@ -5465,6 +5514,7 @@ def main() -> None:
                     (500, "/api/alerts"),  # made up by saved_alerts
                     *(b for b in bad_responses if b[0] == 409 and b[1].endswith("/settings")),  # made up by line_editor
                     (422, "/api/alerts/delivery"),  # the address that delivery_settings sees refused
+                    (422, "/api/alerts/mail"),  # the server and the missing password that mail_settings sees refused
                     (500, "/api/attention/maintenance"), (409, "/api/privacy/forget"),
                     (404, "/api/preview/detections")}  # made up by the boxes check; a slow machine sees a late repeat
         unexpected = sorted(set(bad_responses) - expected)

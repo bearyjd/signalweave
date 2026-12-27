@@ -35,6 +35,7 @@ from .service import CoreService, Places, sort_key
 from .storagewatch import current_issues
 
 DELIVERY_KEY, DELIVERY_STATE_KEY = "alert_delivery", "alert_delivery_state"  # rows of `settings`, see delivery.py
+MAIL_KEY, MAIL_STATE_KEY = "alert_mail", "alert_mail_state"  # the same for mail, see maildelivery.py
 KEY = "alert_rules"  # row of `settings`: {"rules": [...], "quiet": [start, end] or null}
 MAX_RULES = 20
 # kinds that say something happened. The others are measurements and reports sent all the time: each would match.
@@ -258,15 +259,16 @@ class AlertRules:
 
     def _restart_delivery(self, rule_id: str, wall: datetime) -> None:
         """A changed rule is sent for what comes from now on."""
-        row = self.db.execute("SELECT value FROM settings WHERE key=?", (DELIVERY_KEY,)).fetchone()
-        held = json.loads(row[0]) if row else {}
-        if rule_id in held.get("rules", ()):
-            held["rules"][rule_id] = self.delivery_start(wall)
-            self.db.execute(self.core.storage.upsert_setting_sql, (DELIVERY_KEY, json.dumps(held, sort_keys=True)))
+        for key in (DELIVERY_KEY, MAIL_KEY):
+            row = self.db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+            held = json.loads(row[0]) if row else {}
+            if rule_id in held.get("rules", ()):
+                held["rules"][rule_id] = self.delivery_start(wall)
+                self.db.execute(self.core.storage.upsert_setting_sql, (key, json.dumps(held, sort_keys=True)))
 
     def _forget_delivery(self, rule_id: str) -> None:
         """What delivery holds of a rule goes with the rule, in the same commit."""
-        for key in (DELIVERY_KEY, DELIVERY_STATE_KEY):
+        for key in (DELIVERY_KEY, DELIVERY_STATE_KEY, MAIL_KEY, MAIL_STATE_KEY):
             row = self.db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
             held = json.loads(row[0]) if row else {}
             if rule_id in held.get("rules", ()):
@@ -278,13 +280,14 @@ class AlertRules:
         long as a message can look back: at what arrived in the 2 days before the last try without an answer, which
         can be a day and the longest pause ago (`_kept` in delivery.py), and happened up to `LATE_H` before.
         The latest 50 changes at the most."""
-        row = self.db.execute("SELECT value FROM settings WHERE key=?", (DELIVERY_KEY,)).fetchone()
-        if row is None:
-            return
-        held = json.loads(row[0])
-        kept = [s for s in held.get("quiet", []) if wall - parse_ts(s[0]) < QUIET_KEPT][-49:]
-        held["quiet"] = [*kept, [format_ts(wall), quiet]]
-        self.db.execute(self.core.storage.upsert_setting_sql, (DELIVERY_KEY, json.dumps(held, sort_keys=True)))
+        for key in (DELIVERY_KEY, MAIL_KEY):
+            row = self.db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+            if row is None:
+                continue
+            held = json.loads(row[0])
+            kept = [s for s in held.get("quiet", []) if wall - parse_ts(s[0]) < QUIET_KEPT][-49:]
+            held["quiet"] = [*kept, [format_ts(wall), quiet]]
+            self.db.execute(self.core.storage.upsert_setting_sql, (key, json.dumps(held, sort_keys=True)))
 
     def set_quiet(self, value: Any, wall: datetime, actor: str) -> None:
         quiet = check_quiet(value)

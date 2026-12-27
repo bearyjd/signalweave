@@ -1250,6 +1250,7 @@ between match and send; two threads and a restart in a cooldown; a clock set bac
 stored at the same rate while a receiver hangs.
 
 **Cost of reversing.** Low: drop the thread, the routes and the rows. Messages that were sent stay where they went.
+Mail followed as ADR-0044.
 
 ### ADR-0029: Every count says when nobody was watching, from one function, and "not known" is an answer
 
@@ -2562,3 +2563,34 @@ of a version without this script ends the unit's work until another checkout. Wh
 some minutes without a dashboard each hour. The checksums tell a change, not who made it.
 
 **Cost of reversing.** Low: `python3 scripts/server_helper.py remove`, then drop the script, `serverhelper.py`, the two routes, the card and the journal in `server_upkeep.py`.
+
+### ADR-0044: Alerts by mail are a second way out, through a mail server on the site
+
+**Accepted for building** (2026-12-27; the owner has not confirmed the choices marked below), experimental:
+`signalweave_core/maildelivery.py`, [guide](ALERTS.md#send-alerts-by-mail). The second half of item 1 of the roadmap.
+ADR-0028 and the owner's limits hold unchanged; this says only what mail adds.
+
+**Decision.**
+1. *Beside the HTTP address, not instead of it.* Settings, chosen rules, state, result and thread of its own, so that
+   one can be a phone and the other a mailbox, and a mail server that hangs holds up neither the other way nor core. The
+   logic of when to send is `delivery.Sender`, unchanged. *(Owner may want one list of rules for both.)*
+2. *`smtplib`, `ssl` and `email` of the standard library.* The connection is made and checked as for HTTP (ADR-0028
+   item 8) and given to `smtplib`, which looks up no name. It greets the server with the IP address, not the computer's name.
+3. *STARTTLS, TLS from the start, or none.* Verified by name with the public authorities and the site's `ca.crt`, no
+   switch to skip it. A password only with TLS, never a fall back. Ports 25, 465, 587 and from 1024.
+4. *No 2 minute wait.* The wait of ADR-0028 is for a receiver that answers "OK" and drops; a mail server says with a
+   code that it cannot take a mail. A greylisting or starting server is retried like any failure.
+5. *The mail:* fixed subject (no zone on a lock screen), the text format's words, no recipient in any header,
+   `Auto-Submitted`, the same `Message-ID` for a repeat. *(Owner may want the content in the subject, or a named To.)*
+6. *Recipients are not restricted to a domain.* The limit "only the site's own network" is on the server that core
+   connects to. What that server relays is outside what core can know. The page, the guide and T35 say so.
+   *(Owner may want an allowed list of domains, or only one.)*
+7. *A server that refuses some recipients* but takes the mail counts as delivered, with the number shown: a retry would
+   send it again to the others. All refused is a failure.
+8. *Another server or port, or another list of recipients, begins afresh:* nothing from before goes to a new reader.
+   Another password, user name, sender or security does not, so that a corrected password brings what waited.
+9. *Going back* to a version without mail loses nothing: the rows `alert_mail*` of `settings` are not read by it, the
+   schema stays 1 (ADR-0026). Mail stops while it runs. After going forward again, what arrived in the last 24 hours and
+   is due is mailed; a rule changed or quiet hours changed meanwhile are not known to the mail side.
+
+**Cost of reversing.** Low, as for ADR-0028: drop the module, the routes, the form and the rows. Mails stay where they went.

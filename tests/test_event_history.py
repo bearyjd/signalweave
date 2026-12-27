@@ -716,7 +716,7 @@ assert.deepEqual(placeOf("#/admin?day=2026-03-03", views).chosen, {});
 
 
 def test_the_page_never_writes_markup():
-    for name in ("app.js", "places.js", "alerts.js", "names.js"):
+    for name in ("app.js", "places.js", "alerts.js", "mail.js", "names.js"):
         text = (STATIC / name).read_text()
         for bad in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "DOMParser"):
             assert bad not in text, (name, bad)

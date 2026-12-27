@@ -253,15 +253,17 @@ def snapshot(source: Path, target: Path | None = None, *, accounts: bool = False
 
 def pause_alerts(db: sqlite3.Connection) -> bool:
     """Switch the sending of alerts off in a restored database that nothing uses yet. Whether it was on."""
+    paused = False
     with db:
-        row = db.execute("SELECT value FROM settings WHERE key='alert_delivery'").fetchone()
-        held = json.loads(row[0]) if row else {}
-        db.execute("DELETE FROM settings WHERE key='alert_delivery_test'")
-        if not held.get("enabled"):
-            return False
-        held.update(enabled=False, paused=True)
-        db.execute("UPDATE settings SET value=? WHERE key='alert_delivery'", (json.dumps(held, sort_keys=True),))
-    return True
+        for key in ("alert_delivery", "alert_mail"):
+            row = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+            held = json.loads(row[0]) if row else {}
+            db.execute("DELETE FROM settings WHERE key=?", (key + "_test",))
+            if held.get("enabled"):
+                held.update(enabled=False, paused=True)
+                db.execute("UPDATE settings SET value=? WHERE key=?", (json.dumps(held, sort_keys=True), key))
+                paused = True
+    return paused
 
 
 def publish(staged: Path, target: Path):

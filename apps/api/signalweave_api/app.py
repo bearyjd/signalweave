@@ -55,6 +55,7 @@ from signalweave_core import (
     cameras,
     delivery,
     history,
+    maildelivery,
     nodecare,
     opsmetrics,
     privacy_surface,
@@ -1651,10 +1652,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         try:
             change()
         except delivery.NoAddress:
-            raise HTTPException(409, "there is no address yet; an admin sets it") from None
+            raise HTTPException(409, "there is nowhere to send to yet; an admin sets it") from None
         except delivery.Changed:
-            raise HTTPException(409, "someone else changed the address or switched sending on meanwhile. Look at what "
-                                     "is there now, then save again") from None
+            raise HTTPException(409, "someone else changed where alerts go or switched sending on meanwhile. Look "
+                                     "at what is there now, then save again") from None
         except KeyError:
             raise HTTPException(404, "no such rule") from None
         except ValueError as exc:
@@ -1688,6 +1689,37 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if set(body) != {"send"}:
             raise HTTPException(422, "send must be true or false, and nothing else")
         delivery_change(lambda: delivery.Settings(c).choose(rule_id, body["send"], now(), who["name"]))
+        return {"send": body["send"]}
+
+    # -- alerts by mail (ADR-0044): the same, with a mail server of the site in place of the address ------------------
+    @app.get("/api/alerts/mail")
+    def alert_mail(who=Depends(operator), c: CoreService = Depends(core)):
+        """Whether alerts go out by mail. The password is never given out; the addresses only to admins."""
+        return maildelivery.MailSettings(c).report(now(), admin=who["role"] == "admin")
+
+    @app.put("/api/alerts/mail")
+    def alert_mail_save(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """`password` null: as it is. Another server, port, security or user name needs it again."""
+        delivery_change(lambda: maildelivery.MailSettings(c).save(body, now(), who["name"]))
+        return maildelivery.MailSettings(c).report(now(), admin=True)
+
+    @app.delete("/api/alerts/mail")
+    def alert_mail_remove(who=Depends(admin), c: CoreService = Depends(core)):
+        delivery_change(lambda: maildelivery.MailSettings(c).remove(now(), who["name"]))
+        return {"removed": True}
+
+    @app.post("/api/alerts/mail/test")
+    def alert_mail_test(who=Depends(admin), c: CoreService = Depends(core)):
+        """Asks core to send a test. The result is in `GET /api/alerts/mail` once `testing` is false."""
+        delivery_change(lambda: maildelivery.MailSettings(c).test(now(), who["name"]))
+        return {"testing": True}
+
+    @app.put("/api/alerts/mail/rules/{rule_id}")
+    def alert_mail_rule(rule_id: str, body: dict = Body(...), who=Depends(operator),
+                        c: CoreService = Depends(core)):
+        if set(body) != {"send"}:
+            raise HTTPException(422, "send must be true or false, and nothing else")
+        delivery_change(lambda: maildelivery.MailSettings(c).choose(rule_id, body["send"], now(), who["name"]))
         return {"send": body["send"]}
 
     @app.get("/api/nodes/forgotten")

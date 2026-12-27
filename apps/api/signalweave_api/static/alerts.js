@@ -65,6 +65,7 @@ function resetAlerts() {  // at sign-out: nothing of this user's rules, matches 
   deliveryGen++; deliveryFilled = deliveryDrawn = deliveryDraft = null;
   ["#alertform", "#alertquiet", "#alertpastrange", "#deliveryform"].forEach((s) => $(s).reset());
   ["#alertform", "#alertquiet", "#alertadd", "#delivery", "#deliveryform"].forEach((s) => { $(s).hidden = true; });
+  resetMail();
   $("#alertbox").open = false;
 }
 function startAlerts() {
@@ -90,6 +91,7 @@ async function pollAlerts() {
   drawBanners();
   drawAlertRules();
   if ($("#alertbox").open && !deliveryAsks) loadDelivery().catch(unlessSignedOut);  // a slow answer is waited for
+  if ($("#alertbox").open && !mailAsks) loadMail().catch(unlessSignedOut);
 }
 function alertsRezoned() {  // the times on the page are shown in another zone now
   if (!alertState) return;
@@ -491,9 +493,11 @@ function setUpAlerts() {  // called once by app.js
     if (!confirm("Remove the address? Nothing is sent any more, and which rules were chosen is forgotten.")) return;
     deliveryChange("/api/alerts/delivery", { method: "DELETE" }, ev.currentTarget);
   };
+  setUpMail();
   $("#alertbox").ontoggle = () => {
     if (!me || !$("#alertbox").open) return;
     loadAlertPast().catch(unlessSignedOut);
     loadDelivery().catch(unlessSignedOut);
+    loadMail().catch(unlessSignedOut);
   };
 }

@@ -95,14 +95,18 @@ print(json.dumps({"tool": os.path.exists("/app/scripts/core_snapshot.py"), "sche
 # a copy of a server must not send alerts as if it were the server: an admin switches that on again (ADR-0028)
 PAUSE_ALERTS = """import json, sqlite3
 db = sqlite3.connect("/data/core.db")
+paused = False
 with db:
-    row = db.execute("SELECT value FROM settings WHERE key='alert_delivery'").fetchone()
-    held = json.loads(row[0]) if row else {}
-    if held.get("enabled"):
-        held.update(enabled=False, paused=True)
-        db.execute("UPDATE settings SET value=? WHERE key='alert_delivery'", (json.dumps(held, sort_keys=True),))
-        print("paused")
-    db.execute("DELETE FROM settings WHERE key='alert_delivery_test'")
+    for key in ("alert_delivery", "alert_mail"):
+        row = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        held = json.loads(row[0]) if row else {}
+        if held.get("enabled"):
+            held.update(enabled=False, paused=True)
+            db.execute("UPDATE settings SET value=? WHERE key=?", (json.dumps(held, sort_keys=True), key))
+            paused = True
+        db.execute("DELETE FROM settings WHERE key=?", (key + "_test",))
+if paused:
+    print("paused")
 db.close()"""
 RAW_COPY = """import os, shutil, sys
 name, to = sys.argv[1:]

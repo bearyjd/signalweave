@@ -1,7 +1,8 @@
 # Send alerts to a phone or another system
 
 SignalWeave shows [saved alerts](PI-OPERATIONS.md#saved-alerts) as banners in an open dashboard. The server can also send them to
-**one address on your own network**, also when no page is open. That is off until an admin sets it up.
+**one address on your own network**, also when no page is open. That is off until an admin sets it up. It can also [mail
+them](#send-alerts-by-mail) through a mail server on your network.
 
 **Status: experimental.** What was tried, and what was not, is at the [end](#what-was-tried).
 
@@ -64,6 +65,47 @@ wakes the app only if it is set up to pass a notice through ntfy.sh ([ntfy's doc
 Phone notifications normally pass through Apple's or Google's service. That is between your receiver and them: SignalWeave does
 not contact either.
 
+## Send alerts by mail
+**Experimental. Tried only against a stand-in in the automated tests, never with a real mail server.**
+
+The server can also mail the chosen rules, through a mail server **on your own network**: a NAS, a mail appliance or a relay
+such as Postfix. It is off until an admin sets it up, and works beside the address above or without it.
+
+**Where the mail server passes a mail on is its own setting.** SignalWeave connects only to a private address, but if that
+server relays to the internet and a recipient is outside the site, the alert leaves the site. Use addresses of the site, or
+decide that knowingly.
+
+1. As an **admin**, open **Needs attention → Saved alerts → Send alerts by mail**.
+2. Enter the mail server (an IP address is safest), the port and the security: **STARTTLS** (usually port 587), **TLS from the
+   start** (usually 465) or **None** (usually 25). Enter the user name and password if the server wants them, the sender and up
+   to 10 recipients. Leave **Send by mail** off and save.
+3. Press **Send a test** and look in the mailbox, also in the spam folder. The page can say only that the mail server took it.
+4. Tick the rules that are to be mailed. An **operator** can do this too. They are chosen apart from those sent to an address.
+5. Switch **Send by mail** on and save. Nothing from before that moment is mailed.
+
+- **A password goes only over TLS whose certificate fits the server's name**, from a public authority or this server's
+  `ca.crt`. There is no switch to skip the check, and no way back to clear text if the server offers no STARTTLS.
+  With **None**, others on the network can read the mails and addresses.
+- The password is not shown again. Another server, port, security or user name needs it again. It is in the database and its
+  backups. A sign-in by app password or plain password works; sign-in with OAuth does not.
+- Another server or recipient list begins afresh: what was waiting is not mailed to it.
+- The mail has the subject "SignalWeave alert", the text of the [text format](#what-a-message-holds), and no recipient in its
+  headers ("undisclosed recipients"), so a filter that looks at To: will not match; filter by sender or subject.
+- [When something is sent](#when-something-is-sent) holds for mail too, except the 2 minute wait, which mail has not.
+- If the server refuses some recipients, the others get the mail and the page says how many did not.
+- A version of SignalWeave without mail ignores these settings and mails nothing. After the upgrade back, what arrived in the
+  last 24 hours and is due is mailed. A restore with `server_upkeep.py` of this version pauses mail; **a restore with an older
+  version does not**, so switch mail off first if a copy of the database is to run elsewhere.
+
+| The page says | Look at |
+|---|---|
+| the name of the mail server was not found, not on the site's own network | Use the private IP address |
+| no connection could be made, did not answer in time | Server on? Port right? Firewall? |
+| certificate was not accepted | The name or IP entered must be in the certificate |
+| no encrypted connection could be made | The server offers no STARTTLS or TLS on this port: check security and port |
+| did not accept the user name and password | Also if the server offers no sign-in, or only OAuth |
+| refused every recipient, refused the message | The server's own rules for sender, relay and recipients |
+
 ## What a message holds
 For activity: the type, the zone names, how many, when the latest was, and whether somebody was watching. For system problems: how many
 stand, and whether one is an error. It says what is simulated. It never holds a sensor or node name, an id of an event or a track, anything of a masked zone, or
@@ -124,7 +166,7 @@ ping from Home Assistant.
 - The path of the address and the token are secrets. They are not shown again, logged or audited, but they are in the
   database and in its backups. A new address does not get the old token.
 - Over `http://` others on the network could read them and the messages. Use `https://` where you can.
-- A server restored from a backup with `server_upkeep.py restore` does not send until an admin switches it on again. By hand, use `--pause-alerts`
+- A server restored from a backup with `server_upkeep.py restore` does not send or mail until an admin switches it on again. By hand, use `--pause-alerts`
   ([Pi operations](PI-OPERATIONS.md)).
 
 ## What was tried
@@ -140,5 +182,8 @@ repeats it). The automation above was used as it is written. In place of a phone
 - In quiet hours nothing came. When they ended, the problem that still stood did, and the activity did not.
 - With a wrong id the page said that it was accepted, and nothing came.
 - After Home Assistant was off, the message that had waited came, although core's next try fell into its start. Before that day's correction it was lost.
+
+Mail: only the automated tests, against a small SMTP stand-in on the same computer, with STARTTLS, TLS and three ways of signing
+in. **No real mail server, mail client or spam filter.**
 
 Not tried: **a real phone**, the way through Google's or Apple's service, Home Assistant OS or another computer, `https` outside the automated tests, and PostgreSQL outside them.

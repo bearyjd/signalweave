@@ -83,6 +83,10 @@ const NAMES = {
   "audit": {
     "alert.delivery_changed": "Changed where alerts are sent",
     "alert.delivery_removed": "Removed the address alerts are sent to",
+    "alert.mail_changed": "Changed how alerts are mailed",
+    "alert.mail_removed": "Removed the mail server for alerts",
+    "alert.mail_rule": "Chose whether an alert rule is mailed",
+    "alert.mail_test": "Asked for a test mail",
     "account.added": "Made an account",
     "account.deleted": "Deleted an account",
     "account.limited": "Limited an account to the places it is given",
