@@ -2,7 +2,7 @@
 // Sweep (ADR-0047): a signal strength meter per band, for searching one's own car and belongings. The quiet reading and
 // the peaks are kept in this page only. Data is written with textContent only. Nothing old is shown as current.
 
-const SWEEP_EVERY_MS = 2000, SWEEP_FRESH_S = 20, SWEEP_WAIT_MS = 5000;
+const SWEEP_EVERY_MS = 2000, SWEEP_FRESH_S = 30, SWEEP_QUIET_S = 45, SWEEP_OFFERS_EVERY = 3, SWEEP_WAIT_MS = 5000;
 let sweepTimer = null, sweepRun = 0, sweepSince = "", sweepPeaks = {}, sweepQuiet = {}, sweepData = null;
 let sweepSeen = {}, sweepClearNext = false;  // every row shown so far: a radio that falls silent stays, as silent
 
@@ -38,13 +38,13 @@ function sweepKeep(data, seen) {
   return out;
 }
 
-// The quiet level of each band that is being read now: the middle one of the last ten seconds, not one instant.
+// The quiet level of each band that is being read now: the middle one of the last readings, not one instant.
 function sweepQuietOf(data) {
   const out = {};
   for (const r of data.rows) {
     if (r.age_s > SWEEP_FRESH_S) continue;
     const last = Date.parse(r.points.at(-1)[0]);
-    const levels = r.points.filter((p) => last - Date.parse(p[0]) <= SWEEP_FRESH_S * 1000).map((p) => p[1]).sort((a, b) => a - b);
+    const levels = r.points.filter((p) => last - Date.parse(p[0]) <= SWEEP_QUIET_S * 1000).map((p) => p[1]).sort((a, b) => a - b);
     out[sweepKey(r)] = levels[Math.floor(levels.length / 2)];
   }
   return out;
@@ -122,11 +122,12 @@ function sweepDraw(answer) {
 
 // The radios that can be told to scan, from what their nodes offer (options.js). A scan is a choice like any other, so
 // it is sent the same way and takes the password.
-let sweepRadios = [];
+let sweepRadios = [], sweepPolls = 0;
 async function sweepOffers() {
   if (!me || me.role !== "admin") return;
-  const mine = session, list = await api("/api/sensor-options").catch(() => []);
+  const mine = session, list = await api("/api/sensor-options").catch(() => null);
   if (mine !== session) return;
+  if (list === null) { $("#sweepstate").textContent = "The server does not say now what the radios offer."; return; }
   sweepRadios = list.filter((s) => s.choices.some((o) => o.option.startsWith("scan-")));
   const pick = $("#sweepradio"), had = pick.value;
   pick.replaceChildren(...sweepRadios.map((s, i) => Object.assign(el("option", `${s.node_id} ${s.sensor_id}`), { value: String(i) })));
@@ -136,30 +137,31 @@ async function sweepOffers() {
 }
 function sweepState() {
   const radio = sweepRadios[$("#sweepradio").value], now = radio?.choices.find((o) => o.chosen)?.option || "";
-  $("#sweepscan").disabled = !radio || radio.waiting || now.startsWith("scan-") || !$("#sweepcountry").options.length;
+  $("#sweepscan").disabled = !radio || radio.waiting || now.startsWith("scan-") || !$("#sweepcountry").value;
   $("#sweepstop").disabled = !radio || radio.waiting || !now.startsWith("scan-");
-  $("#sweepstate").textContent = !radio ? "No radio offers a scan: its node needs a fixed gain (gain_db) set for it."
-    : radio.waiting ? "Waiting for the node." : now.startsWith("scan-") ? `Scan chosen (${now.slice(5)}).` : "";
+  $("#sweepstate").textContent = !radio ? "No radio offers a scan. It needs a fixed gain (gain_db), remote settings and a current version on its node."
+    : radio.waiting ? "Waiting for the node." : now.startsWith("scan-") ? "Scan chosen. It ends by itself; press Stop scan before another." : "";
 }
 function sweepCountries(countries) {
   const pick = $("#sweepcountry");
   if (pick.options.length) return;
-  pick.replaceChildren(...countries.map(([code, name, plan]) => Object.assign(el("option", name), { value: code, title: plan })));
-  const here = (navigator.language.split("-")[1] || "").toUpperCase();  // the browser's own setting; nothing is sent
-  if (countries.some((c) => c[0] === here)) pick.value = here;
+  // no guess: a wrong country gives a quiet meter, which reads as good news
+  pick.replaceChildren(Object.assign(el("option", "Choose a country"), { value: "" }),
+    ...countries.map(([code, name, plan]) => Object.assign(el("option", name), { value: code, title: plan })));
   sweepState();
 }
 function sweepSend(option, title, go) {
   const radio = sweepRadios[$("#sweepradio").value];
   if (!radio || !option) return;
-  askFirst(title, `${radio.node_id} changes as soon as it receives it.`, go, true,
+  askFirst(title, option === "installed" ? `The radio of ${radio.node_id} goes back to its installed setting.`
+    : `${radio.node_id} changes as soon as it receives it. Only the listed mobile and short-range bands are heard.`, go, true,
     (more) => api(`/api/nodes/${encodeURIComponent(radio.node_id)}/settings`, { method: "POST",
       body: JSON.stringify({ options: { [radio.sensor_id]: option }, ...more }) }),
     (out) => { $("#sweepstate").textContent = sentText(out); $("#sweepscan").disabled = $("#sweepstop").disabled = true; });
 }
 function sweepScan() {
   const country = $("#sweepcountry").selectedOptions[0];
-  if (country) sweepSend(`scan-${country.title}`, `Scan the bands used in ${country.textContent}?`, "Start the scan");
+  if (country?.value) sweepSend(`scan-${country.title}`, `Scan the bands listed for ${country.textContent}?`, "Start the scan");
 }
 function sweepEnd() { sweepSend("installed", "Stop the scan?", "Stop the scan"); }
 
@@ -167,6 +169,7 @@ async function sweepPoll() {
   const run = sweepRun, data = await api("/api/sweep", { limit: SWEEP_WAIT_MS }).catch(() => null);
   if (run !== sweepRun) return;  // stopped or forgotten meanwhile
   if (tab !== "Radio" || !me || me.role === "viewer") return sweepStop();
+  if (data && ++sweepPolls % SWEEP_OFFERS_EVERY === 0) sweepOffers();  // the node's answer, without a reload
   if (data) { sweepCountries(data.countries || []); sweepDraw(data); }
   else sweepBlank("The server does not answer: there are no current readings.");
   sweepTimer = setTimeout(sweepPoll, SWEEP_EVERY_MS);

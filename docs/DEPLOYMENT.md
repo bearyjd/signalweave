@@ -1085,8 +1085,8 @@ A signal strength meter per band (ADR-0047). It says how strong a band is, not w
 made-up data only, and never with a tracker.
 
 **What it can miss.** The radio listens to one slice of one band at a time, for a few thousandths of a second, then
-moves on. A pass over a country's bands takes about 10 seconds on a Pi 5 with a bladeRF, so a transmission shorter than
-that can be missed, and a tracker that sends a short burst every few minutes mostly is. A tracker that is silent or only
+moves on. A pass over a country's bands takes about 10 seconds on a Pi 5 with a bladeRF, and each slice is heard for a
+few thousandths of a second of it. Short bursts are nearly always missed, and longer transmissions can be too. A tracker that is silent or only
 records does not show at all. **Finding nothing does not mean there is nothing.** If you find a device, follow
 [If you find a tracker](ANTI-STALKING.md#if-you-find-a-tracker): do not drive home or anywhere secret with it.
 
@@ -1098,8 +1098,8 @@ by itself; nothing else has to be prepared. Update the server before the node: a
 1. **The box must reach its server**: the readings are shown by the server, so away from its network you see nothing.
    Connect the node with a cable if you can: its own Wi-Fi sends during the sweep, and so does the phone or computer you
    read the page on. Keep both several metres from the antenna, and go where there are few other people.
-2. Open Radio, pick the **country** you are in and press **Scan** (admins only; it asks for your password). The page
-   preselects the country of your browser's language.
+2. Open Radio, pick the **country** you are in and press **Scan** (admins only; it asks for your password). **Stop
+   scan** goes back to the radio's installed setting.
 3. Wait until every band has a current reading, and press **This is quiet** away from what you search.
 4. Move the antenna slowly around the car or bag, inside and underneath. Stay at each place for a minute or more.
    **Do not watch the page while driving.** Many trackers send only when they move; to search while moving, the server
@@ -1111,7 +1111,11 @@ by itself; nothing else has to be prepared. Update the server before the node: a
 near 433, 868 or 915 MHz, and 2.4 GHz (`packages/event-schema/signalweave_events/regions.py`). Countries are grouped
 into a few regions, and a region may include a band one of its countries does not use. The list was collected on
 2026-12-27, mostly from volunteer-kept tables: it may be incomplete or out of date. The wide time-shared mobile bands
-(38, 40, 41, 42, 43, 48 and 5G n77 to n79) are left out. A country that is not listed cannot be chosen.
+(38, 40, 41, 42, 43, 48 and 5G n77 to n79) are left out. **Also not heard:** satellite uplinks (satellite trackers),
+315 MHz and Japan's 426 MHz, 1.2, 5 and 5.8 GHz (video transmitters, Wi-Fi), ultra-wideband, the VHF and UHF of radio
+microphones, and everything else outside the listed spans. A country that is not listed cannot be chosen. A host so
+slow that a pass takes over 30 seconds shows bands as having no reading. To take the scan away from a radio, put
+`scan = false` in its `[[adapter]]` block.
 
 To search other bands, prepare a setting of your own, with `bands` in place of a country:
 
@@ -1123,6 +1127,7 @@ type = "sdr"
 source = "soapy"
 driver = "driver=bladerf"
 gain_db = 30
+bands = [{ name = "ism_915", center_hz = 915e6, sample_rate = 2e6 }]     # measured all along, also during the sweep
 sweep = { for_s = 1800, period_s = 1, gain_db = 30, bands = [
   { name = "low_433", center_hz = 433.92e6, sample_rate = 2e6 },
   { name = "mid_915", center_hz = 915e6, sample_rate = 8e6 },
@@ -1130,7 +1135,8 @@ sweep = { for_s = 1800, period_s = 1, gain_db = 30, bands = [
 ```
 
 Each such band covers only about `sample_rate` hertz near `center_hz` (in a sweep from three eighths below to five
-eighths above). `region = "US"` in place of `bands` gives a country's list.
+eighths above). `region = "US"` in place of `bands` gives a country's list. Start such a setting under Admin by its
+name, and end it by choosing `installed`.
 
 The scan ends by itself after `for_s` seconds (30 minutes, at most 2 hours). Press **Stop scan**, then **Scan** for
 another. A node that restarts with a scan chosen scans again. The usual bands go on being measured during the sweep.

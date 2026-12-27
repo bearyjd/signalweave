@@ -4,7 +4,8 @@ The mobile spans are the device-to-network (uplink) halves of the bands that pub
 collected on 2026-12-27 from the Wikipedia tables of LTE networks and of 3GPP frequency bands, which volunteers keep:
 a starting point, not a complete or official list. The short-range spans follow CEPT ERC Recommendation 70-03 for
 Europe and each country's own rules or summaries of them elsewhere. Wide time-shared bands (38, 40, 41, 42, 43, 48 and
-5G n77 to n79) are left out: they would make one pass several times as long, and trackers commonly use the others.
+5G n77 to n79) are left out: they would make one pass several times as long. Also not listened to: satellite uplinks,
+315 MHz and Japan's 426 MHz, 1.2, 5 and 5.8 GHz, ultra-wideband and everything else outside these spans.
 """
 from __future__ import annotations
 
@@ -25,12 +26,13 @@ PLANS: dict[str, tuple[str, ...]] = {
     "americas": ("mobile_600", "mobile_700", "mobile_750", "mobile_800", "mobile_1700", "mobile_1900", "mobile_2300",
                  "mobile_2600", "short_433", "short_902", "short_2400"),
     "europe": ("mobile_700", "mobile_850", "mobile_900", "mobile_1700", "mobile_2100", "mobile_2600",
-               "short_433", "short_868", "short_2400"),
+               "short_433", "short_868", "short_915", "short_2400"),
     "pacific": ("mobile_700", "mobile_800", "mobile_900", "mobile_1700", "mobile_2100", "mobile_2600",
-                "short_433", "short_868", "short_915", "short_2400"),
+                "short_433", "short_868", "short_902", "short_2400"),
     "japan": ("mobile_700", "mobile_800", "mobile_900", "mobile_1400", "mobile_1700", "mobile_2100",
               "short_433", "short_915", "short_2400"),
-    "india": ("mobile_800", "mobile_900", "mobile_1700", "mobile_2100", "short_433", "short_868", "short_2400"),
+    "india": ("mobile_700", "mobile_800", "mobile_900", "mobile_1700", "mobile_2100",
+              "short_433", "short_868", "short_2400"),
 }
 
 _EUROPE = ("AT Austria|BE Belgium|BG Bulgaria|HR Croatia|CY Cyprus|CZ Czechia|DK Denmark|EE Estonia|FI Finland|"

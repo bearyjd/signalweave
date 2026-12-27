@@ -85,7 +85,7 @@ function choiceButton(node, sensor, o, quiet = "quiet") {
   return b;
 }
 // The buttons of the setup checklist: only what the node itself offers.
-const setupChoices = (c) => c.options.map((o) => choiceButton(c.node_id, c.sensor_id,
+const setupChoices = (c) => c.options.filter((o) => !o.startsWith("scan-")).map((o) => choiceButton(c.node_id, c.sensor_id,
   { option: o, adapter: null, real: o !== "absent" }, ""));
 
 function forgetOptions() {

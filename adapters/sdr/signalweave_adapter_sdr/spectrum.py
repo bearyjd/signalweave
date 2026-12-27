@@ -523,6 +523,7 @@ class SpectrumAdapter(SensorAdapter):
         self._home_last: datetime | None = None  # the last round of the usual bands, during a sweep and after it
         self._swept: datetime | None = None  # the last round of the sweep
         self._unread = 0  # bands the last round of the sweep could not read
+        self._passes = 0  # of the sweep
         self._clock = time.monotonic
         if sweep and ("gain_db" not in sweep or self.config.get("gain_db") is None):
             # automatic gain turns a stronger signal into the same level: no meter. The usual bands need their own, or
@@ -658,7 +659,10 @@ class SpectrumAdapter(SensorAdapter):
         if self._sweeping and "slices" not in band:
             band = {**band, "center_hz": band["center_hz"] + band["sample_rate"] / 8}
         loudest, lost, repeats, doubted = None, False, 1, False
-        for center in band.get("slices") or [band["center_hz"]]:
+        # the receiver's own spike is left out of each reading, so a narrow signal right on a slice's centre is not
+        # heard: every other pass the slices sit an eighth higher. The lowest still reaches the band's edge.
+        moved = band["sample_rate"] / 8 if self._passes % 2 == 0 else 0.0
+        for center in [c + moved for c in band["slices"]] if "slices" in band else [band["center_hz"]]:
             if self._source is None:  # closed by a band that failed
                 self._source = self._open()
             iq, overflow, factor, suspect = self._measurement({**band, "center_hz": center}, n, fft)
@@ -795,6 +799,7 @@ class SpectrumAdapter(SensorAdapter):
         failed = None  # why a band of the sweep could not be read
         bands = self._now_set("bands", self.bands, moving)
         began = self._clock()
+        self._passes += self._sweeping
         for band in bands:
             # A sweep tunes an eighth of the width above the centre: what is left out around the tuned frequency (the
             # receiver's own spike) must not be the very frequency that was asked for.

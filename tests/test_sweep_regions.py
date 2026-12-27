@@ -108,3 +108,39 @@ def test_the_server_lists_the_countries_for_the_page(tmp_path, monkeypatch):
                     headers={"x-signalweave": "1"})
         listed = client.get("/api/sweep").json()["countries"]
     assert ["US", "United States", "americas"] in listed and len(listed) == len(COUNTRIES)
+
+
+def test_the_slices_move_every_other_pass_so_no_spot_stays_unheard_and_the_edges_stay_covered():
+    source = Recording()
+    a = SpectrumAdapter("s", "n", {"source": "soapy", "gain_db": 30, "bands": [
+        {"name": "home", "center_hz": 1e8, "sample_rate": 2e6}], "sweep": {"gain_db": 30, "region": "japan"}},
+        source=source)
+    a._clock = lambda: source.seconds
+    a._open = lambda: source
+    source.blocking = False
+    a.start()
+    a.poll(T0)
+    passes = []
+    for n in (1, 70, 140):
+        source.tuned = []
+        source.seconds = float(n)
+        if a.poll(T0 + timedelta(seconds=n))[0].event_type != "rf.sweep":
+            source.tuned = []
+            a.poll(T0 + timedelta(seconds=n + 0.5))
+        passes.append(source.tuned)
+    sliced = [b for b in sweep_bands("japan") if "slices" in b]
+    first, second = passes[0], passes[1]
+    at = 0
+    for band in sweep_bands("japan"):
+        count = len(band.get("slices", [0]))
+        one, two = first[at:at + count], second[at:at + count]
+        at += count
+        if band in sliced:
+            assert all(abs(x - y) == pytest.approx(band["sample_rate"] / 8) for x, y in zip(one, two, strict=True))
+            low = band["slices"][0] - (band["slices"][1] - band["slices"][0]) / 2
+            assert max(min(one), min(two)) - band["sample_rate"] / 2 <= low + 1
+
+
+@pytest.mark.parametrize("block", [{"gain_db": 30, "scan": False}])
+def test_a_node_owner_can_take_the_scan_away(block):
+    assert not offered(**block)
