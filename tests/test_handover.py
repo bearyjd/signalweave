@@ -59,7 +59,7 @@ def test_a_bundle_holds_the_day_and_is_recorded(db, tmp_path, capsys):
     assert handover.main(["--core-db", db, "--since", DAY, "--until", DAY, "--out", str(out),
                           "--attach", str(note)]) == 0
     files = _read(out)
-    assert sorted(files) == ["MANIFEST.sha256", "README.txt", "attachments/note.bin", "audit.jsonl",
+    assert sorted(files) == ["MANIFEST.sha256", "README.txt", "attachments/note.bin", "audit-records.jsonl",
                              "coverage.csv", "events.csv", "events.jsonl", "incident-log.txt"]
     _checked(files)
     assert files["attachments/note.bin"] == note.read_bytes()
@@ -67,7 +67,7 @@ def test_a_bundle_holds_the_day_and_is_recorded(db, tmp_path, capsys):
     assert [e["metadata"]["track_id"] for e in events] == ["t0", "t1"]
     assert len(list(csv.DictReader(io.StringIO(files["events.csv"].decode())))) == 2
     assert "coverage.summary" in files["coverage.csv"].decode()
-    assert [json.loads(line)["detail"] for line in files["audit.jsonl"].decode().splitlines()] == [{"by": "me"}]
+    assert [json.loads(line)["detail"] for line in files["audit-records.jsonl"].decode().splitlines()] == [{"by": "me"}]
     readme = files["README.txt"].decode()
     assert "Events: 2, of which 2 are simulated" in readme and "WHAT IT DOES NOT SHOW" in readme
     at, kind, detail = _audit(db)[-1]

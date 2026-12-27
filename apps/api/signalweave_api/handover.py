@@ -46,8 +46,8 @@ FILES
   events.csv          the events, one per row, for a spreadsheet
   events.jsonl        the same events, one JSON record per line, complete
   coverage.csv        when nobody was watching, and why; read this before drawing any conclusion
-  audit.jsonl         what was done to the system in the period (sign-ins, settings, deletions, exports), with the
-                      names of the accounts that did it
+  audit-records.jsonl what was done to the system in the period (sign-ins, settings, deletions, exports), with
+                      the names of the accounts that did it
   incident-log.txt    an empty form for what you saw yourself
   attachments/        files added by hand, unchanged; SignalWeave did not read or check them
   MANIFEST.sha256     a checksum of each file above
@@ -155,7 +155,7 @@ def build(c: CoreService, folder: Path, since: str, until: str, *, tz: tzinfo, n
 
     start, end = parse_ts(since), parse_ts(until)
     records = [(at, kind, detail) for at, kind, detail in c.audit_log() if start <= parse_ts(at) < end]
-    with (files / "audit.jsonl").open("w", encoding="utf-8") as out:
+    with (files / "audit-records.jsonl").open("w", encoding="utf-8") as out:
         out.writelines(json.dumps({"at": at, "kind": kind, "detail": detail}, separators=(",", ":")) + "\n"
                        for at, kind, detail in records)
     (files / "incident-log.txt").write_text(INCIDENT_LOG, encoding="utf-8")
