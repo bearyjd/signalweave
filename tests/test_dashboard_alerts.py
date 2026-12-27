@@ -111,3 +111,15 @@ def test_the_scripts_of_the_page_can_be_loaded_together(tmp_path):
     whole.write_text("".join((STATIC / name).read_text() for name in names))
     done = subprocess.run(["node", "--check", str(whole)], capture_output=True, text=True, timeout=15)
     assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="requires Node")
+def test_no_address_is_not_told_as_no_alert_at_all():
+    """Alerts may go by mail meanwhile: neither the address's part of the page nor its advisory says otherwise."""
+    from signalweave_core import advisories
+    node("""
+const me = {role: "admin"};
+assert.equal(deliveryText({configured: false}), "No alert is sent to an address.");
+""")
+    [item] = advisories.alert_delivery((3, "no connection could be made"))
+    assert "to the address" in item["text"] and "that address" in item["fix"] and "only on this" not in item["fix"]

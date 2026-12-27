@@ -57,8 +57,8 @@ ATTENTION_CAUSES = frozenset({
 # Advisories stand beside the list but are not issues: computed on each request from stored data, with no state of
 # their own (no raise or clear time), so they are outside the attention state machine. See docs/EVENT-SCHEMA.md.
 ADVISORY_CAUSES = frozenset({"baseline_drift", "restart_loop", "cert_expiring", "events_lost", "spool_damaged",
-                             "node_storage", "server_storage", "disk_low", "alert_delivery", "view_blocked",
-                             "view_moved"})
+                             "node_storage", "server_storage", "disk_low", "alert_delivery", "alert_mail",
+                             "view_blocked", "view_moved"})
 # what a node says about its own store of undelivered events (`node.status.spool_fault`)
 SPOOL_STATES = frozenset({"ok", "full", "unwritable", "damaged"})
 # What a camera says of its own view (`sensor.view`, ADR-0035). The last four are faults of the view. "ok": it was

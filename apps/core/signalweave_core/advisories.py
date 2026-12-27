@@ -22,6 +22,7 @@ node wrote reaches it.
   75 minutes old by its stamp and by core's receipt. Left out while the camera itself has a problem, is switched off or
   in maintenance, or its node is silent. A viewer is given those of the cameras that show them a zone (`for_viewer`).
 * `alert_delivery`: alerts are to be sent to an address (delivery.py), and the last attempts failed.
+* `alert_mail`: the same for alerts by mail (maildelivery.py).
 * `disk_low`: less than `SW_DISK_WARN_MB` is free where the SQLite database is.
 
 `OPERATOR_ONLY` names the ones a viewer is not given: they come from `node.status` or from the size of the store, which
@@ -43,6 +44,7 @@ from signalweave_events.privacy import ADVISORY_CAUSES, conforming
 
 from . import cameras
 from .delivery import failing
+from .maildelivery import failing as mail_failing
 from .storagewatch import recent_losses
 
 RESTART_LOOP_AT = 2  # the same as the edge guard's FREE: from here on it waits before starting (tested)
@@ -87,7 +89,8 @@ def drift_item(drift: dict[str, Any]) -> list[dict[str, Any]]:
                   direction=drift["direction"])]
 
 
-OPERATOR_ONLY = frozenset({"events_lost", "spool_damaged", "node_storage", "disk_low", "alert_delivery"})
+OPERATOR_ONLY = frozenset({"events_lost", "spool_damaged", "node_storage", "disk_low", "alert_delivery",
+                           "alert_mail"})
 LOST_TEXT = ("This node lost {count} event{s} that the server had not confirmed: it had no room left to keep {them}. "
              "{They} cannot be recovered.")
 LOST_FIX = ("Look for the reason, or it will happen again: the network or the server was away for too long, or the "
@@ -157,9 +160,9 @@ def disk_low(free: int | None, warn: int) -> list[dict[str, Any]]:
     return [_item(None, "disk_low", DISK_TEXT.format(free=free // 1_000_000), DISK_FIX)]
 
 
-DELIVERY_TEXT = "Alerts are not being delivered: the last {count} attempts failed, because {reason}."
+DELIVERY_TEXT = "Alerts to the address are not being delivered: the last {count} attempts failed, because {reason}."
 DELIVERY_FIX = ("Check that the receiver runs and that its address still holds. An admin can send a test under Saved "
-                "alerts. Until it works, alerts are only on this dashboard.")
+                "alerts. Until it works, no alert reaches that address.")
 
 
 def alert_delivery(failed: tuple[int, str] | None) -> list[dict[str, Any]]:
@@ -167,6 +170,18 @@ def alert_delivery(failed: tuple[int, str] | None) -> list[dict[str, Any]]:
     if failed is None:
         return []
     return [_item(None, "alert_delivery", DELIVERY_TEXT.format(count=failed[0], reason=failed[1]), DELIVERY_FIX)]
+
+
+MAIL_TEXT = "Alerts by mail are not being delivered: the last {count} attempts failed, because {reason}."
+MAIL_FIX = ("Check that the mail server runs, and what it is set to accept. An admin can send a test under Saved "
+            "alerts. Until it works, no alert goes out by mail.")
+
+
+def alert_mail(failed: tuple[int, str] | None) -> list[dict[str, Any]]:
+    """`failed` as `maildelivery.failing` returns it."""
+    if failed is None:
+        return []
+    return [_item(None, "alert_mail", MAIL_TEXT.format(count=failed[0], reason=failed[1]), MAIL_FIX)]
 
 
 VIEW_BLOCKED = ("Something seems to cover this camera, or it was turned to a view with little detail.",
@@ -240,7 +255,8 @@ def standing(core: Any, report: dict[str, Any], silent: set[str], fault: str | N
     statuses = [] if fault else core.node_status(now)
     resting = {(m["node"], m["sensor"]) for m in report["maintenance"] if m["sensor"]}
     return (server_storage(fault) + disk_low(core.storage.free_bytes(), disk_warn) + restart_loops(statuses, quiet)
-            + alert_delivery(failing(core)) + node_storage(statuses, quiet) + loss_items(recent_losses(core, now))
+            + alert_delivery(failing(core)) + alert_mail(mail_failing(core)) + node_storage(statuses, quiet)
+            + loss_items(recent_losses(core, now))
             + ([] if fault else views(core, quiet, resting, now)))
 
 

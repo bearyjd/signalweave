@@ -16,7 +16,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
-from signalweave_core import CoreService, advisories, delivery
+from signalweave_core import CoreService, advisories, delivery, maildelivery
 from signalweave_core.alertrules import ACTIVITY_TYPES, AlertRules
 from signalweave_core.attention import Attention
 from signalweave_core.delivery import Sender, Settings, on_site, post, split
@@ -1264,7 +1264,7 @@ def test_a_store_that_takes_nothing_does_not_hold_up_an_alert_that_waited(site, 
         site.after(seconds=5)
     assert len(site.sent) == count + 1
     monkeypatch.setattr(delivery, "_store", real)
-    assert site.after(seconds=60) == [] and site.settings.report(site.now)["failures"] == 1
+    assert site.after(seconds=60) == [] and site.settings.report(site.now)["failures"] == 0  # the success, stored late
     site.now += timedelta(hours=2)
     site.store(**CAR)
     assert len(site.after(seconds=15)) == 1 and site.settings.report(site.now)["failures"] == 0
@@ -1316,6 +1316,259 @@ def test_a_result_that_cannot_be_stored_does_not_send_again(site, monkeypatch):
         assert len(site.sent) == 1
     site.sender._drop()
     assert site.after(minutes=5) == []
+
+
+def locked(*_a):
+    raise sqlite3.OperationalError("database is locked")
+
+
+def lock_after_sending(site, monkeypatch):
+    """What is due goes out, the store takes nothing right after it, and core's thread goes on as `run` does."""
+    count = len(site.sent)
+    send = site.sender._send
+
+    def sends_then_locks(conf, make):
+        result = send(conf, make)
+        monkeypatch.setattr(type(site.sender.core.storage), "begin_write", locked)
+        return result
+    with monkeypatch.context() as m:
+        m.setattr(site.sender, "_send", sends_then_locks)
+        site.now += timedelta(minutes=11)
+        with pytest.raises(sqlite3.OperationalError):
+            site.sender.tick()
+    assert len(site.sent) == count + 1
+    monkeypatch.undo()
+    site.sender._drop()
+
+
+def test_a_success_that_could_not_be_stored_ends_the_warning_later(site, monkeypatch):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    site.answer = ("status", 500)
+    for _ in range(3):
+        site.after(minutes=11)
+    assert delivery.failing(site.core) is not None
+    site.answer = (None, 200)
+    lock_after_sending(site, monkeypatch)
+    assert site.after(minutes=11) == [] and delivery.failing(site.core) is None
+    assert site.settings.report(site.now)["result"]["reason"] is None
+
+
+@pytest.mark.parametrize("new_address", [False, True])
+def test_a_failure_that_could_not_be_stored_is_stored_later_unless_it_was_for_another_address(site, monkeypatch,
+                                                                                              new_address):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    site.answer = ("status", 500)
+    lock_after_sending(site, monkeypatch)
+    assert site.settings.report(site.now)["failures"] == 0
+    if new_address:
+        save(site.settings, site.now, address="http://192.168.1.21/x")
+    site.after(seconds=5)
+    assert site.settings.report(site.now)["failures"] == (0 if new_address else 1)
+
+
+@pytest.mark.parametrize("still_locked", [0, 2])
+def test_a_test_asked_for_before_the_marks_are_stored_does_not_drop_them(site, monkeypatch, still_locked):
+    """An alert is accepted, the store takes nothing right after, and the test that comes next writes the state."""
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    lock_after_sending(site, monkeypatch)
+    for _ in range(still_locked):
+        with monkeypatch.context() as m:
+            m.setattr(type(site.core.storage), "begin_write", locked)
+            with pytest.raises(sqlite3.OperationalError):
+                site.after(seconds=5)
+        site.sender._drop()
+    site.settings.test(site.now, "root")
+    assert len(site.after(seconds=5)) == 1  # the test
+    site.restart()
+    site.known()
+    assert site.after(minutes=40) == [] and site.after(minutes=40) == []
+
+
+def test_what_could_not_be_stored_is_stored_though_sending_was_switched_off(site, monkeypatch):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    lock_after_sending(site, monkeypatch)
+    save(site.settings, site.now, enabled=False)
+    assert site.after(seconds=5) == []
+    assert site.settings.report(site.now)["result"]["reason"] is None
+
+
+def fail_three_times(site):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    site.answer = ("status", 500)
+    for _ in range(3):
+        site.after(minutes=11)
+    assert delivery.failing(site.core) is not None
+
+
+def test_a_failure_that_could_not_be_stored_is_dropped_by_off_and_on(site, monkeypatch):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    site.answer = ("status", 500)
+    lock_after_sending(site, monkeypatch)
+    save(site.settings, site.now, enabled=False)
+    save(site.settings, site.now)
+    site.after(seconds=5)
+    assert site.settings.report(site.now)["result"] is None
+
+
+def test_nothing_of_a_removed_address_is_written_for_the_next(site, monkeypatch):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    lock_after_sending(site, monkeypatch)
+    site.settings.remove(site.now, "root")
+    site.after(seconds=5)
+    save(site.settings, site.now, address=SECRET)
+    site.after(seconds=5)
+    assert site.settings.report(site.now)["result"] is None
+
+
+def test_a_success_at_one_address_is_not_written_for_another(site, monkeypatch):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    lock_after_sending(site, monkeypatch)
+    save(site.settings, site.now, address="http://192.168.1.21/x")
+    site.after(seconds=5)
+    assert site.settings.report(site.now)["result"] is None
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+def test_a_storage_warning_that_fails_is_told_once_the_store_works_again(site, restarted):
+    site.use(SYSTEM)
+    site.after()
+    if restarted:
+        site.restart()
+        site.known()
+    site.fault = "unwritable"
+    site.answer = ("status", 500)
+    for _ in range(3):
+        site.after(minutes=11)
+    assert site.settings.report(site.now)["failures"] == 0  # nothing could be written
+    site.fault = None
+    site.after(seconds=5)
+    assert delivery.failing(site.core) == (3, "the receiver refused the message (status 500)")
+
+
+def test_a_receiver_that_is_not_there_for_the_storage_warning_is_told_too(site):
+    site.use(SYSTEM)
+    site.sender._reached.clear()
+    site.sender._send = lambda conf, make: ("connection", None)
+    site.fault = "unwritable"
+    site.after(minutes=11)
+    site.fault = None
+    site.after(seconds=5)
+    assert site.settings.report(site.now)["result"]["reason"] == "connection"
+
+
+def test_an_old_test_result_is_not_written_over_what_came_after_it(site, monkeypatch):
+    """A test is accepted and its request cannot be cleared; then the store fails and the word of that is refused."""
+    site.use(SYSTEM)
+    site.settings.test(site.now, "root")
+    with monkeypatch.context() as m:
+        m.setattr(type(site.core.storage), "begin_write", locked)
+        with pytest.raises(sqlite3.OperationalError):
+            site.after(seconds=5)
+    site.sender._drop()
+    site.fault, site.answer = "unwritable", ("status", 500)
+    for _ in range(3):
+        site.after(minutes=11)
+    site.fault = None
+    assert site.after(seconds=5) == []  # the test is not sent again
+    report = site.settings.report(site.now)
+    assert report["failures"] == 3 and report["result"]["reason"] == "status" and report["testing"] is False
+    assert delivery.failing(site.core) == (3, "the receiver refused the message (status 500)")
+
+
+def test_a_test_is_sent_though_the_store_takes_nothing(site, monkeypatch):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    lock_after_sending(site, monkeypatch)
+    site.settings.test(site.now, "root")
+    count = len(site.sent)
+    with monkeypatch.context() as m:
+        m.setattr(type(site.core.storage), "begin_write", locked)
+        with pytest.raises(sqlite3.OperationalError):
+            site.after(seconds=5)
+        assert len(site.sent) == count + 1 and site.sent[-1]["test"] is True
+        for _ in range(30):  # and only once, though its request stays
+            with pytest.raises(sqlite3.OperationalError):
+                site.after(seconds=5)
+            site.sender._drop()
+        assert len(site.sent) == count + 1
+
+
+@pytest.mark.parametrize("state", [{"failures": 3}, {"failures": 3, "result": {"reason": None, "status": 200}},
+                                   {"failures": 3, "result": {"reason": "not known", "status": None}}])
+def test_a_count_without_an_error_does_not_break_the_list(site, state):
+    site.use(RULE)
+    delivery._store(site.core, delivery.DELIVERY_STATE_KEY, state)
+    site.core.db.commit()
+    assert delivery.failing(site.core) is None
+    advisories.standing(site.core, {"maintenance": []}, set(), None, site.now, 0)
+
+
+def test_a_look_with_nothing_new_writes_nothing(site, monkeypatch):
+    site.use(RULE)
+    writes = []
+    real = Sender._record
+    monkeypatch.setattr(Sender, "_record", lambda self, *a: writes.append(a) or real(self, *a))
+    for _ in range(3):
+        site.after(minutes=1)
+    save(site.settings, site.now, enabled=False)
+    for _ in range(3):
+        site.after(minutes=1)
+    assert writes == []
+
+
+@pytest.mark.parametrize("ticks_in_fault", [1, 3])
+def test_a_storage_warning_after_a_restart_adds_to_the_stored_count(site, ticks_in_fault):
+    """Three tests fail; core starts again with a store that takes nothing, before it looked at the state once."""
+    site.use(SYSTEM)
+    site.answer = ("status", 500)
+    for _ in range(3):
+        site.settings.test(site.now, "root")
+        site.after(seconds=5)
+        site.now += timedelta(minutes=3)
+    assert delivery.failing(site.core)[0] == 3
+    site.restart()
+    site.known()
+    site.fault = "unwritable"
+    for _ in range(ticks_in_fault):
+        assert len(site.after(minutes=11)) == 1
+    site.fault = None
+    site.after(seconds=5)
+    report = site.settings.report(site.now)
+    assert report["failures"] == 3 + ticks_in_fault and report["result"]["test"] is False
+    assert delivery.failing(site.core) is not None
+
+
+def test_a_storage_warning_that_is_taken_after_a_restart_ends_the_stored_count(site):
+    site.use(SYSTEM)
+    site.answer = ("status", 500)
+    for _ in range(3):
+        site.settings.test(site.now, "root")
+        site.after(seconds=5)
+        site.now += timedelta(minutes=3)
+    site.restart()
+    site.known()
+    site.fault, site.answer = "unwritable", (None, 200)
+    assert len(site.after(minutes=11)) == 1
+    site.fault = None
+    site.after(seconds=5)
+    assert site.settings.report(site.now)["failures"] == 0 and delivery.failing(site.core) is None
 
 
 def test_the_thread_goes_on_after_a_failure_and_logs_no_secret(site, monkeypatch, caplog, logged):
@@ -1472,3 +1725,26 @@ def test_api_who_may_do_what(tmp_path):
     trail = ask("admin", "GET", "/api/audit").text
     assert "alert.delivery_changed" in trail and "verysecret" not in trail and "t0ken" not in trail
     assert ask("admin", "DELETE").status_code == 200 and ask("operator", "GET").json() == {"configured": False}
+
+
+@pytest.mark.parametrize("kind", ["address", "mail"])
+def test_a_test_that_is_reported_as_done_has_its_own_result(tmp_path, monkeypatch, kind):
+    """The sender stores the result and ends the request between two reads of the status."""
+    old, new = {"ok": True, "at": "2026-01-01T00:00:00Z"}, {"ok": False, "at": "2026-01-01T00:01:00Z"}
+    conf = {"enabled": True, "on": "1", "rules": [], "token": "", "format": "json", "address": "http://10.0.0.2/x",
+            "host": "10.0.0.2", "port": 25, "security": "none", "password": "", "user": "",
+            "sender": "a@site.lan", "recipients": ["b@site.lan"], "paused": False}
+    made = (delivery.Settings if kind == "address" else maildelivery.MailSettings)
+    core = CoreService(str(tmp_path / "core.db"))
+    wall = datetime(2026, 1, 1, 0, 1, tzinfo=timezone.utc)
+    stored = {made.KEY: conf, made.STATE: {"result": old, "failures": 0}, made.TEST: {"at": format_ts(wall)}}
+
+    def load(_core, key):
+        got = stored.get(key)
+        if key in (made.STATE, made.TEST):  # after the first of the two, the sender commits
+            stored[made.STATE], stored[made.TEST] = {"result": new, "failures": 1}, None
+        return got
+    monkeypatch.setattr(delivery, "_load", load)
+    said = made(core).report(wall)
+    core.close()
+    assert said["testing"] or said["result"] == new

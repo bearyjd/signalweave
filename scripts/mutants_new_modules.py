@@ -51,10 +51,13 @@ TARGETS: dict[str, Target] = {
                          ("tests/test_lines.py", "tests/test_alert_rules.py", "tests/test_gaps_alert_rules.py",
                           "tests/test_alert_viewer.py", "tests/test_viewer_zones.py", "tests/test_gaps_alertrules.py",
                           "tests/test_alert_delivery.py", "tests/test_gaps_alert_delivery.py",
-                          "tests/test_coverage_shown.py")),
+                          "tests/test_coverage_shown.py", "tests/test_mail_alerts.py")),
     "delivery": Target("apps/core/signalweave_core/delivery.py",
                        ("tests/test_alert_delivery.py", "tests/test_gaps_alert_delivery.py",
-                        "tests/test_coverage_shown.py", "tests/test_alert_delivery_model.py")),
+                        "tests/test_coverage_shown.py", "tests/test_alert_delivery_model.py",
+                        "tests/test_mail_alerts.py", "tests/test_alert_delivery_random.py")),
+    "maildelivery": Target("apps/core/signalweave_core/maildelivery.py",
+                           ("tests/test_mail_alerts.py", "tests/test_alert_delivery_random.py")),
     "problems": Target("apps/core/signalweave_core/problems.py",
                        ("tests/test_alert_rules.py", "tests/test_gaps_alert_rules.py",
                           "tests/test_alert_viewer.py", "tests/test_viewer_zones.py")),
@@ -568,6 +571,40 @@ EQUIVALENT: dict[str, str] = {
         "at no shift it is the same view, however good the match",
     "view:Frozen.__init__:const:0#2":
         "new pictures only end a fault, and the repeat before one sets this to 0",
+    'maildelivery:_Bounded.close:early:def close(self) -> None:     self.file.close()#1':
+        'the file of a socket that send_mail closes',
+    'maildelivery:_Bounded.close:drop:self.file.close()#1':
+        'the file of a socket that send_mail closes',
+    'maildelivery:_Client.getreply:bool:self.file is None and self.sock is not None#1':
+        'SMTP goes in turns, so a new reader loses nothing; without a socket smtplib raises either way',
+    'maildelivery:_refusal:const:550#1':
+        'smtplib raises it with a refusal for every recipient: the default is not used',
+    'maildelivery:send_mail:const:0.1#1':
+        'a floor for the timer when nothing of the time is left',
+    'maildelivery:send_mail:const:0.1#2':
+        'a floor for one connect when nothing of the time is left',
+    'maildelivery:send_mail:arith:delivery.DEADLINE_S - (time.monotonic() - began)#2':
+        'the time of one socket operation; the timer ends the whole in time',
+    'maildelivery:send_mail:cmp:time.monotonic() - began >= delivery.DEADLINE_S#1':
+        'a moment of the clock',
+    'maildelivery:send_mail:bool:late.is_set() or time.monotonic() - began >= delivery.DEADLINE_S#1':
+        'the timer runs out at the same moment as the time: both hold or neither',
+    "maildelivery:send_mail:ret:return ('timeout', None)#2":
+        'the timer can fire here only by a race',
+    "maildelivery:send_mail:guard:if late.is_set():     return ('timeout', None)#1":
+        'the timer can fire here only by a race',
+    'maildelivery:send_mail:drop:client.ehlo_or_helo_if_needed()#1':
+        'starttls, login and sendmail greet by themselves',
+    'maildelivery:send_mail:drop:client.ehlo_or_helo_if_needed()#2':
+        'login and sendmail greet by themselves',
+    'maildelivery:send_mail:swap:client.starttls(context=context)#1':
+        'starttls greets first by itself, and login and sendmail after it',
+    'maildelivery:send_mail:drop:timer.cancel()#1':
+        'it would shut a socket that is closed, later',
+    'maildelivery:send_mail:drop:sock.close()#1':
+        'Python closes the sockets when they are collected',
+    "delivery:Sender._attempt:const:0.0#1":
+        "a clock that never says less than a second",
     "delivery:split:drop:ipaddress.IPv6Address(host)#1":
         "newer Pythons check it in urlsplit already",
     "delivery:_plain:ret:return ip#1":
@@ -594,13 +631,13 @@ EQUIVALENT: dict[str, str] = {
         "it would shut a socket that is closed",
     "delivery:post:drop:sock.close()#1":
         "closed when it is freed, which is right after",
-    "delivery:Settings._change:swap:_store(self.core, DELIVERY_KEY, conf)#1":
+    "delivery:Settings._change:swap:_store(self.core, self.KEY, conf)#1":
         "both are in one commit",
     "delivery:Settings.save:drop:split(address)#1":
         "`shown` splits it before anything is stored",
     "delivery:Settings.save.change:const:8#1":
         "a longer random id: nothing depends on its length",
-    "delivery:Settings.remove.change:swap:_store(self.core, DELIVERY_STATE_KEY, None)#1":
+    "delivery:Settings.remove.change:swap:_store(self.core, self.STATE, None)#1":
         "both are in one commit",
     "delivery:Settings.test.change:const:8#1":
         "a longer random id: nothing depends on its length",
@@ -617,8 +654,6 @@ EQUIVALENT: dict[str, str] = {
         "they differ in one microsecond",
     "delivery:Sender._begin:const:0.0#1":
         "a steady clock is past its first second",
-    "delivery:Sender.tick:guard:if not conf['enabled']:     return#1":
-        "nothing is due then, and switching on begins afresh",
     "delivery:Sender._due:const:2#1":
         "some seconds more of slack",
     "delivery:Sender._due:const:2#2":

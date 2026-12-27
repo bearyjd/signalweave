@@ -99,6 +99,30 @@
           </form>
           <p id="deliverymsg" class="error" role="alert"></p>
         </div>
+        <div id="mail" hidden>
+          <h3>Send alerts by mail</h3>
+          <p class="muted">Experimental. The server can mail alerts through a mail server on this site's own network, also when no page is open.
+            Where that mail server passes them on is up to it: with a recipient outside the site, they can leave the site. A mail says what
+            happened, in which zone, how often and when. What was sent cannot be taken back.</p>
+          <p id="mailstate" role="status"></p>
+          <div id="mailrules" class="row" role="group" aria-label="Rules that are mailed"></div>
+          <form id="mailform" class="row" autocomplete="off" hidden>
+            <label>Mail server <input id="mailhost" type="text" size="24" maxlength="253" spellcheck="false" autocomplete="off" required></label>
+            <label>Port <input id="mailport" type="number" min="25" max="65535" value="587" required></label>
+            <label>Security <select id="mailsecurity"><option value="starttls">STARTTLS</option><option value="tls">TLS from the start</option><option value="none">None (no password)</option></select></label>
+            <label>User name <input id="mailuser" type="text" size="24" maxlength="254" spellcheck="false" autocomplete="off"></label>
+            <label>Password <input id="mailpassword" type="password" maxlength="256" autocomplete="new-password"></label>
+            <label>From <input id="mailsender" type="text" size="28" maxlength="254" spellcheck="false" autocomplete="off" required></label>
+            <label>To <input id="mailrecipients" type="text" size="36" maxlength="2600" spellcheck="false" autocomplete="off" required></label>
+            <label><input id="mailon" type="checkbox"> Send by mail</label>
+            <button id="mailsave">Save</button> <button id="mailtest" type="button" class="quiet">Send a test</button>
+            <button id="mailremove" type="button" class="quiet">Remove the mail server</button>
+            <p class="muted">Up to 10 recipients, separated by commas; no one sees the others. The password is not shown again, and another
+              server, port, security or user name needs it again. A test tells only that the mail server took the message: look in the mailbox
+              whether it arrived.</p>
+          </form>
+          <p id="mailmsg" class="error" role="alert"></p>
+        </div>
         <h3>Alert history</h3>
         <p class="muted">What the rules, as they are now, match in the stored data, also from when nobody was looking and from before a rule
           was saved. Nothing extra is kept: an entry goes when its events are deleted or expire. For system problems that are over, sensor
@@ -455,6 +479,7 @@
   </form>
 </dialog>
 <script src="/static/alerts.js"></script>
+<script src="/static/mail.js"></script>
 <script src="/static/places.js"></script>
 <script src="/static/names.js"></script>
 <script src="/static/coverage.js"></script>

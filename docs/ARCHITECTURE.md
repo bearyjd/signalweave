@@ -1221,7 +1221,7 @@ can be made to connect to other things.
     stored state was tried first and dropped: each way to lose or misread it was a way to send too early. The price is 2 minutes for the first alert after each outage,
     each start of core and each new address. A message holds what arrived in the last 24 hours; what is due when core reaches the receiver is kept
     for a day, so no limit ends in the wait or in quiet hours that begin in it, also if the receiver is there only for moments. Each try without an answer drops from it what is older than 2 days.
-    What is kept is stored, as a time of arrival and an end. While the store takes nothing it is known in memory only: if core is restarted then, an alert can be lost, or one from more than 2 days ago be sent. `Sender` in `delivery.py` lists what holds, and `tests/test_alert_delivery_model.py` tries random sequences against it. Not covered: a receiver
+    What is kept is stored, as a time of arrival and an end. While the store takes nothing it is known in memory only: if core is restarted then, an alert can be lost, be sent again, or one from more than 2 days ago be sent. Marks, the last result and the failure count, also those of the word of a full disk, are held together for the settings of one `on` and written as they are then by the next write that the store takes; a new `on` drops what was not written. A send that fails before the store was read once after a start is counted by itself, and the stored count is added at the first read. A waiting write does not hold up a test. `Sender` in `delivery.py` lists what holds, and `tests/test_alert_delivery_model.py` tries random sequences against the wait, and `tests/test_alert_delivery_random.py` against what is stored. Not covered: a receiver
     that was off only between two tries, and one behind a proxy that answers in its place.
 11. *After a restore delivery is paused* until an admin turns it on again, because a copy of a server must not send as if
     it were the server (`server_upkeep.py restore`; by hand `core_snapshot.py restore --pause-alerts`). Upgrade and rollback leave it as it was.
@@ -1250,6 +1250,7 @@ between match and send; two threads and a restart in a cooldown; a clock set bac
 stored at the same rate while a receiver hangs.
 
 **Cost of reversing.** Low: drop the thread, the routes and the rows. Messages that were sent stay where they went.
+Mail followed as ADR-0044.
 
 ### ADR-0029: Every count says when nobody was watching, from one function, and "not known" is an answer
 
@@ -2562,3 +2563,39 @@ of a version without this script ends the unit's work until another checkout. Wh
 some minutes without a dashboard each hour. The checksums tell a change, not who made it.
 
 **Cost of reversing.** Low: `python3 scripts/server_helper.py remove`, then drop the script, `serverhelper.py`, the two routes, the card and the journal in `server_upkeep.py`.
+
+### ADR-0044: Alerts by mail are a second way out, through a mail server on the site
+
+**Accepted for building** (2026-12-27), experimental. The owner decided point 6 that day; the other choices marked below
+are not confirmed:
+`signalweave_core/maildelivery.py`, [guide](ALERTS.md#send-alerts-by-mail). The second half of item 1 of the roadmap.
+ADR-0028 and the owner's limits hold unchanged; this says only what mail adds.
+
+**Decision.**
+1. *Beside the HTTP address, not instead of it.* Settings, chosen rules, state, result and thread of its own, so that
+   one can be a phone and the other a mailbox, and a mail server that hangs holds up neither the other way nor core. The
+   logic of when to send is `delivery.Sender`, unchanged. *(Owner may want one list of rules for both.)*
+2. *`smtplib`, `ssl` and `email` of the standard library.* The connection is made and checked as for HTTP (ADR-0028
+   item 8) and given to `smtplib`, which looks up no name. It greets the server with the IP address, not the computer's name.
+3. *STARTTLS, TLS from the start, or none.* Verified by name with the public authorities and the site's `ca.crt`, no
+   switch to skip it. A password only with TLS, never a fall back. Ports 25, 465, 587 and from 1024.
+4. *No 2 minute wait.* The wait of ADR-0028 is for a receiver that answers "OK" and drops; a mail server says with a
+   code that it cannot take a mail. A mail that the server did not take for anybody, also because it greylists or is
+   starting, is retried like any failure. One that it took for some recipients is not (item 7).
+5. *The mail:* fixed subject (no zone on a lock screen), the text format's words, no recipient in any header,
+   `Auto-Submitted`, the same `Message-ID` for a repeat. *(Owner may want the content in the subject, or a named To.)*
+6. *Recipients are not restricted to a domain.* The limit "only the site's own network" is on the server that core
+   connects to. What that server relays is outside what core can know. The page, the guide and T35 say so.
+   Decided by the owner on 2026-12-27: any recipient is allowed, instead of a list of domains kept on the server.
+7. *A server that refuses some recipients* but takes the mail counts as delivered: a retry would send it again to the
+   others, and there are no retries for each recipient. **A refused one does not get that alert, also when the refusal
+   was temporary (a 4xx code, as greylisting gives for each recipient), and there is no advisory**, however often it is
+   refused. Only the line under "Send alerts by mail" says how many were refused at the last mail. All refused is a
+   failure: retried, and after 3 an advisory.
+8. *Another server or port, or another list of recipients, begins afresh:* nothing from before goes to a new reader.
+   Another password, user name, sender or security does not, so that a corrected password brings what waited.
+9. *Going back* to a version without mail loses nothing: the rows `alert_mail*` of `settings` are not read by it, the
+   schema stays 1 (ADR-0026). Mail stops while it runs. After going forward again, what arrived in the last 24 hours and
+   is due is mailed; a rule changed or quiet hours changed meanwhile are not known to the mail side.
+
+**Cost of reversing.** Low, as for ADR-0028: drop the module, the routes, the form and the rows. Mails stay where they went.

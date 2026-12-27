@@ -166,8 +166,8 @@ _looking: dict[str, threading.Thread] = {}  # by host the latest lookup, while i
 def _in_time(host: str, look: Callable[[], Any]) -> Any:
     """`look`, but no longer than the deadline: a lookup of a name cannot be interrupted, only left behind. Until the
     one that was left behind ends there is no other for this host, so they do not pile up."""
-    for name in [n for n, t in _looking.items() if not t.is_alive()]:
-        del _looking[name]
+    for name in [n for n, t in list(_looking.items()) if not t.is_alive()]:  # the thread for mail looks up too
+        _looking.pop(name, None)
     if host in _looking:
         return None
     out: list[Any] = []
@@ -293,17 +293,29 @@ def _store(core: CoreService, key: str, value: dict[str, Any] | None) -> None:
 
 
 class Settings:
-    """What the dashboard reads and changes. Every change is audited, with the host and port of the address only."""
+    """What the dashboard reads and changes. Every change is audited, with the host and port of the address only.
+
+    `maildelivery.MailSettings` is the same for mail, with rows and audit records of its own."""
+
+    KEY, STATE, TEST = DELIVERY_KEY, DELIVERY_STATE_KEY, TEST_KEY
+    REMOVED, RULE, TESTED = "alert.delivery_removed", "alert.delivery_rule", "alert.delivery_test"  # audit records
 
     def __init__(self, core: CoreService):
         self.core = core
 
+    def _where(self, conf: dict[str, Any]) -> dict[str, Any]:
+        """Where it goes, as far as that is no secret, for the audit log."""
+        return {"receiver": shown(conf["address"])}
+
     def report(self, wall: datetime) -> dict[str, Any]:
-        conf, state = _load(self.core, DELIVERY_KEY), _load(self.core, DELIVERY_STATE_KEY) or {}
+        conf = _load(self.core, self.KEY)
         if conf is None:
             return {"configured": False}
         rules = {r["id"]: r for r in AlertRules(self.core).load()["rules"]}
-        test = _load(self.core, TEST_KEY)
+        # The request before the result: the sender stores the result as it ends the request, so one that is gone
+        # here has its result below.
+        test = _load(self.core, self.TEST)
+        state = _load(self.core, self.STATE) or {}
         waits = bool(test) and timedelta() <= wall - parse_ts(test["at"]) < TEST_WAITS
         return {"configured": True, "receiver": shown(conf["address"]), "format": conf["format"],
                 "token": bool(conf["token"]), "enabled": conf["enabled"], "paused": conf.get("paused", False),
@@ -314,9 +326,9 @@ class Settings:
     def _change(self, wall: datetime, change: Callable[[dict | None], tuple[dict | None, str, dict] | None]) -> None:
         with self.core.db:
             self.core.storage.begin_write("audit")
-            if (made := change(_load(self.core, DELIVERY_KEY))) is not None:
+            if (made := change(_load(self.core, self.KEY))) is not None:
                 conf, kind, detail = made
-                _store(self.core, DELIVERY_KEY, conf)
+                _store(self.core, self.KEY, conf)
                 self.core._audit_row(wall, kind, detail)
 
     def save(self, given: Any, wall: datetime, actor: str) -> None:
@@ -348,13 +360,13 @@ class Settings:
             if new_address or conf["enabled"] and not old["enabled"]:
                 conf["on"] = secrets.token_hex(8)  # begins afresh: nothing from before is sent
                 conf["rules"] = dict.fromkeys(conf["rules"], AlertRules(self.core).delivery_start(wall))
-                _store(self.core, TEST_KEY, None)  # it was meant for the address of before
+                _store(self.core, self.TEST, None)  # it was meant for the address of before
             if old is not None and not conf["enabled"] and old.get("paused"):
                 conf["paused"] = True
             if conf == old:
                 return None
             if new_address:
-                _store(self.core, DELIVERY_STATE_KEY, None)
+                _store(self.core, self.STATE, None)
             return conf, "alert.delivery_changed", {
                 "by": actor, "receiver": shown(conf["address"]), "format": conf["format"], "enabled": conf["enabled"],
                 "address_changed": new_address, "token": bool(conf["token"])}
@@ -365,9 +377,9 @@ class Settings:
         def change(old: dict | None) -> tuple[None, str, dict]:
             if old is None:
                 raise NoAddress
-            _store(self.core, DELIVERY_STATE_KEY, None)
-            _store(self.core, TEST_KEY, None)
-            return None, "alert.delivery_removed", {"by": actor, "receiver": shown(old["address"])}
+            _store(self.core, self.STATE, None)
+            _store(self.core, self.TEST, None)
+            return None, self.REMOVED, {"by": actor, **self._where(old)}
 
         self._change(wall, change)
 
@@ -389,7 +401,7 @@ class Settings:
             chosen = {i: since for i, since in old["rules"].items() if i in rules and i != rule_id}
             if send:
                 chosen[rule_id] = AlertRules(self.core).delivery_start(wall)
-            return {**old, "rules": chosen}, "alert.delivery_rule", {"by": actor, "id": rule_id, "send": send}
+            return {**old, "rules": chosen}, self.RULE, {"by": actor, "id": rule_id, "send": send}
 
         self._change(wall, change)
 
@@ -398,11 +410,11 @@ class Settings:
         def change(old: dict | None) -> tuple[dict, str, dict] | None:
             if old is None:
                 raise NoAddress
-            waiting = _load(self.core, TEST_KEY)
+            waiting = _load(self.core, self.TEST)
             if waiting and timedelta() <= wall - parse_ts(waiting["at"]) < TEST_WAITS:
                 return None
-            _store(self.core, TEST_KEY, {"id": secrets.token_hex(8), "at": format_ts(wall)})
-            return old, "alert.delivery_test", {"by": actor, "receiver": shown(old["address"])}
+            _store(self.core, self.TEST, {"id": secrets.token_hex(8), "at": format_ts(wall)})
+            return old, self.TESTED, {"by": actor, **self._where(old)}
 
         self._change(wall, change)
 
@@ -411,17 +423,19 @@ def sendable(rule: dict[str, Any]) -> bool:
     return not rule.get("type", "").startswith(OPERATOR_TYPES)
 
 
-def failing(core: CoreService) -> tuple[int, str] | None:
+def failing(core: CoreService, key: str = DELIVERY_KEY, state_key: str = DELIVERY_STATE_KEY,
+            reasons: dict[str, str] = REASONS) -> tuple[int, str] | None:
     """(failures in a row, why the last one failed) if delivery is on and fails lastingly."""
-    conf, state = _load(core, DELIVERY_KEY), _load(core, DELIVERY_STATE_KEY)
-    if not conf or not conf["enabled"] or not state or state.get("failures", 0) < FAILING_AT:
+    conf, state = _load(core, key), _load(core, state_key)
+    if not conf or not conf["enabled"] or not state or state.get("failures", 0) < FAILING_AT \
+            or (state.get("result") or {}).get("reason") not in reasons:  # a count without an error tells nothing
         return None
-    return state["failures"], reason_text(state["result"])
+    return state["failures"], reason_text(state["result"], reasons)
 
 
-def reason_text(result: dict[str, Any]) -> str:
+def reason_text(result: dict[str, Any], reasons: dict[str, str] = REASONS) -> str:
     status = result.get("status")
-    return REASONS[result["reason"]] + (f" (status {status})" if result["reason"] == "status" else "")
+    return reasons[result["reason"]] + (f" (status {status})" if result["reason"] == "status" else "")
 
 
 # -- the message ---------------------------------------------------------------------------------------------------
@@ -474,7 +488,20 @@ class Sender:
 
     Not seen: a receiver that is off only between two tries, one behind a proxy that answers in its place, and one that
     is saved under another name (or its number) while it starts: that one begins a wait of its own.
+
+    `maildelivery.MailSender` sends the same by mail, from rows and a thread of its own, and without the wait.
     """
+
+    KEY, STATE, TEST = DELIVERY_KEY, DELIVERY_STATE_KEY, TEST_KEY
+    SAME: tuple[str, ...] = ("on", "address", "token", "format")  # a test goes only as long as these are the same
+    REASONS = REASONS
+    WAITS = True  # a receiver is first only connected to, and sent an alert once it has been there for BACK_S
+
+    def _receiver(self, conf: dict) -> tuple[str, int]:
+        return _receiver(conf)
+
+    def _message(self, conf: dict, alerts: list[dict], *, test: bool = False, mark: str = "") -> bytes:
+        return message(conf, alerts, self.tz, test=test, mark=mark)
 
     def __init__(self, connect: Callable[[], CoreService], tz: ZoneInfo, *,
                  fault: Callable[[], str | None] = lambda: None,
@@ -486,7 +513,11 @@ class Sender:
         self._on: str | None = None  # the `on` that `_marks` belong to
         # rule id -> {"of", "at", "sent", "told"}. What is stored is for a restart: this counts, also if storing fails
         self._marks: dict[str, dict[str, Any]] = {}
+        # the last result and the failures in a row, of the settings `_of` (their `on`); see `_counts`
+        self._of: str | None = None
+        self._result: dict[str, Any] | None = None
         self._failures = 0
+        self._based = False  # the two hold what is stored for `_of`, or a success since, after which it says nothing
         self._reached: dict[tuple[str, int], float] = {}
         self._kept: tuple[datetime, datetime] | None = None
         self._cut: datetime | None = None
@@ -496,7 +527,7 @@ class Sender:
         self._rest = 0.0  # the end of the pause that a start of core fell into: until then it only connects
         self._last: tuple[dict, bool, list | None] | None = None  # (settings, whether problems are sent, quiet hours)
         self._fault_told = False
-        self._tested: tuple[str, dict | None] | None = None  # the latest test and its result
+        self._tested: str | None = None  # the latest test that was seen to
 
     # -- the thread --------------------------------------------------------------------------------------
     def run(self, stop: threading.Event) -> None:
@@ -530,8 +561,8 @@ class Sender:
             self.core = self._connect()
         with self.core.db:
             self.core.storage.begin_snapshot()
-            conf, stored = _load(self.core, DELIVERY_KEY), _load(self.core, DELIVERY_STATE_KEY) or {}
-            test = _load(self.core, TEST_KEY)
+            conf, stored = _load(self.core, self.KEY), _load(self.core, self.STATE) or {}
+            test = _load(self.core, self.TEST)
             wall = self._wall()
             now = reference(self.core, wall)
             self._ahead = now - wall
@@ -547,39 +578,37 @@ class Sender:
         if conf is None or not conf["enabled"]:
             self._last = None
         if conf is None:
-            self._on = None
+            self._on = self._of = None
             return
-        if test:
-            result = None
+        if test:  # before anything is written: a store that takes nothing does not hold up a test
 
             def make_test() -> bytes | None:
                 with self.core.db:
                     self.core.storage.begin_snapshot()
-                    there = _load(self.core, DELIVERY_KEY) or {}
-                    same = _load(self.core, TEST_KEY) == test and all(
-                        there.get(k) == conf[k] for k in ("on", "address", "token", "format"))
-                return message(conf, [], self.tz, test=True) if same else None
-            if self._tested is None or self._tested[0] != test["id"]:  # else only its result could not be stored
+                    there = _load(self.core, self.KEY) or {}
+                    same = _load(self.core, self.TEST) == test and all(
+                        there.get(k) == conf[k] for k in self.SAME)
+                return self._message(conf, [], test=True) if same else None
+            if self._tested != test["id"]:  # else only its request could not be cleared
                 if timedelta() <= self._wall() - parse_ts(test["at"]) < TEST_WAITS:
-                    result = self._attempt(conf, make_test, test=True)
-                    if result is None:  # the settings were changed: if it still waits, it goes with the new ones
-                        return
-                self._tested = test["id"], result
-            self._record(conf, None, self._tested[1], test["id"])
+                    if self._attempt(conf, make_test, test=True) is None:
+                        return  # the settings were changed: if it still waits, it goes with the new ones
+                self._tested = test["id"]
+            self._record(conf, test["id"])
             return
         if not conf["enabled"]:
+            if self._unsaved(stored):
+                self._keep(conf)
             return
         self._marks = marks
-        if marks != stored.get("rules", {}):
-            self._record(conf, marks, None)
-        elif self._kept_json() != stored.get("kept"):
-            self._keep(conf, marks)
+        if marks != stored.get("rules", {}):  # raises: no alert goes while the store does not take what was sent
+            self._record(conf)
+        elif self._unsaved(stored):
+            self._keep(conf)
         if alerts and self._clock() >= self._next:
-            if _receiver(conf) not in self._reached:
-                if result := self._attempt(conf, lambda: None):  # only a connection
-                    self._record(conf, marks, result)
-                else:
-                    self._keep(conf, marks)
+            if self.WAITS and self._receiver(conf) not in self._reached:
+                self._attempt(conf, lambda: None)  # only a connection
+                self._keep(conf)
             if not self._ready(conf) or self._clock() < self._rest:
                 return
             held: dict[str, Any] = {}
@@ -588,7 +617,7 @@ class Sender:
                 """As things are now that the receiver listens: something may be deleted, masked or switched off."""
                 with self.core.db:
                     self.core.storage.begin_snapshot()
-                    if self._fault() or _load(self.core, DELIVERY_KEY) != conf:
+                    if self._fault() or _load(self.core, self.KEY) != conf:
                         return None
                     now = reference(self.core, self._wall())
                     alerts, marks, held["after"] = self._due(conf, now)
@@ -596,20 +625,20 @@ class Sender:
                 told = {i: [marks[i]["at"], m["told"]] for i, m in held["after"].items()}
                 # by the alerts alone: what was watched can change until the same message is sent again
                 alerts = [{k: v for k, v in a.items() if k not in ("rule", "begun")} for a in alerts]
-                return message(conf, said, self.tz, mark=_digest(conf["on"], told, alerts)) if alerts else None
+                return self._message(conf, said, mark=_digest(conf["on"], told, alerts)) if alerts else None
             result = self._attempt(conf, make)
             if result is None:
                 return
             if result["reason"] is None:
                 self._marks, self._kept = held["after"], None
-            self._record(conf, self._marks, result)
+            self._record(conf)
 
     def _begin(self, conf: dict, stored: dict) -> None:
         """Take up what is stored, if core was restarted, or the address or the switch was changed."""
+        self._counts(conf["on"], stored)  # before anything can be written
         if self._on == conf["on"]:
             return
-        self._marks, self._failures = stored.get("rules", {}), stored.get("failures", 0)
-        result = stored.get("result")
+        self._marks, result = stored.get("rules", {}), self._result
         if not result:  # a new address: the pause was for another one
             self._next = self._rest = 0.0
         elif result["status"] is not None:  # core was started again, and the receiver had answered
@@ -712,7 +741,7 @@ class Sender:
         return [format_ts(t) for t in self._kept] if self._kept else None
 
     def _ready(self, conf: dict) -> bool:
-        there = self._reached.get(_receiver(conf))
+        there = self._reached.get(self._receiver(conf))
         return there is not None and self._clock() - there >= BACK_S
 
     def _pause(self) -> float:
@@ -721,53 +750,75 @@ class Sender:
     def _attempt(self, conf: dict, make: Callable[[], bytes | None], *, test: bool = False) -> dict[str, Any] | None:
         """The result, or None if by now there was nothing to send. Only here `_reached` changes: for the receiver that
         was tried, whatever was saved meanwhile."""
-        reason, status = self._send(conf, make)
+        reason, status, *more = self._send(conf, make)
         if reason not in (None, "nothing") and status is None:
-            self._reached.pop(_receiver(conf), None)
+            self._reached.pop(self._receiver(conf), None)
             self._cut = self._wall() + self._ahead - 2 * LONGEST
             if self._kept:
                 self._kept = max(self._kept[0], self._cut), self._kept[1]
-        elif _receiver(conf) not in self._reached:
-            self._reached[_receiver(conf)] = self._clock()
+        elif self._receiver(conf) not in self._reached:
+            self._reached[self._receiver(conf)] = self._clock()
             now = self._wall() + self._ahead
             self._kept = min(now - LONGEST, self._kept[0] if self._kept else now), now + LONGEST
         if reason == "nothing":
             return None
+        self._counts(conf["on"])
+        self._based = self._based or reason is None
         self._failures = 0 if reason is None else self._failures + 1
         if reason is None:
             self._rest = 0.0
         self._next = self._clock() + self._pause()
         if reason:
-            log.warning("an alert was not delivered: %s", REASONS[reason])
-        return {"at": format_ts(self._wall()), "reason": reason, "status": status, "test": test,
-                **({"fresh": True} if test and reason is None and not self._ready(conf) else {})}
+            log.warning("an alert was not delivered: %s", self.REASONS[reason])
+        self._result = {"at": format_ts(self._wall()), "reason": reason, "status": status, "test": test,
+                        **(more[0] if more else {}),
+                        **({"fresh": True} if test and reason is None and not self._ready(conf) else {})}
+        return self._result
 
-    def _keep(self, conf: dict, marks: dict) -> None:
+    def _keep(self, conf: dict) -> None:
         """Store `_kept`. It is for a restart alone, so a store that takes nothing now does not hold up the alert."""
         try:
-            self._record(conf, marks, None)
+            self._record(conf)
             self._unkept = False
         except self.core.storage.transient_errors as exc:
             if not self._unkept:
                 log.warning("what is due could not be noted for a restart: %s", type(exc).__name__)
             self._unkept = True
 
-    def _record(self, conf: dict, marks: dict | None, result: dict | None, test: str | None = None) -> None:
-        """Store it, unless the address or the switch was changed meanwhile."""
+    def _counts(self, on: str, stored: dict | None = None) -> None:
+        """Hold the last result and the failures in a row of the settings `on`; only here and in `_attempt` they are
+        set, and they start at nothing for the next `on`. `stored` is what the store says, None where it was not read:
+        a send that fails after a start of core and before the first read (a full disk) is counted by itself, and what
+        was stored is added at that read, so that it is never written over by the smaller count."""
+        if self._of != on:
+            self._of, self._result, self._failures, self._based = on, None, 0, False
+        if stored is not None and not self._based:
+            self._result = self._result or stored.get("result")
+            self._failures += stored.get("failures", 0)
+            self._based = True
+
+    def _unsaved(self, stored: dict) -> bool:
+        """Whether what is held in memory is not what is stored."""
+        return (self._marks, self._kept_json(), self._result, self._failures) != (
+            stored.get("rules", {}), stored.get("kept"), stored.get("result"), stored.get("failures", 0))
+
+    def _record(self, conf: dict, test: str | None = None) -> None:
+        """Store what is held in memory, unless the address or the switch was changed meanwhile, and clear the request
+        for the test `test`. There is this one way to write it, and it writes all of it as it is now: what the store
+        does not take goes with a later write, and nothing older can come after something newer."""
         with self.core.db:
             self.core.storage.begin_write("audit")
-            if test and (_load(self.core, TEST_KEY) or {}).get("id") == test:
-                _store(self.core, TEST_KEY, None)
-            now = _load(self.core, DELIVERY_KEY)
+            if test and (_load(self.core, self.TEST) or {}).get("id") == test:
+                _store(self.core, self.TEST, None)
+            now = _load(self.core, self.KEY)
             if now is None or now["on"] != conf["on"]:
                 return
-            state = {**(_load(self.core, DELIVERY_STATE_KEY) or {}), "kept": self._kept_json()}
-            if marks is not None:
-                there = {r["id"] for r in AlertRules(self.core).load()["rules"]}
-                state["rules"] = {i: m for i, m in marks.items() if i in there}
-            if result is not None:
-                state |= {"result": result, "failures": self._failures}
-            _store(self.core, DELIVERY_STATE_KEY, state)
+            there = {r["id"] for r in AlertRules(self.core).load()["rules"]}
+            self._marks = {i: m for i, m in self._marks.items() if i in there}
+            state = {**(_load(self.core, self.STATE) or {}), "kept": self._kept_json(), "rules": self._marks}
+            if self._result:  # of `conf`: `_begin` or the send itself took it up for its `on`
+                state |= {"result": self._result, "failures": self._failures}
+            _store(self.core, self.STATE, state)
 
     def _say_fault(self) -> None:
         """One message while the store fails, from memory: nothing that was stored is in it."""
@@ -778,12 +829,12 @@ class Sender:
 
         def make() -> bytes | None:
             # a store that did not answer is not asked again: that could take all the time there is
-            return message(conf, [alert], self.tz) if self._may_say_fault(readable) and self._last[0] == conf else None
-        if _receiver(conf) not in self._reached:
+            return self._message(conf, [alert]) if self._may_say_fault(readable) and self._last[0] == conf else None
+        if self.WAITS and self._receiver(conf) not in self._reached:
             self._attempt(conf, lambda: None)
         if not self._ready(conf):
             return
-        result = self._attempt(conf, make)
+        result = self._attempt(conf, make)  # what it came to is stored once the store takes writes again
         self._fault_told = result is not None and result["reason"] is None
 
     def _may_say_fault(self, look: bool = True) -> bool:
@@ -800,7 +851,7 @@ class Sender:
                 self.core = self._connect()
             with self.core.db:
                 self.core.storage.begin_snapshot()
-                conf = _load(self.core, DELIVERY_KEY)
+                conf = _load(self.core, self.KEY)
                 state = AlertRules(self.core).load()
             if conf is None or not conf["enabled"]:
                 self._last = None
