@@ -82,7 +82,7 @@ EVENT_TYPES: dict[str, dict[str, Any]] = {
     "rf.band_power": {"band": LABEL, "center_hz": NUM, "bandwidth_hz": NUM, "noise_floor_dbm": NUM,
                       "power_dbm": NUM, "occupancy": NUM, "moving": BOOL},
     "rf.spectrum": {"band": LABEL, "center_hz": NUM, "span_hz": NUM, "bins_dbm": NUMS, "moving": BOOL},
-    "rf.sweep": {"band": LABEL, "center_hz": NUM, "power_dbm": NUM, "occupancy": NUM},
+    "rf.sweep": {"band": LABEL, "center_hz": NUM, "power_dbm": NUM, "occupancy": NUM, "band_count": NUM},
     "weather.observation": {"temp_c": NUM, "raining": BOOL, "humidity_pct": NUM},
     "contact.state": {"name": LABEL, "open": BOOL},
     "presence.enrolled_device": {"enrollment_ref": LABEL, "present": BOOL, "withdrawn": BOOL},

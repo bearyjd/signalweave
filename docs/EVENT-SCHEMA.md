@@ -37,7 +37,7 @@ Required keys, without which an event is refused: `fix` (gps.fix); `band`, `powe
 | `gps.fix` | fix, pps, lat, lon, satellites, clock_offset_ms, moving (only from a GPS with `motion = true`, ADR-0046; not shown to viewers) |
 | `rf.band_power` | band, center_hz, bandwidth_hz, noise_floor_dbm, power_dbm, occupancy, moving (true on readings taken while the node moved, else absent; kept out of the radio baseline) |
 | `rf.spectrum` | band, center_hz, span_hz, bins_dbm[], moving (as above) |
-| `rf.sweep` | band, center_hz, power_dbm, occupancy: one level of one band while the radio sweeps (ADR-0047, experimental). Operators only; kept as `short` at most |
+| `rf.sweep` | band, center_hz, power_dbm, occupancy, band_count (bands of this sweep, so that a missing one shows): one level of one band while the radio sweeps (ADR-0047, experimental). Operators only; kept as `short` at most |
 | `weather.observation` | temp_c, raining, humidity_pct |
 | `contact.state` | name, open |
 | `presence.enrolled_device` | enrollment_ref, present, withdrawn (core then erases that ref's history) |

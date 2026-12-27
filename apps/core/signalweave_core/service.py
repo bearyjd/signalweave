@@ -1659,6 +1659,12 @@ class CoreService:
                 failed.discard(camera)
         return sum(len(tracks) for camera, tracks in inside.items() if camera not in failed)
 
+    def sweep_readings(self, since: str) -> list[tuple[dict, str]]:
+        """(event, when it arrived) of the `rf.sweep` readings that arrived from `since` on, in the order of arrival."""
+        rows = self.db.execute("SELECT body, received_at FROM events WHERE substr(received_at, 1, 19)>=? "
+                               "AND event_type='rf.sweep' ORDER BY received_at", (since[:19],)).fetchall()
+        return [(json.loads(body), received) for body, received in rows]
+
     def synthetic_counts(self, since: str, prefix: str = "vision.", *, exclude: tuple[str, ...] = (),
                          zones: Zones | None = None) -> dict[str, int]:
         """How many stored events of a type prefix from `since` on are real and how many simulated. `exclude`, `zones`:

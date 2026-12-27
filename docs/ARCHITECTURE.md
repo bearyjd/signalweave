@@ -2653,11 +2653,15 @@ the energy it sends, with the antenna close to it.
 
 **Decision.**
 1. The radio adapter has a `sweep` table (bands, period, gain, duration). For that duration after it starts it sends
-   only `rf.sweep`: band, centre, level, busy share. Energy only, no spectrum, nothing demodulated.
+   `rf.sweep` of those bands: band, centre, level, busy share. Energy only, no spectrum, nothing demodulated. Between
+   them it measures its usual bands as often as ever. Fixed gain is required. Each band is tuned an eighth of its width
+   above its centre, so that the receiver's own spike, which is left out, is not on the frequency asked for.
 2. It is started by choosing a prepared setting (ADR-0031). No new kind of command. It ends by itself after `for_s`
-   (1800, at most 7200) and the radio goes on with its own bands.
+   (1800, at most 7200) on a monotonic clock.
 3. An event type of its own: operators only, `short` retention, not in the radio baseline or the Radio charts.
 4. The quiet reading and peaks live in the open page. Core judges nothing and raises no alarm.
+5. Age is judged by when a reading arrived and how long it took, per node, radio and band. A failed or late one is
+   shown as no reading, never as the level.
 
 **Consequences.** It does not find a tracker that is silent or never sends, or one on a band that is not set, and says
 so. A server older than this refuses `rf.sweep`.

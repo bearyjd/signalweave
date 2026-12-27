@@ -1083,8 +1083,15 @@ counts are not changed. Only the built-in GPS and radio sensors take part, not p
 A signal strength meter per band (ADR-0047). It says how strong a band is, not what is sent or who sends it. Tried with
 made-up data only, and never with a tracker.
 
-Add it as a prepared setting of the radio, so that an admin can start it from the dashboard. This needs a node that was
-installed with remote settings, see "Settings from the server":
+**What it can miss.** The radio listens to one band at a time, for a few hundredths of a second, then moves on: each
+band is heard a few percent of the time at best. A transmitter that sends a short burst every few minutes will mostly be
+missed. A tracker that is silent or only records does not show at all. **Finding nothing does not mean there is
+nothing.** If you find a device, follow [If you find a tracker](ANTI-STALKING.md#if-you-find-a-tracker): do not drive
+home or anywhere secret with it.
+
+Add the sweep as a prepared setting of the radio, so that an admin can start it from the dashboard. This needs a node
+that was installed with remote settings, see "Settings from the server". Both gains have to be set: with automatic gain
+the level would not rise as you come closer.
 
 ```toml
 [[option]]
@@ -1093,29 +1100,38 @@ name = "sweep"
 type = "sdr"
 source = "soapy"
 driver = "driver=bladerf"
-bands = [{ name = "ism_915", center_hz = 915e6, sample_rate = 2e6 }]     # what it measures after the sweep
-sweep = { for_s = 1800, period_s = 1, bands = [
+gain_db = 30
+bands = [{ name = "ism_915", center_hz = 915e6, sample_rate = 2e6 }]     # measured all along, also during the sweep
+sweep = { for_s = 1800, period_s = 1, gain_db = 30, bands = [
   { name = "low_433", center_hz = 433.92e6, sample_rate = 2e6 },
   { name = "mid_915", center_hz = 915e6, sample_rate = 8e6 },
-  { name = "wifi_2g4", center_hz = 2.437e9, sample_rate = 8e6 },
-] }   # also gain_db
+  { name = "ble_37", center_hz = 2.402e9, sample_rate = 4e6 },
+  { name = "ble_38", center_hz = 2.426e9, sample_rate = 4e6 },
+  { name = "ble_39", center_hz = 2.480e9, sample_rate = 4e6 },
+] }
 ```
 
+Each band covers only about `sample_rate` hertz near `center_hz` (in a sweep from three eighths below to five eighths
+above). The three `ble_` bands are where Bluetooth LE devices announce themselves; they cover little else of 2.4 GHz.
 **GPS trackers mostly report over the mobile network.** Add the bands on which phones *send* to your mobile networks
-(the uplink bands; they differ by country and carrier, so look them up). Each band covers only `sample_rate` hertz
-around `center_hz`, and more bands make each round longer.
+(the uplink bands; they differ by country and carrier, so look them up). More bands make each round longer, so each is
+heard less often.
 
 1. Update the server before the node: an older server refuses `rf.sweep`.
-2. Turn off your own phone and devices, or move them well away. Go where there are few other people.
-3. Under Admin, choose the setting `sweep` for the radio. Open Radio, wait for readings, press **This is quiet** away
-   from what you search.
-4. Move the antenna slowly around the car or bag, inside and underneath. Drive a while with the sweep running: many
-   trackers send only when they move, or a few times a day.
-5. A band that rises when the antenna is near one spot is worth looking at by hand.
+2. **The box must reach its server**: the readings are shown by the server, so away from its network you see nothing.
+   Connect the node with a cable if you can: its own Wi-Fi sends during the sweep, and so does the phone or computer you
+   read the page on. Keep both several metres from the antenna, and go where there are few other people.
+3. Under Admin, choose the setting `sweep` for the radio. Open Radio, wait until every band has a current reading, and
+   press **This is quiet** away from what you search.
+4. Move the antenna slowly around the car or bag, inside and underneath. Stay at each place for a minute or more.
+   **Do not watch the page while driving.** Many trackers send only when they move; to search while moving, the server
+   has to travel with the box and somebody else has to drive. The quiet reading then means little, as the surroundings
+   change all the time.
+5. A band that rises again and again when the antenna is near one spot is worth looking at by hand.
 
-The sweep ends by itself after `for_s` seconds (30 minutes, at most 2 hours); choose the setting again for another. A
-node that restarts with the setting chosen sweeps again. While sweeping, the radio takes no readings of its usual bands.
-**Finding nothing does not mean there is nothing.**
+The sweep ends by itself after `for_s` seconds (30 minutes, at most 2 hours). For another, choose `installed` first and
+then `sweep` again. A node that restarts with the setting chosen sweeps again. The usual bands go on being measured
+during the sweep.
 
 A live camera (device index, `/dev/` path or `rtsp://` URL) is detected and tracked on a thread of its own, at the
 camera's rate and at most `max_fps` times a second (default 8; costs in docs/HARDWARE.md); each tick only collects the finished events, stamped

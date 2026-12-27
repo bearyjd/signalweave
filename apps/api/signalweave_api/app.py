@@ -2079,17 +2079,22 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 "provenance": {k: sum(c.synthetic_counts(since, t)[k] for t in RADIO) for k in ("real", "simulated")}}
 
     @app.get("/api/sweep")
-    def sweep(seconds: int = Query(120, ge=1, le=600), who=Depends(operator), c: CoreService = Depends(core)):
-        """EXPERIMENTAL (ADR-0047). The readings of a radio that is sweeping, oldest first: per band
-        [time, level, busy share]. `until` is the server's time, to say how old the last one is."""
-        ref = reference(c)
-        rows = c.events("rf.sweep", since=format_ts(ref - timedelta(seconds=seconds)), limit=5000)
-        bands: dict[str, list] = {}
-        for e in rows:
+    def sweep(seconds: int = Query(600, ge=1, le=600), who=Depends(operator), c: CoreService = Depends(core)):
+        """EXPERIMENTAL (ADR-0047). What radios that are sweeping said lately: one row for each node, radio and band.
+        `age_s`: how old the newest reading is, the larger of the time since it arrived and the time it took to arrive
+        (a late one is not the level now). `points`: [arrival, level], in the order of arrival."""
+        ref = now()
+        rows: dict[tuple, dict] = {}
+        for e, received in c.sweep_readings(format_ts(ref - timedelta(seconds=seconds))):
             m = e["metadata"]
-            bands.setdefault(m["band"], []).append([e["timestamp"], m["power_dbm"], m.get("occupancy")])
-        return {"bands": bands, "until": format_ts(ref),
-                "simulated": any(e["provenance"].get("synthetic") for e in rows)}
+            row = rows.setdefault((e["node_id"], e["sensor_id"], m["band"]), {
+                "node": e["node_id"], "sensor": e["sensor_id"], "band": m["band"], "points": []})
+            late = (parse_ts(received) - parse_ts(e["timestamp"])).total_seconds()
+            row.update(age_s=max(0.0, (ref - parse_ts(received)).total_seconds(), late),
+                       band_count=m.get("band_count"), flags=e["quality"].get("flags", []),
+                       simulated=bool(e["provenance"].get("synthetic")))
+            row["points"].append([received, m["power_dbm"]])
+        return {"rows": [rows[k] for k in sorted(rows)], "until": format_ts(ref)}
 
     @app.get("/api/storage")
     def storage(who=Depends(operator_or_token), c: CoreService = Depends(core)):
@@ -2381,7 +2386,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         lines += ["# HELP signalweave_events Rows stored now. They count records, not activity: retention and "
                   "deletions lower them."]
         lines += [f'signalweave_events{{event_type="{t}",source="{"simulated" if syn else "real"}"}} {n}'
-                  for t, syn, n in s["events_by_source"]]
+                  for t, syn, n in s["events_by_source"] if t != "rf.sweep"]  # a token is not told of a search
         stale = sum(v["stale"] for v in c.sensor_status(reference(c)).values() if not v["synthetic"])
         lines.append(f"signalweave_sensors_stale {stale}")
         ref = reference(c)

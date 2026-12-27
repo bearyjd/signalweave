@@ -1441,8 +1441,8 @@ async function radio() {
   $("#rf-source").replaceChildren(...(sim ? [simBadge(), el("span", `${sim} simulated and ${real} real measurement(s) in the last 24 hours.`)] : []));
 }
 
-$("#sweepsetquiet").onclick = () => { sweepQuiet = { ...sweepLatest }; };
-$("#sweepclear").onclick = () => { sweepPeaks = {}; };
+$("#sweepsetquiet").onclick = sweepSetQuiet;
+$("#sweepclear").onclick = sweepClear;
 
 $("#rfpick").onchange = async (ev) => {
   rfSource = ev.target.value; rfChosen = true;
@@ -2010,6 +2010,7 @@ function forget(keepAddress) {
   resetTokens();
   resetSecondStep();
   sweepForget();
+  $("#sweepquiet").textContent = "";
   $("#reportform").reset(); $("#reportform button").disabled = false; reportPicked = false; $("#reportmsg").textContent = "";
   $("#placesnote").hidden = $("#placesall").hidden = true; $("#placesall").open = false;
   ["#placesnote", "#placeslisted", "#zoneseen", "#whoname", "#stats", "#presence", "#zones-map", "#linesnoroom", "#zonecam", "#zonecamsaid", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
