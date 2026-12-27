@@ -8,7 +8,8 @@ the spread (median absolute deviation, never below `MIN_SPREAD_DB`) taken the sa
 fixed sentence with the band label and a whole number of decibels.
 
 Each reading is compared with the cell of its own UTC hour. Readings flagged `overflow` or `rate_suspect` are left out,
-and `uncalibrated` ones are only compared with other uncalibrated ones (a different scale).
+and `uncalibrated` ones are only compared with other uncalibrated ones (a different scale). Readings taken while the node
+was moving are left out too (ADR-0046).
 
 Hours are UTC hours, said so in the text: local hours would move the cells twice a year in places with daylight saving.
 Nothing here is measured against a radio: the numbers it works on are whatever the sensor reported (a simulated one
@@ -50,6 +51,8 @@ def unusual_bands(events: Iterable[dict[str, Any]], now: datetime, *, min_days: 
         if e["event_type"] != "rf.band_power":
             continue
         m = e["metadata"]
+        if m.get("moving"):  # taken on the road: says nothing about the place the baseline is of
+            continue
         power, band = m.get("power_dbm"), m.get("band")
         if not isinstance(power, (int, float)) or isinstance(power, bool) or not isinstance(band, str):
             continue

@@ -6,7 +6,7 @@ from datetime import datetime
 from signalweave_sdk import Capabilities
 from signalweave_sdk.simulated import PeriodicMixin, SimulatedAdapter
 
-from .gpsd import sends_position
+from .gpsd import sends_position, tells_motion
 
 
 class SimGps(PeriodicMixin, SimulatedAdapter):
@@ -15,6 +15,8 @@ class SimGps(PeriodicMixin, SimulatedAdapter):
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
         self._sends_position = sends_position(self.config)  # the configured place can be the real one
+        if tells_motion(self.config):  # a simulated journey: `moving = true` or false, as configured
+            self.moving = bool(self.config.get("moving", False))
 
     def capabilities(self) -> Capabilities:
         return Capabilities(("gps.fix",), timestamp_precision_ms=1.0 if self.config.get("pps") else 20.0)
@@ -39,6 +41,7 @@ class SimGps(PeriodicMixin, SimulatedAdapter):
                 metadata={
                     **({"lat": round(lat + self.rng.gauss(0, 1e-6), 7),
                         "lon": round(lon + self.rng.gauss(0, 1e-6), 7)} if self._sends_position else {}),
+                    **({} if self.moving is None else {"moving": self.moving}),
                     "fix": "3d" if locked else "none",
                     "satellites": self.rng.randint(8, 14) if locked else 0,
                     "pps": pps and locked,

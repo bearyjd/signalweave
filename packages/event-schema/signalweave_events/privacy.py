@@ -78,10 +78,10 @@ _ANIMAL = {**_TRACKED, "category": ANIMALS}
 
 EVENT_TYPES: dict[str, dict[str, Any]] = {
     "gps.fix": {"fix": frozenset({"none", "2d", "3d"}), "pps": BOOL, "lat": NUM, "lon": NUM,
-                "satellites": NUM, "clock_offset_ms": NUM},
+                "satellites": NUM, "clock_offset_ms": NUM, "moving": BOOL},
     "rf.band_power": {"band": LABEL, "center_hz": NUM, "bandwidth_hz": NUM, "noise_floor_dbm": NUM,
-                      "power_dbm": NUM, "occupancy": NUM},
-    "rf.spectrum": {"band": LABEL, "center_hz": NUM, "span_hz": NUM, "bins_dbm": NUMS},
+                      "power_dbm": NUM, "occupancy": NUM, "moving": BOOL},
+    "rf.spectrum": {"band": LABEL, "center_hz": NUM, "span_hz": NUM, "bins_dbm": NUMS, "moving": BOOL},
     "weather.observation": {"temp_c": NUM, "raining": BOOL, "humidity_pct": NUM},
     "contact.state": {"name": LABEL, "open": BOOL},
     "presence.enrolled_device": {"enrollment_ref": LABEL, "present": BOOL, "withdrawn": BOOL},
