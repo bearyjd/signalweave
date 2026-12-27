@@ -2632,14 +2632,16 @@ one at home, and what it reads on the road must not count as what is usual at ho
 
 **Decision.**
 1. A GPS with `motion = true` (off by default) says `moving` from the receiver's speed, with two thresholds and hold
-   times. It needs no position. Without a fix or a speed nothing changes.
-2. The node tells every sensor. The radio takes the `mobile` table of its own block in `edge.toml` (bands, period,
+   times. It needs no position. A short gap changes nothing; after `lost_after_s` without a speed it counts as
+   standing, so that a lost fix or a failed GPS cannot leave the node on the road for good.
+2. The node tells every sensor that runs inside it; plugin sensors are not told. The radio takes the `mobile` table of its own block in `edge.toml` (bands, period,
    gain). No sensor is stopped or swapped, and the server cannot set the table. Swapping prepared sensors (ADR-0031)
    was not used: a bad driver setting would then restart the node into it again every time it moved.
 3. Radio readings taken while moving carry `moving`, and the baseline leaves them out.
-4. `moving` is not in the event lists that viewers get.
+4. `moving` is not in the event lists that viewers get. They can still infer it from band names and timing.
 
 **Consequences.** A server older than this refuses events with `moving`, so it is updated first. When a box stops, it
-counts as moving for `still_after_s` more; when it starts, the first seconds count as standing.
+counts as moving for `still_after_s` more; when it starts, and until there is a fix, it counts as standing, so the
+first readings of a journey can reach the baseline.
 
 **Cost of reversing.** Low: drop the key, the setting and the table. Schema stays 1.

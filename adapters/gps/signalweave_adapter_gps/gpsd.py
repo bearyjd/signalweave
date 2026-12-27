@@ -38,25 +38,39 @@ def tells_motion(config: dict) -> bool:
 
 class Motion:
     """Moving or standing, from the speed that a receiver with a fix reports. A change needs the new state to hold for
-    a while, so that a red light is not the end of a journey and one stray speed is not the start of one. Without a
-    speed nothing changes. None until there is enough to say."""
+    a while, so that a red light is not the end of a journey and one stray speed is not the start of one. A short time
+    without a speed changes nothing; after `lost_after_s` without one it no longer counts as moving, so that a car that
+    lost its fix in a garage, or a GPS that failed, does not stay on the road for good. None until there is enough to
+    say."""
+
+    GAP_S = 30.0  # reports further apart than this do not add up to a state that held
 
     def __init__(self, config: dict):
         self.fast = float(config.get("moving_speed_mps", 2.5))  # about 9 km/h: more than walking, or than GPS noise
         self.slow = float(config.get("still_speed_mps", 1.0))
         self.moving_after_s = float(config.get("moving_after_s", 20))
         self.still_after_s = float(config.get("still_after_s", 180))
-        if not 0 < self.slow <= self.fast or self.moving_after_s < 0 or self.still_after_s < 0:
+        self.lost_after_s = float(config.get("lost_after_s", 300))
+        if (not 0 < self.slow <= self.fast or self.moving_after_s < 0 or self.still_after_s < 0
+                or self.lost_after_s <= 0):
             raise ValueError("motion needs 0 < still_speed_mps <= moving_speed_mps and no negative times")
         self.moving: bool | None = None
         self._since: datetime | None = None  # since when the speed has spoken for the other state
         self._toward: bool | None = None
+        self._heard: datetime | None = None  # the last speed
+
+    def expire(self, now: datetime) -> None:
+        if self.moving and self._heard and not 0 <= (now - self._heard).total_seconds() < self.lost_after_s:
+            self.moving, self._toward = False, None
 
     def see(self, speed: object, now: datetime) -> bool:
         """True if the state changed with this report."""
         if isinstance(speed, bool) or not isinstance(speed, (int, float)):
             self._toward = None
             return False
+        if self._heard and not 0 <= (now - self._heard).total_seconds() <= self.GAP_S:
+            self._toward = None
+        self._heard = now
         toward = True if speed >= self.fast else False if speed < self.slow else None
         if toward is None or toward == self.moving:
             self._toward = None
@@ -73,7 +87,7 @@ class GpsdGps(SensorAdapter):
     """config: host, port, period_s (min seconds between events), stale_after_s, retry_s (wait after a failed
     connect), position (false: latitude and longitude are left out, and only fix, time quality and satellites are sent),
     motion (true: say whether the receiver moves, from its speed; needs no position; moving_speed_mps, still_speed_mps,
-    moving_after_s, still_after_s).
+    moving_after_s, still_after_s, lost_after_s).
     Connecting happens in a worker thread, so that an unreachable gpsd never holds up `poll`."""
 
     adapter_name = "gpsd"
@@ -82,7 +96,6 @@ class GpsdGps(SensorAdapter):
         super().__init__(*a, **kw)
         self._sends_position = sends_position(self.config)
         self._motion = Motion(self.config) if tells_motion(self.config) else None
-        self._changed = False  # moving or standing since the last event
         self._sock: socket.socket | None = None
         self._attempt: dict | None = None  # {"thread", "sock", "error", "cancel"} of a connect in progress
         self._failed_at: datetime | None = None  # the last failed connect
@@ -108,7 +121,7 @@ class GpsdGps(SensorAdapter):
         self._failed_at, self._connect_error = None, None
         self._close()
         if self._motion:  # switched off, it says nothing
-            self._motion, self._changed, self.moving = Motion(self.config), False, None
+            self._motion, self.moving = Motion(self.config), None
         super().stop()
 
     def _close(self) -> None:
@@ -186,13 +199,16 @@ class GpsdGps(SensorAdapter):
             if self._motion:
                 fix = msg.get("mode", 0) in (2, 3) and "time" in msg
                 if self._motion.see(msg.get("speed") if fix else None, now):
-                    self.moving, self._changed = self._motion.moving, True
+                    self.moving = self._motion.moving
         elif cls == "SKY" and "uSat" in msg:
             self._satellites = msg["uSat"]
         elif cls == "PPS" and {"real_sec", "real_nsec", "clock_sec", "clock_nsec"} <= msg.keys():
             self._pps = msg
 
     def poll(self, now: datetime):
+        if self._motion:  # first: also when gpsd cannot be reached, a lost receiver must not count as moving for good
+            self._motion.expire(now)
+            self.moving = self._motion.moving
         if self._sock is None:
             self._connect(now)
             if self._sock is None:  # still connecting
@@ -205,9 +221,9 @@ class GpsdGps(SensorAdapter):
             self._close()
             raise TimeoutError(Reason(f"no position report from gpsd for over {stale_after:g}s"))
         period = float(self.config.get("period_s", 60))
-        if self._tpv is None or not self._changed and seconds_since(now, self._last_emit) < period:
+        if self._tpv is None or seconds_since(now, self._last_emit) < period:
             return []
-        self._last_emit, self._changed = now, False
+        self._last_emit = now
         self.health.events_emitted += 1
         return [self._event(self._tpv, now)]
 

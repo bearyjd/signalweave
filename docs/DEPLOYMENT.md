@@ -1073,8 +1073,11 @@ bands = [{ name = "ism_915", center_hz = 915e6, sample_rate = 2e6 }]
 mobile = { period_s = 10, bands = [{ name = "ism_433", center_hz = 433.92e6, sample_rate = 2e6 }] }   # also gain_db
 ```
 
-Update the server before the node: an older server refuses events that carry `moving`. Without a fix, the node stays as
-it was. Readings from the road are left out of the "louder than usual" comparison. Camera counts are not changed.
+Update the server before the node: an older server refuses events that carry `moving`. A short time without a fix
+changes nothing; after `lost_after_s` (300) without one, as in a garage or with a GPS that failed, the node stands again.
+It also stands until it has had a fix, which after a cold start can take minutes: **readings from the start of a journey
+go into the "louder than usual" comparison as if they were from home.** Marked readings are left out of it. Camera
+counts are not changed. Only the built-in GPS and radio sensors take part, not plugin sensors.
 
 A live camera (device index, `/dev/` path or `rtsp://` URL) is detected and tracked on a thread of its own, at the
 camera's rate and at most `max_fps` times a second (default 8; costs in docs/HARDWARE.md); each tick only collects the finished events, stamped
