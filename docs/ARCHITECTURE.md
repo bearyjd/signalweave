@@ -2673,3 +2673,18 @@ the energy it sends, with the antenna close to it.
 so. A server older than this refuses `rf.sweep`.
 
 **Cost of reversing.** Low: drop the table, the event type, the route and the card. Schema stays 1.
+
+### ADR-0049: The timeline sets known things side by side and judges none
+
+**Status:** accepted 2026-12-27, experimental. **Context.** To see whether something recurs, a person needs movement,
+radio levels, counts and their own devices over the same time.
+
+**Decision.**
+1. `GET /api/timeline` reads stored events and camera coverage into 96 cells. Nothing new is stored.
+2. A cell that nothing is known of is not drawn as quiet, standing or away.
+3. No row is derived from another and nothing is scored. Anything unregistered is not on it (ADR-0045 item 3).
+4. Operators and admins only, not accounts limited to places. No coordinates.
+
+**Consequences.** Its coarse cells show that things happened in the same quarter hour, not that they belong together.
+
+**Cost of reversing.** Low: a route and a tab.

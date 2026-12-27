@@ -1052,6 +1052,14 @@ type = "presence"
 id = "lan"
 enrollments = "/data/enrollments.json" # python -m signalweave_adapter_env.presence enroll ...
 ```
+### Timeline (experimental)
+The Timeline tab (operators and admins) shows one period, 6 hours, 24 hours or 7 days, in 96 equal cells (ADR-0049):
+whether a node with a GPS moved, the loudest reading of each radio band (shaded against that band only), the visits each
+camera zone counted, and whether your registered devices were there. A hatched cell means that the camera was not
+watching or that this is not known, an empty one that nothing is known. Neither means that nothing happened. Radio
+readings are kept 7 days, so a longer past has none. Two things in the same cell are not thereby connected: the page
+draws them side by side and judges nothing. Tried with made-up data only.
+
 ### A node in a car (experimental)
 The GPS can tell that the node moves, and the radio can use other settings then (ADR-0046). Tried with made-up data only:
 not with a receiver on the road.
