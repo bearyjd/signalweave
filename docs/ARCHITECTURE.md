@@ -2579,14 +2579,18 @@ ADR-0028 and the owner's limits hold unchanged; this says only what mail adds.
 3. *STARTTLS, TLS from the start, or none.* Verified by name with the public authorities and the site's `ca.crt`, no
    switch to skip it. A password only with TLS, never a fall back. Ports 25, 465, 587 and from 1024.
 4. *No 2 minute wait.* The wait of ADR-0028 is for a receiver that answers "OK" and drops; a mail server says with a
-   code that it cannot take a mail. A greylisting or starting server is retried like any failure.
+   code that it cannot take a mail. A mail that the server did not take for anybody, also because it greylists or is
+   starting, is retried like any failure. One that it took for some recipients is not (item 7).
 5. *The mail:* fixed subject (no zone on a lock screen), the text format's words, no recipient in any header,
    `Auto-Submitted`, the same `Message-ID` for a repeat. *(Owner may want the content in the subject, or a named To.)*
 6. *Recipients are not restricted to a domain.* The limit "only the site's own network" is on the server that core
    connects to. What that server relays is outside what core can know. The page, the guide and T35 say so.
    *(Owner may want an allowed list of domains, or only one.)*
-7. *A server that refuses some recipients* but takes the mail counts as delivered, with the number shown: a retry would
-   send it again to the others. All refused is a failure.
+7. *A server that refuses some recipients* but takes the mail counts as delivered: a retry would send it again to the
+   others, and there are no retries for each recipient. **A refused one does not get that alert, also when the refusal
+   was temporary (a 4xx code, as greylisting gives for each recipient), and there is no advisory**, however often it is
+   refused. Only the line under "Send alerts by mail" says how many were refused at the last mail. All refused is a
+   failure: retried, and after 3 an advisory.
 8. *Another server or port, or another list of recipients, begins afresh:* nothing from before goes to a new reader.
    Another password, user name, sender or security does not, so that a corrected password brings what waited.
 9. *Going back* to a version without mail loses nothing: the rows `alert_mail*` of `settings` are not read by it, the

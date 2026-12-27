@@ -332,7 +332,7 @@ const DELIVERY_REASONS = {
   status: "the receiver refused the message",
 };
 function deliveryText(d) {
-  if (!d.configured) return `No alert is sent anywhere.${me.role === "admin" ? "" : " An admin can set an address."}`;
+  if (!d.configured) return `No alert is sent to an address.${me.role === "admin" ? "" : " An admin can set an address."}`;
   const state = d.enabled ? `Alerts of the chosen rules are sent to ${d.receiver}.`
     : d.paused ? `Paused, because this server was restored from a backup: nothing is sent to ${d.receiver} until an admin switches it on again.`
       : `Switched off: nothing is sent to ${d.receiver}.`;
@@ -490,7 +490,7 @@ function setUpAlerts() {  // called once by app.js
   $("#deliveryform").oninput = () => { deliveryDraft ??= deliveryFilled; };
   $("#deliverytest").onclick = (ev) => deliveryChange("/api/alerts/delivery/test", { method: "POST" }, ev.currentTarget);
   $("#deliveryremove").onclick = (ev) => {
-    if (!confirm("Remove the address? Nothing is sent any more, and which rules were chosen is forgotten.")) return;
+    if (!confirm("Remove the address? Nothing is sent to it any more, and which rules were chosen is forgotten.")) return;
     deliveryChange("/api/alerts/delivery", { method: "DELETE" }, ev.currentTarget);
   };
   setUpMail();

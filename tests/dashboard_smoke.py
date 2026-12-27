@@ -1045,7 +1045,7 @@ def delivery_settings(page) -> None:
         not_run("sending alerts: the settings", "this server has an address already")
         return
     state = page.locator("#deliverystate")
-    expect(state).to_contain_text("No alert is sent anywhere", timeout=15000)
+    expect(state).to_contain_text("No alert is sent to an address", timeout=15000)
     check("sending alerts: without an address there is nothing to choose, test or remove",
           page.locator("#deliveryrules label").count() == 0 and page.locator("#deliverytest").is_hidden()
           and page.locator("#deliveryremove").is_hidden())
@@ -1082,7 +1082,7 @@ def delivery_settings(page) -> None:
           and "cleared" in page.inner_text("#deliverymsg"), page.inner_text("#deliverymsg"))
     page.once("dialog", lambda d: d.accept())
     page.click("#deliveryremove")
-    expect(state).to_contain_text("No alert is sent anywhere")
+    expect(state).to_contain_text("No alert is sent to an address")
     check("sending alerts: the address can be removed", not answers(page, "/api/alerts/delivery")["configured"])
 
 

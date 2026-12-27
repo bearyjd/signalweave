@@ -87,12 +87,16 @@ decide that knowingly.
   `ca.crt`. There is no switch to skip the check, and no way back to clear text if the server offers no STARTTLS.
   With **None**, others on the network can read the mails and addresses.
 - The password is not shown again. Another server, port, security or user name needs it again. It is in the database and its
-  backups. A sign-in by app password or plain password works; sign-in with OAuth does not.
+  backups. Sign-in is by user name and password (also an app password), not by OAuth, and was **tried only against the
+  stand-in of the tests**, never with a real mail server.
 - Another server or recipient list begins afresh: what was waiting is not mailed to it.
 - The mail has the subject "SignalWeave alert", the text of the [text format](#what-a-message-holds), and no recipient in its
   headers ("undisclosed recipients"), so a filter that looks at To: will not match; filter by sender or subject.
 - [When something is sent](#when-something-is-sent) holds for mail too, except the 2 minute wait, which mail has not.
-- If the server refuses some recipients, the others get the mail and the page says how many did not.
+- **If the server refuses some recipients and takes the mail for others, the refused ones never get that alert**, also
+  if the refusal was only for the moment (a 4xx answer, as greylisting gives). It is not sent to them again, and nothing
+  appears under **Worth a look**: only the line on this part of the page says how many were refused at the last mail.
+  Set the mail server to accept these recipients from SignalWeave. If it refuses all of them, core tries again.
 - A version of SignalWeave without mail ignores these settings and mails nothing. After the upgrade back, what arrived in the
   last 24 hours and is due is mailed. A restore with `server_upkeep.py` of this version pauses mail; **a restore with an older
   version does not**, so switch mail off first if a copy of the database is to run elsewhere.

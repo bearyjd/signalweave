@@ -36,7 +36,7 @@ function mailText(d) {
   if (r.reason !== null) {
     return `${state} The last ${what} failed at ${when(r.at)}: ${MAIL_REASONS[r.reason] ?? r.reason}${r.reason === "status" && r.status ? ` (status ${r.status})` : ""}.`;
   }
-  return `${state} The mail server took the last ${what} at ${when(r.at)}.${r.refused ? ` It refused ${r.refused} of the recipients, who did not get it.` : ""}`;
+  return `${state} The mail server took the last ${what} at ${when(r.at)}.${r.refused ? ` It refused ${r.refused} of the recipients: they did not get it, and it is not sent to them again.` : ""}`;
 }
 async function loadMail() {
   const n = ++mailGen;

@@ -75,6 +75,8 @@ def check_server(host: Any, port: Any) -> str:
     host = (host[1:-1] if host.startswith("[") and host.endswith("]") else host).lower()
     if ":" in host:
         try:
+            if "%" in host:  # ipaddress takes any text of any length as the scope after it
+                raise ValueError
             ipaddress.IPv6Address(host)
         except ValueError:
             raise ValueError("the mail server needs a name or an IP address, without a port") from None
@@ -91,6 +93,11 @@ def check_server(host: Any, port: Any) -> str:
             raise ValueError("the mail server must be on the site's own network (10.x, 172.16 to 172.31, 192.168.x or "
                              "fc00::/7)")
     return host
+
+
+def _version(conf: dict[str, Any]) -> str:
+    """What a form must have seen to be saved: also switched on or off, so that an older one does not switch it back."""
+    return f"{conf['on']}.{int(conf['enabled'])}"
 
 
 def shown(conf: dict[str, Any]) -> str:
@@ -129,6 +136,8 @@ class _Bounded:
         self.client.left -= len(line)
         if self.client.left < 0:
             raise ValueError("the answer is too long")
+        if line and len(line) < size and not line.endswith(b"\n"):  # smtplib would take "250" of a cut answer
+            raise ConnectionError("the answer was cut off")
         return line
 
     def close(self) -> None:
@@ -230,10 +239,11 @@ def send_mail(conf: dict[str, Any], make: Callable[[], bytes | None], *, cafile:
             phase = "tls"
             client.starttls(context=context)  # a server that does not offer it gets no mail
             client.ehlo_or_helo_if_needed()
+        # never in clear text when TLS was chosen or there is a password, whatever smtplib did or is stored
+        if (security != "none" or conf["user"]) and not isinstance(client.sock, ssl.SSLSocket):
+            return "tls", None
         if conf["user"]:
             phase = "login"
-            if not isinstance(client.sock, ssl.SSLSocket):  # never in clear text, whatever is stored
-                return "tls", None
             client.login(conf["user"], conf["password"])
         phase = "mail"
         making = True
@@ -282,7 +292,7 @@ class MailSettings(delivery.Settings):
         waits = bool(test) and timedelta() <= wall - parse_ts(test["at"]) < delivery.TEST_WAITS
         report = {"configured": True, "server": shown(conf), "security": conf["security"],
                   "password": bool(conf["password"]), "count": len(conf["recipients"]), "enabled": conf["enabled"],
-                  "paused": conf.get("paused", False), "version": conf["on"],
+                  "paused": conf.get("paused", False), "version": _version(conf),
                   "rules": [i for i in rules if i in conf["rules"]], "result": state.get("result"),
                   "failures": state.get("failures", 0), "testing": waits,
                   "cannot": [i for i, r in rules.items() if not delivery.sendable(r)]}
@@ -318,7 +328,7 @@ class MailSettings(delivery.Settings):
             raise ValueError("enabled must be true or false")
 
         def change(old: dict | None) -> tuple[dict, str, dict] | None:
-            if given["version"] != (old and old["on"]):
+            if given["version"] != (old and _version(old)):
                 raise Changed
             server = {"host": host, "port": given["port"], "security": security, "user": user}
             kept = old is not None and all(old[k] == v for k, v in server.items())
@@ -326,10 +336,12 @@ class MailSettings(delivery.Settings):
             if user and not secret:
                 raise ValueError("enter the password: none is kept for this server, port, security and user name")
             moved = old is None or (old["host"], old["port"]) != (host, given["port"])
+            others = old is not None and set(old["recipients"]) != set(recipients)
             conf = {**server, "password": secret, "sender": given["sender"], "recipients": recipients,
                     "enabled": given["enabled"], "rules": {} if old is None else old["rules"],
                     "on": "" if old is None else old["on"], "quiet": [] if old is None else old.get("quiet", [])}
-            if moved or old["recipients"] != recipients or conf["enabled"] and not old["enabled"]:
+            again = old is not None and conf["enabled"] and not old["enabled"]
+            if moved or others or again:
                 conf["on"] = secrets.token_hex(8)  # begins afresh: nothing from before is sent
                 conf["rules"] = dict.fromkeys(conf["rules"], AlertRules(self.core).delivery_start(wall))
                 delivery._store(self.core, self.TEST, None)
@@ -337,11 +349,14 @@ class MailSettings(delivery.Settings):
                 conf["paused"] = True
             if conf == old:
                 return None
-            if moved:
+            # what was said of the last attempt belongs to the server and the readers of then. A failure from before
+            # it was switched off goes too: nothing may be left to try, and its warning would stand for good
+            if moved or others or again and (delivery._load(self.core, self.STATE) or {}).get("failures"):
                 delivery._store(self.core, self.STATE, None)
             return conf, "alert.mail_changed", {
                 "by": actor, **self._where(conf), "security": security, "enabled": conf["enabled"],
-                "server_changed": moved, "password": bool(secret), "recipients": len(recipients)}
+                "server_changed": moved, "password": bool(secret), "recipients": len(recipients),
+                "recipients_changed": old is None or others}
 
         self._change(wall, change)
 

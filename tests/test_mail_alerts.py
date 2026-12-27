@@ -23,7 +23,7 @@ import pytest
 from signalweave_core import CoreService, advisories, delivery, maildelivery
 from signalweave_core.alertrules import MAIL_KEY, MAIL_STATE_KEY, AlertRules
 from signalweave_core.maildelivery import MailSender, MailSettings, compose, is_address, send_mail
-from test_alert_delivery import CAR, NOW, RULE, SECRET, SYSTEM, Settings, Site, save
+from test_alert_delivery import CAR, NOW, RULE, SECRET, SYSTEM, Settings, Site, lock_after_sending, save
 
 SENDER = "signalweave@site.lan"
 TO = ["guard@site.lan", "owner.private@example.org"]
@@ -50,9 +50,10 @@ class Mailbox:
     """A small SMTP server. `refuse`: command or recipient -> the reply instead of the good one."""
 
     def __init__(self, cert=None, *, tls=False, starttls=False, auth="PLAIN LOGIN", refuse=None, drip=0.0,
-                 endless=False, silent=False):
+                 endless=False, silent=False, cut=None):
         self.cert, self.tls, self.starttls, self.auth = cert, tls, starttls, auth
         self.refuse, self.drip, self.endless, self.silent = refuse or {}, drip, endless, silent
+        self.cut = cut  # this answer ends after its code, and so does the connection
         self.said, self.mails, self.clear = [], [], []  # commands; (from, to, bytes); commands before TLS
         self.server = socket.create_server(("127.0.0.1", 0))
         self.port = self.server.getsockname()[1]
@@ -85,6 +86,12 @@ class Mailbox:
                     c.sendall(part)
                     time.sleep(self.drip)
 
+            def answer(at, good):
+                if self.cut == at:
+                    c.sendall(good[:3].encode())
+                    raise OSError("cut")
+                reply(good)
+
             def line():
                 got = f.readline().decode("latin-1").rstrip("\r\n")
                 if not got:
@@ -99,7 +106,7 @@ class Mailbox:
                 return
             while self.endless:
                 c.sendall(b"220-and more\r\n" * 100)
-            reply(self.refuse.get("greeting", "220 mail.lan ready"))
+            answer("greeting", self.refuse.get("greeting", "220 mail.lan ready"))
             sender, to = None, []
             while True:
                 got = line()
@@ -118,7 +125,7 @@ class Mailbox:
                     self.sign_in(got, reply, line)
                 elif verb == "MAIL":
                     sender, to = got.split("<")[1].split(">")[0], []
-                    reply("250 ok")
+                    answer("MAIL", "250 ok")
                 elif verb == "RCPT":
                     name = got.split("<")[1].split(">")[0]
                     if name in self.refuse:
@@ -134,7 +141,7 @@ class Mailbox:
                             raise OSError("gone")
                         data += part[1:] if part.startswith(b".") else part
                     self.mails.append((sender, to, data))
-                    reply(self.refuse.get("end of data", "250 taken"))
+                    answer("end of data", self.refuse.get("end of data", "250 taken"))
                 elif verb == "QUIT":
                     reply("221 bye")
                     return
@@ -236,7 +243,8 @@ def test_nothing_personal_or_secret_is_told_or_audited(core):
         assert personal not in logged and personal not in told
     assert PASSWORD not in json.dumps(admin)
     assert json.loads(audit[0][1]) == {"by": "root", "server": "192.168.1.30:587", "security": "starttls",
-                                       "enabled": True, "server_changed": True, "password": True, "recipients": 2}
+                                       "enabled": True, "server_changed": True, "password": True, "recipients": 2,
+                                       "recipients_changed": True}
     assert not core.db.execute("SELECT 1 FROM settings WHERE key LIKE 'alert_mail%'").fetchone()
 
 
@@ -694,7 +702,7 @@ def test_the_edges_of_what_may_be_named(core):
     assert len(longest) == 254 and is_address(longest) and not is_address(longest + "d")
     s = MailSettings(core)
     keep(s, recipients=[f"a{i}@b" for i in range(10)])
-    assert s.report(NOW)["count"] == 10 and len(s.report(NOW)["version"]) == 16 and s.report(NOW)["failures"] == 0
+    assert s.report(NOW)["count"] == 10 and len(s.report(NOW)["version"]) == 18 and s.report(NOW)["failures"] == 0
     assert re.fullmatch(r"<[0-9a-f]{32}@signalweave\.invalid>", parsed(BODY)["Message-ID"])
     assert MailSender(lambda: core, delivery.ZoneInfo("UTC"))._receiver(conf(2525)) == ("127.0.0.1", 2525)
 
@@ -717,7 +725,9 @@ def test_the_report_of_a_test_and_of_rules_and_what_a_change_clears(core):
     keep(s, password="other")  # the same server: what was known of it stays
     assert s.report(NOW)["failures"] == 4
     keep(s, password="other", recipients=["new@site.lan"])
-    assert s.report(NOW)["testing"] is False and s.report(NOW)["failures"] == 4  # the test was for the old readers
+    assert s.report(NOW)["testing"] is False and s.report(NOW)["failures"] == 0  # both were of the old readers
+    delivery._store(core, MAIL_STATE_KEY, {"failures": 4, "result": {"reason": "login", "status": 535}})
+    core.db.commit()
     keep(s, host="192.168.1.99", recipients=["new@site.lan"])
     assert s.report(NOW)["failures"] == 0 and s.report(NOW)["result"] is None
 
@@ -730,6 +740,10 @@ def test_the_answers_of_a_server_are_bounded():
     with pytest.raises(ValueError):
         bounded.readline(10)
     assert maildelivery.MAX_ANSWER == 65536
+    Left.left = 99
+    assert maildelivery._Bounded(io.BytesIO(b"abc"), Left).readline(3) == b"abc"  # too long: smtplib says so
+    with pytest.raises(ConnectionError):
+        maildelivery._Bounded(io.BytesIO(b"ab"), Left).readline(3)  # cut off
 
 
 @pytest.mark.parametrize("error, phase, result", [
@@ -795,3 +809,95 @@ def test_the_thread_that_core_starts_sends_a_test(tmp_path, loopback, monkeypatc
     stop.set()
     assert len(box.mails) == 1 and s.report(now)["result"]["reason"] is None
     c.close()
+
+
+@pytest.mark.parametrize("cut", ["greeting", "MAIL", "end of data"])
+def test_an_answer_that_is_cut_off_is_no_answer(loopback, cut):
+    box = Mailbox(cut=cut)
+    assert send_mail(conf(box.port), lambda: BODY) == ("connection", None)
+
+
+@pytest.mark.parametrize("change", ["recipients", "off and on"])
+def test_a_failure_does_not_stay_when_nothing_is_left_to_try(site, change):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    site.answer = ("recipients", 550)
+    for _ in range(3):
+        site.after(minutes=11)
+    assert maildelivery.failing(site.core) is not None
+    if change == "recipients":
+        keep(site.settings, site.now, recipients=["new@site.lan"])
+    else:
+        keep(site.settings, site.now, enabled=False)
+        keep(site.settings, site.now)
+    report = site.settings.report(site.now)
+    assert report["result"] is None and report["failures"] == 0 and maildelivery.failing(site.core) is None
+    assert site.after(minutes=30) == [] and maildelivery.failing(site.core) is None
+
+
+def test_refused_recipients_of_the_old_list_are_not_told_of_the_new(site):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    site.answer = (None, 250, {"refused": 1})
+    site.after(seconds=15)
+    keep(site.settings, site.now, recipients=list(reversed(TO)))  # the same readers
+    assert site.settings.report(site.now)["result"]["refused"] == 1
+    keep(site.settings, site.now, recipients=["new@site.lan"])
+    assert site.settings.report(site.now)["result"] is None
+
+
+def test_a_success_that_could_not_be_stored_ends_the_warning_later(site, monkeypatch):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    site.answer = ("connection", None)
+    for _ in range(3):
+        site.after(minutes=11)
+    assert maildelivery.failing(site.core) is not None
+    site.answer = (None, 250)
+    lock_after_sending(site, monkeypatch)
+    assert site.after(minutes=11) == [] and maildelivery.failing(site.core) is None
+    assert site.settings.report(site.now)["result"]["reason"] is None
+
+
+def test_the_audit_log_says_that_recipients_changed_and_not_who(core):
+    s = MailSettings(core)
+    keep(s, recipients=["a@site.lan", "b@site.lan"])
+    keep(s, recipients=["a@site.lan", "x@evil.example"])
+    keep(s, recipients=["x@evil.example", "a@site.lan"], sender="y@site.lan")
+    logged = [r[0] for r in core.db.execute("SELECT detail FROM audit WHERE kind='alert.mail_changed' ORDER BY id")]
+    assert [json.loads(d)["recipients_changed"] for d in logged] == [True, True, False]
+    assert "evil" not in "".join(logged) and "@" not in "".join(logged)
+
+
+@pytest.mark.parametrize("host", ["fd00::1%eth0", "fd00::1%x\r\nsecond line", "[fd00::1%" + "a" * 100000 + "]"])
+def test_no_text_is_taken_with_an_ipv6_address(core, host):
+    with pytest.raises(ValueError):
+        MailSettings(core).save(given(host=host), NOW, "root")
+    assert MailSettings(core).report(NOW) == {"configured": False}
+
+
+def test_an_older_form_does_not_switch_mail_back_on(core):
+    s = MailSettings(core)
+    keep(s)
+    seen = s.report(NOW)["version"]
+    keep(s, enabled=False)
+    with pytest.raises(delivery.Changed):
+        s.save(given(version=seen), NOW, "root")
+    assert s.report(NOW)["enabled"] is False
+
+
+@pytest.mark.parametrize("user", ["u", ""])
+@pytest.mark.parametrize("security", ["starttls", "tls"])
+def test_nothing_is_sent_or_signed_in_without_tls_whatever_smtplib_does(loopback, as_mail_lan, cert, monkeypatch,
+                                                                        security, user):
+    """As if the library went on in clear text after STARTTLS failed, or the wrapping of TLS did nothing."""
+    monkeypatch.setattr(maildelivery._Client, "starttls", lambda self, **_k: (454, b"no"))
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket",
+                        lambda self, sock, **kw: sock if not kw.get("server_side") else pytest.fail("not here"))
+    box = Mailbox()
+    there = conf(box.port, host="mail.lan", security=security, user=user, password=PASSWORD if user else "")
+    assert send_mail(there, lambda: BODY, cafile=cert[0]) == ("tls", None)
+    assert not box.mails and not any(s.upper().startswith(("AUTH", "MAIL")) for s in box.said)

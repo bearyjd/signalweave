@@ -160,9 +160,9 @@ def disk_low(free: int | None, warn: int) -> list[dict[str, Any]]:
     return [_item(None, "disk_low", DISK_TEXT.format(free=free // 1_000_000), DISK_FIX)]
 
 
-DELIVERY_TEXT = "Alerts are not being delivered: the last {count} attempts failed, because {reason}."
+DELIVERY_TEXT = "Alerts to the address are not being delivered: the last {count} attempts failed, because {reason}."
 DELIVERY_FIX = ("Check that the receiver runs and that its address still holds. An admin can send a test under Saved "
-                "alerts. Until it works, alerts are only on this dashboard.")
+                "alerts. Until it works, no alert reaches that address.")
 
 
 def alert_delivery(failed: tuple[int, str] | None) -> list[dict[str, Any]]:

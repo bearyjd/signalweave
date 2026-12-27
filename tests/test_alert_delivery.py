@@ -1264,7 +1264,7 @@ def test_a_store_that_takes_nothing_does_not_hold_up_an_alert_that_waited(site, 
         site.after(seconds=5)
     assert len(site.sent) == count + 1
     monkeypatch.setattr(delivery, "_store", real)
-    assert site.after(seconds=60) == [] and site.settings.report(site.now)["failures"] == 1
+    assert site.after(seconds=60) == [] and site.settings.report(site.now)["failures"] == 0  # the success, stored late
     site.now += timedelta(hours=2)
     site.store(**CAR)
     assert len(site.after(seconds=15)) == 1 and site.settings.report(site.now)["failures"] == 0
@@ -1316,6 +1316,56 @@ def test_a_result_that_cannot_be_stored_does_not_send_again(site, monkeypatch):
         assert len(site.sent) == 1
     site.sender._drop()
     assert site.after(minutes=5) == []
+
+
+def lock_after_sending(site, monkeypatch):
+    """What is due goes out, the store takes nothing right after it, and core's thread goes on as `run` does."""
+    def locked(*_a):
+        raise sqlite3.OperationalError("database is locked")
+    count = len(site.sent)
+    send = site.sender._send
+
+    def sends_then_locks(conf, make):
+        result = send(conf, make)
+        monkeypatch.setattr(type(site.sender.core.storage), "begin_write", locked)
+        return result
+    with monkeypatch.context() as m:
+        m.setattr(site.sender, "_send", sends_then_locks)
+        site.now += timedelta(minutes=11)
+        with pytest.raises(sqlite3.OperationalError):
+            site.sender.tick()
+    assert len(site.sent) == count + 1
+    monkeypatch.undo()
+    site.sender._drop()
+
+
+def test_a_success_that_could_not_be_stored_ends_the_warning_later(site, monkeypatch):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    site.answer = ("status", 500)
+    for _ in range(3):
+        site.after(minutes=11)
+    assert delivery.failing(site.core) is not None
+    site.answer = (None, 200)
+    lock_after_sending(site, monkeypatch)
+    assert site.after(minutes=11) == [] and delivery.failing(site.core) is None
+    assert site.settings.report(site.now)["result"]["reason"] is None
+
+
+@pytest.mark.parametrize("new_address", [False, True])
+def test_a_failure_that_could_not_be_stored_is_stored_later_unless_it_was_for_another_address(site, monkeypatch,
+                                                                                              new_address):
+    site.use(RULE)
+    site.now += timedelta(minutes=1)
+    site.store(**CAR)
+    site.answer = ("status", 500)
+    lock_after_sending(site, monkeypatch)
+    assert site.settings.report(site.now)["failures"] == 0
+    if new_address:
+        save(site.settings, site.now, address="http://192.168.1.21/x")
+    site.after(seconds=5)
+    assert site.settings.report(site.now)["failures"] == (0 if new_address else 1)
 
 
 def test_the_thread_goes_on_after_a_failure_and_logs_no_secret(site, monkeypatch, caplog, logged):

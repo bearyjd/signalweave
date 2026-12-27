@@ -520,6 +520,7 @@ class Sender:
         self._last: tuple[dict, bool, list | None] | None = None  # (settings, whether problems are sent, quiet hours)
         self._fault_told = False
         self._tested: tuple[str, dict | None] | None = None  # the latest test and its result
+        self._unstored: tuple[str, dict, int] | None = None  # (`on`, result, failures) that the store did not take yet
 
     # -- the thread --------------------------------------------------------------------------------------
     def run(self, stop: threading.Event) -> None:
@@ -593,7 +594,7 @@ class Sender:
         if not conf["enabled"]:
             return
         self._marks = marks
-        if marks != stored.get("rules", {}):
+        if marks != stored.get("rules", {}) or self._unstored:
             self._record(conf, marks, None)
         elif self._kept_json() != stored.get("kept"):
             self._keep(conf, marks)
@@ -777,7 +778,10 @@ class Sender:
             self._unkept = True
 
     def _record(self, conf: dict, marks: dict | None, result: dict | None, test: str | None = None) -> None:
-        """Store it, unless the address or the switch was changed meanwhile."""
+        """Store it, unless the address or the switch was changed meanwhile. A result that the store does not take
+        is kept and stored with what comes next: else the warning of a failure would outlast the success."""
+        if result is not None:
+            self._unstored = conf["on"], result, self._failures
         with self.core.db:
             self.core.storage.begin_write("audit")
             if test and (_load(self.core, self.TEST) or {}).get("id") == test:
@@ -789,9 +793,10 @@ class Sender:
             if marks is not None:
                 there = {r["id"] for r in AlertRules(self.core).load()["rules"]}
                 state["rules"] = {i: m for i, m in marks.items() if i in there}
-            if result is not None:
-                state |= {"result": result, "failures": self._failures}
+            if self._unstored and self._unstored[0] == conf["on"]:
+                state |= {"result": self._unstored[1], "failures": self._unstored[2]}
             _store(self.core, self.STATE, state)
+        self._unstored = None
 
     def _say_fault(self) -> None:
         """One message while the store fails, from memory: nothing that was stored is in it."""
