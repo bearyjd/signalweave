@@ -523,7 +523,9 @@ class SpectrumAdapter(SensorAdapter):
             # the radio could stay at the sweep's gain
             raise ValueError("sweep needs gain_db in its table and for the usual bands")
         if "gain_db" in mobile and self.config.get("gain_db") is None:
-            raise ValueError("mobile.gain_db needs gain_db for the usual bands")
+            # not refused: a node that had this would not start after an update, and nothing of it would be watched
+            log.warning("%s: mobile.gain_db is ignored: it needs a gain_db for the usual bands as well", self.sensor_id)
+            self._mobile = {k: v for k, v in mobile.items() if k != "gain_db"}
         for band in [*self.bands, *mobile.get("bands", []), *sweep.get("bands", [])]:
             if not LABEL.fullmatch(str(band["name"])):
                 raise ValueError(f"band name {band['name']!r}: lower-case letters, digits, _ and - only")
@@ -668,7 +670,9 @@ class SpectrumAdapter(SensorAdapter):
             active = self._clock() - self._sweep_began < float(self._sweep.get("for_s", 1800))
         self._sweeping = False  # the settings of the usual bands, until decided otherwise
         home_s = float(self._now_set("period_s", 60))
-        if active and seconds_since(now, self._home_last) < home_s:
+        # never two usual rounds in a row: with a short usual period one would always be due, and nothing be searched
+        owed = self._home_last is not None and (self._swept is None or self._swept < self._home_last)
+        if active and self._home_last is not None and (owed or seconds_since(now, self._home_last) < home_s):
             self._sweeping = True
             if seconds_since(now, self._swept) < float(self._now_set("period_s", 60)):
                 return []
@@ -713,6 +717,8 @@ class SpectrumAdapter(SensorAdapter):
         self._measured = False
         if self._failing:
             self._last = when
+        else:
+            self._home_last = None  # the first failure is retried at once, also where that time gates the round
         self._failing = True
 
     def _publish(self, when: datetime, events: list, worst: int, error: Exception | None) -> list:
@@ -800,6 +806,10 @@ class SpectrumAdapter(SensorAdapter):
                 events.append(make_event(event_type="rf.spectrum", retention_category="short", metadata={
                     "band": band["name"], "center_hz": band["center_hz"], "span_hz": band["sample_rate"],
                     "bins_dbm": [round(float(v) + shift, 1) for v in db(grouped)]}, **common))
-        if failed and not events:
-            raise failed
-        return events, worst, failed
+        if failed:
+            if not events:
+                raise failed
+            # not a fault of the adapter: it would come and go with each usual round, only while searching, and so tell
+            # anybody who sees the sensor's health. The dashboard says that a band is missing (`band_count`).
+            log.warning("%s: a band of the sweep cannot be read (%s)", self.sensor_id, type(failed).__name__)
+        return events, worst, None

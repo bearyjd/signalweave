@@ -68,9 +68,10 @@ def test_a_sweep_goes_between_the_usual_rounds_and_ends_by_itself():
 def test_a_wall_clock_that_jumps_does_not_end_or_restart_a_sweep():
     a = radio(for_s=100)
     poll(a, 0)
-    a.seconds = 1
-    assert what(a.poll(at(100_000))) == USUAL  # due by the wall clock
+    assert what(poll(a, 1)) == SEARCHED
     a.seconds = 2
+    assert what(a.poll(at(100_000))) == USUAL  # due by the wall clock
+    a.seconds = 3
     assert what(a.poll(at(100_001))) == SEARCHED
 
 
@@ -112,10 +113,8 @@ def test_a_band_that_fails_does_not_stop_the_search_of_the_others():
     a = radio(source)
     a._open = lambda: source
     poll(a, 0)
-    with pytest.raises(OSError) as failed:
-        poll(a, 0.1)
-    assert what(failed.value.partial_events) == {("rf.sweep", "high")}
-    assert failed.value.partial_events[0].metadata["band_count"] == 2
+    events = poll(a, 0.1)  # no fault: health that came and went only while searching would tell of the search
+    assert what(events) == {("rf.sweep", "high")} and events[0].metadata["band_count"] == 2
 
 
 @pytest.mark.parametrize("sweep", [{"bands": []}, {"for_s": 0}, {"for_s": 7201}, {"period_s": "1"},
@@ -126,8 +125,7 @@ def test_a_bad_sweep_table_is_refused(sweep):
 
 
 @pytest.mark.parametrize("config", [{**CONFIG, "sweep": {"bands": SWEEP}},
-                                    {"source": "synthetic", "sweep": {"bands": SWEEP, "gain_db": 30}},
-                                    {"source": "synthetic", "mobile": {"gain_db": 30}}])
+                                    {"source": "synthetic", "sweep": {"bands": SWEEP, "gain_db": 30}}])
 def test_a_gain_that_would_be_automatic_is_refused(config):
     with pytest.raises(ValueError):
         SpectrumAdapter("s", "n", config)
@@ -177,7 +175,7 @@ def test_a_reading_that_was_late_or_stamped_ahead_is_not_taken_for_the_level_now
     core.close()
     rows = {r["node"]: r for r in server("operator").get("/api/sweep").json()["rows"] if r["band"] == "low"}
     assert set(rows) >= {"n", "late"}  # one row for each node: a far one does not stand in for a near one
-    assert rows["late"]["age_s"] >= 299 and rows["n"]["age_s"] < 30
+    assert rows["late"]["age_s"] >= 299 and rows["ahead"]["age_s"] >= 1799 and rows["n"]["age_s"] < 30
 
 
 def test_a_viewer_cannot_tell_that_there_was_a_sweep(server):
@@ -205,13 +203,40 @@ const row = (band, age_s, points, more) => ({ node: "n", sensor: "s", band, age_
 const t = (s) => `2026-01-05T12:00:${String(s).padStart(2, "0")}Z`;
 const data = { until: t(59), rows: [row("a", 1, [[t(50), -60], [t(54), -40], [t(58), -55]]),
   row("b", 90, [[t(1), -20]], { flags: ["overflow"] })] };
-const peaks = {};
+const peaks = {}, seen = {};
+sweepKeep(data, seen);
+const kept = sweepKeep({ until: "2026-01-05T12:20:59Z", rows: [] }, seen).rows.map((r) => [r.band, r.age_s]);
 const rows = sweepRows(data, peaks, { "n s a": -70, "n s b": -70 }, "");
 console.log(JSON.stringify([rows.map((r) => [r.power, r.stale, r.peak, r.above]), sweepQuietOf(data), sweepNotes(rows),
-  sweepRows(data, {}, {}, t(56)).map((r) => r.peak)]));'''
-    rows, quiet, notes, after_clear = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True,
-                                                               check=True).stdout)
+  sweepRows(data, {}, {}, t(56)).map((r) => r.peak), sweepNotes([]), kept]));'''
+    ran = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+    rows, quiet, notes, after_clear, nothing, kept = json.loads(ran.stdout)
     assert rows == [[-55, False, -40, 15], [-20, True, -20, None]]  # an old level is compared with nothing
     assert quiet == {"n s a": -55}  # the middle one, of current bands only
-    assert "1 of 3" in notes[0] and "doubtful" in notes[1]
+    assert "1 of 3" in notes[0] and "doubtful" in " ".join(notes)
     assert after_clear == [-55, None]
+    assert "NOTHING IS BEING SEARCHED" in nothing[0]
+    assert kept == [["a", 1201], ["b", 1290]]  # a silent radio stays, as silent, not vanished
+
+
+def test_a_short_usual_period_does_not_starve_the_sweep():
+    a = radio()
+    a.config["period_s"] = 1
+    kinds = [what(poll(a, n * 2.0)) for n in range(6)]
+    assert kinds == [USUAL, SEARCHED, USUAL, SEARCHED, USUAL, SEARCHED]
+
+
+def test_a_moving_gain_without_a_usual_one_is_ignored_and_the_radio_still_starts():
+    a = SpectrumAdapter("s", "n", {"source": "synthetic", "mobile": {"gain_db": 30, "period_s": 5}})
+    a.set_moving(True)
+    assert a._now_set("gain_db") is None and a._now_set("period_s") == 5
+
+
+def test_a_first_failure_is_retried_at_once_with_a_sweep_table():
+    source = Recording(dead=915e6)
+    a = radio(source, for_s=1)
+    a._open = lambda: source
+    with pytest.raises(OSError):
+        poll(a, 0)
+    with pytest.raises(OSError):
+        poll(a, 2)  # past the sweep, well before the usual period

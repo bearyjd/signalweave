@@ -1070,7 +1070,8 @@ type = "sdr"
 id = "rf"
 source = "soapy"
 bands = [{ name = "ism_915", center_hz = 915e6, sample_rate = 2e6 }]
-mobile = { period_s = 10, bands = [{ name = "ism_433", center_hz = 433.92e6, sample_rate = 2e6 }] }   # also gain_db
+mobile = { period_s = 10, bands = [{ name = "ism_433", center_hz = 433.92e6, sample_rate = 2e6 }] }   # also gain_db,
+                                                        # which needs a gain_db for the usual bands, else it is ignored
 ```
 
 Update the server before the node: an older server refuses events that carry `moving`. A short time without a fix

@@ -4,6 +4,7 @@
 
 const SWEEP_EVERY_MS = 2000, SWEEP_FRESH_S = 10, SWEEP_WAIT_MS = 5000;
 let sweepTimer = null, sweepRun = 0, sweepSince = "", sweepPeaks = {}, sweepQuiet = {}, sweepData = null;
+let sweepSeen = {}, sweepClearNext = false;  // every row shown so far: a radio that falls silent stays, as silent
 
 const sweepKey = (r) => `${r.node} ${r.sensor} ${r.band}`;
 
@@ -16,6 +17,16 @@ function sweepRows(data, peaks, quiet, since) {
     if (heard.length) peaks[key] = Math.max(peaks[key] ?? -Infinity, ...heard);
     return { ...r, key, power, stale, peak: peaks[key] ?? null, above: !stale && key in quiet ? power - quiet[key] : null };
   });
+}
+
+// The rows of this answer, and those shown before that it no longer has, as old as they have become.
+function sweepKeep(data, seen) {
+  const now = Date.parse(data.until), out = { ...data, rows: [...data.rows] };
+  for (const r of data.rows) seen[sweepKey(r)] = { row: r, at: now };
+  for (const [key, { row, at }] of Object.entries(seen)) {
+    if (!data.rows.some((r) => sweepKey(r) === key)) out.rows.push({ ...row, age_s: row.age_s + (now - at) / 1000 });
+  }
+  return out;
 }
 
 // The quiet level of each band that is being read now: the middle one of the last ten seconds, not one instant.
@@ -32,13 +43,14 @@ function sweepQuietOf(data) {
 
 // What to say under the meter, worst first.
 function sweepNotes(rows) {
-  if (!rows.length) return ["No sweep readings in the last 10 minutes. An admin starts a sweep by choosing the sweep setting of the radio under Admin."];
+  if (!rows.length) return ["NOTHING IS BEING SEARCHED: no sweep readings in the last 10 minutes. An admin starts a sweep by choosing the sweep setting of the radio under Admin; if it is chosen already, choose installed first. If a sweep was started just now and nothing comes, the radio is not delivering."];
   const notes = [], radios = {};
   for (const r of rows) (radios[`${r.node} ${r.sensor}`] ??= []).push(r);
   for (const [name, of] of Object.entries(radios)) {
     const read = of.filter((r) => !r.stale).length, asked = Math.max(...of.map((r) => r.band_count || 0));
-    if (read < asked) notes.push(`NOT ALL BANDS ARE BEING SEARCHED: ${read} of ${asked} of ${name} have a current reading.`);
+    if (read < Math.max(asked, of.length)) notes.push(`NOT ALL BANDS ARE BEING SEARCHED: ${read} of ${Math.max(asked, of.length)} of ${name} have a current reading.`);
   }
+  if (rows.some((r) => r.stale)) notes.push("NO READING can also mean that the sweep has ended, the radio has failed, or the clocks of the node and the server differ.");
   if (rows.some((r) => r.flags.includes("overflow") || r.flags.includes("rate_suspect")))
     notes.push("The radio reports lost or doubtful samples: levels may be wrong.");
   if (rows.some((r) => r.simulated)) notes.push("Some of these readings are SIMULATED: they say nothing about what is around you.");
@@ -57,13 +69,14 @@ function sweepBlank(note) {
 
 // Back to the start: at sign-out, so that nothing stays for the next person at this screen.
 function sweepForget() {
-  sweepStop(); sweepPeaks = {}; sweepQuiet = {}; sweepSince = "";
+  sweepStop(); sweepPeaks = {}; sweepQuiet = {}; sweepSince = ""; sweepSeen = {}; sweepClearNext = false;
   sweepBlank("");
 }
 
 function sweepClear() {
   sweepPeaks = {};
   if (sweepData) sweepSince = sweepData.until;  // what was heard before this is not a peak any more
+  else sweepClearNext = true;
 }
 
 function sweepSetQuiet() {
@@ -74,14 +87,15 @@ function sweepSetQuiet() {
     : "No current readings: no quiet reading was taken.";
 }
 
-function sweepDraw(data) {
-  sweepData = data;
+function sweepDraw(answer) {
+  if (sweepClearNext) { sweepSince = answer.until; sweepClearNext = false; }
+  const data = sweepData = sweepKeep(answer, sweepSeen);
   const rows = sweepRows(data, sweepPeaks, sweepQuiet, sweepSince);
   const several = new Set(rows.map((r) => `${r.node} ${r.sensor}`)).size > 1;
   $("#sweepbands").replaceChildren(...rows.map((r) => {
     const row = el("div", null, "sweeprow"), meter = el("meter"), name = coded("strong", "band", r.band);
     if (several) name.append(el("span", ` ${r.node} ${r.sensor}`, "muted"));
-    Object.assign(meter, { min: -100, max: 0, value: r.stale ? -100 : r.power });
+    Object.assign(meter, { min: -100, max: 0, value: r.stale ? -100 : r.power, hidden: r.stale });  // empty is not quiet
     meter.setAttribute("aria-label", r.stale ? `${r.band}: no current reading` : `${r.band}: ${Math.round(r.power)} dB`);
     row.append(name, meter,
       el("span", r.stale ? `NO READING for ${Math.round(r.age_s)} s` : `${Math.round(r.power)} dB, ${Math.round(r.age_s)} s ago`,
@@ -106,5 +120,5 @@ async function sweepPoll() {
 // Called each time the Radio page is drawn.
 function sweepShow() {
   $("#sweepcard").hidden = !me || me.role === "viewer";
-  if (!$("#sweepcard").hidden && sweepTimer === null) { sweepTimer = 0; sweepPoll(); }
+  if (!$("#sweepcard").hidden && sweepTimer === null) { sweepBlank(""); sweepTimer = 0; sweepPoll(); }
 }
