@@ -243,7 +243,8 @@ def test_without_the_choice_a_token_reads_no_single_event(site):
 OBSERVED = {
     "gps.fix": {"fix": "3d", "lat": 71.1234, "lon": 25.4321}, "contact.state": {"name": "gate", "open": True},
     "rf.band_power": {"band": "ism_868", "power_dbm": -71.5, "noise_floor_dbm": -90.0, "occupancy": 0.2},
-    "rf.spectrum": {"band": "ism_868", "bins_dbm": [-71.5, -80.0]}, "weather.observation": {"temp_c": 3.5},
+    "rf.spectrum": {"band": "ism_868", "bins_dbm": [-71.5, -80.0]},
+    "rf.sweep": {"band": "ism_868", "power_dbm": -40.5}, "weather.observation": {"temp_c": 3.5},
     "presence.enrolled_device": {"enrollment_ref": "phone", "present": False},
     "vision.motion.detected": {"area_fraction": 0.3},
     "sensor.view": {"view": "dark"},  # its end tells when a light was switched on
@@ -308,7 +309,7 @@ def test_no_answer_to_a_token_without_events_has_one_or_its_time(busy, view):
 
 @pytest.mark.parametrize("view", ["viewer", "operator"])
 @pytest.mark.parametrize("kind", ["presence.enrolled_device", "contact.state", "gps.fix", "rf.band_power",
-                                  "rf.spectrum"])
+                                  "rf.spectrum", "rf.sweep"])
 def test_a_token_without_events_cannot_tell_that_one_came(busy, monkeypatch, kind, view):
     """However often it asks: nothing it reads changes, so nor does it learn when somebody comes home."""
     token = make(busy.client("admin"), view=view).token
