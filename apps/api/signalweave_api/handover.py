@@ -15,8 +15,6 @@ import os
 import shutil
 import stat
 import sys
-import tempfile
-import time
 import zipfile
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
@@ -25,12 +23,17 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from signalweave_analytics.spans import local_midnight
 from signalweave_core import CoreService, history
+from signalweave_core.workfiles import WorkFolder
 from signalweave_events import format_ts, parse_ts
 
 from .exporting import as_csv, coverage_rows
 
-WORK_PREFIX = ".handover-"
-STALE_S = 86400  # a work folder this old was left by a process that was killed
+MIN_FREE = 256 * 1_000_000  # left on the disk of the database, so that core can go on storing
+# Audit records that say what became of the data and of the sensors. Sign-ins, accounts, tokens and alert receivers
+# are not about that, and hold names and addresses of people.
+AUDITED = ("data.", "retention.", "sensor.setup", "node.conflict", "node.forgotten", "node.restored",
+           "node.returned", "audit.pruned")
+PERSONAL = ("by", "from", "host", "receiver")
 
 README = """\
 SignalWeave handover bundle
@@ -46,8 +49,8 @@ FILES
   events.csv          the events, one per row, for a spreadsheet
   events.jsonl        the same events, one JSON record per line, complete
   coverage.csv        when nobody was watching, and why; read this before drawing any conclusion
-  audit-records.jsonl what was done to the system in the period (sign-ins, settings, deletions, exports), with
-                      the names of the accounts that did it
+  audit-records.jsonl what became of the data and the sensors in the period: deletions, retention, exports and
+                      changes of the setup. No sign-ins, account names or network addresses.
   incident-log.txt    an empty form for what you saw yourself
   attachments/        files added by hand, unchanged; SignalWeave did not read or check them
   MANIFEST.sha256     a checksum of each file above
@@ -57,12 +60,16 @@ WHAT THE DATA SHOWS
   zone at a time, that radio power in a band rose, that a device the owner had registered was or was not seen.
 
 WHAT IT DOES NOT SHOW
-  It does not say who was there. It holds no licence plate, face, phone, Bluetooth or network identifier of anyone
-  else, so it cannot show that the same person or vehicle came back.
+  It does not say who was there. The recorded data holds no licence plate, face, phone, Bluetooth or network
+  identifier of anyone, so it cannot show that the same person or vehicle came back. Files in attachments/ are
+  whatever was added, and may hold anything.
   A time without events does not mean that nothing happened: see coverage.csv. Events that the retention setting or
   a deletion removed before the bundle was made are not in it.
   Radio measurements are experimental and not calibrated.
 {notes}
+BEFORE YOU GIVE IT AWAY
+  The events can show where the installation was (GPS positions, if a node was set to send them), when somebody was
+  at home, and the labels given to registered devices and camera zones.
 CHECKING THE FILES
   In the unpacked folder:  sha256sum -c MANIFEST.sha256
   The checksums show that a file was not changed after the bundle was made. They do not show that what it says is
@@ -109,19 +116,9 @@ def _attachments(paths: Sequence[Path]) -> list[tuple[str, Path]]:
     return list(out.items())
 
 
-def work_folder(beside: str | None) -> Path:
-    """A private folder for building a bundle: beside a database file (a container's /tmp is memory), else the
-    system's. Folders that a killed process left there are removed."""
-    parent = None
-    if beside and "://" not in beside:
-        parent = str(Path(beside).resolve().parent)
-        for old in Path(parent).glob(f"{WORK_PREFIX}*"):
-            try:
-                if old.is_dir() and time.time() - old.stat().st_mtime > STALE_S:
-                    shutil.rmtree(old, ignore_errors=True)
-            except OSError:
-                pass
-    return Path(tempfile.mkdtemp(prefix=WORK_PREFIX, dir=parent))
+def _room(folder: Path) -> None:
+    if shutil.disk_usage(folder).free < MIN_FREE:
+        raise HandoverError("not enough free disk to build the bundle; choose a shorter period")
 
 
 def build(c: CoreService, folder: Path, since: str, until: str, *, tz: tzinfo, now: datetime, by: str,
@@ -142,6 +139,7 @@ def build(c: CoreService, folder: Path, since: str, until: str, *, tz: tzinfo, n
         with (files / "events.jsonl").open("w", encoding="utf-8") as lines:
             for events in history.batches(c, sel, beside=beside):
                 still_allowed()
+                _room(folder)
                 count["events"] += len(events)
                 count["simulated"] += sum(bool(e["provenance"]["synthetic"]) for e in events)
                 lines.writelines(json.dumps(e, separators=(",", ":")) + "\n" for e in events)
@@ -154,7 +152,8 @@ def build(c: CoreService, folder: Path, since: str, until: str, *, tz: tzinfo, n
         out.writelines(as_csv([rows], tz))
 
     start, end = parse_ts(since), parse_ts(until)
-    records = [(at, kind, detail) for at, kind, detail in c.audit_log() if start <= parse_ts(at) < end]
+    records = [(at, kind, {k: v for k, v in detail.items() if k not in PERSONAL})
+               for at, kind, detail in c.audit_log() if start <= parse_ts(at) < end and kind.startswith(AUDITED)]
     with (files / "audit-records.jsonl").open("w", encoding="utf-8") as out:
         out.writelines(json.dumps({"at": at, "kind": kind, "detail": detail}, separators=(",", ":")) + "\n"
                        for at, kind, detail in records)
@@ -176,6 +175,7 @@ def build(c: CoreService, folder: Path, since: str, until: str, *, tz: tzinfo, n
     with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as zf:
         for name, path in members:
             still_allowed()
+            _room(folder)
             digest = hashlib.sha256()
             # the checksum is of the bytes that went in, also if the file changes while it is copied
             with path.open("rb") as src, zf.open(name, "w", force_zip64=True) as dst:
@@ -224,21 +224,30 @@ def main(argv: list[str] | None = None) -> int:
             raise HandoverError(f"no database at {args.core_db}")  # opening would make an empty one
         if args.out.exists() or args.out.is_symlink():
             raise HandoverError(f"{args.out} exists already")
-        folder = work_folder(args.core_db)
+        # made first, so that a place that cannot be written to is told at once. O_EXCL: never over a file that
+        # appeared meanwhile; 0600: it says when somebody was where
+        fd, done = os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), False
         try:
-            c = CoreService(args.core_db, profile=os.environ.get("SW_PROFILE", "production"), backfill=False)
-            try:
-                now = datetime.now(timezone.utc)
-                bundle, detail = build(c, folder, since, until, tz=tz, now=now, by="command line", attach=args.attach)
-                c.audit(now, "data.handover", detail)  # no bundle leaves without its record
-            finally:
-                c.close()
-            # O_EXCL: never over a file that appeared meanwhile; 0600: it says when somebody was where
-            fd = os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "wb") as dst, bundle.open("rb") as src:
-                shutil.copyfileobj(src, dst)
+            with os.fdopen(fd, "wb") as dst:
+                work = WorkFolder(args.core_db)
+                try:
+                    c = CoreService(args.core_db, profile=os.environ.get("SW_PROFILE", "production"), backfill=False)
+                    try:
+                        now = datetime.now(timezone.utc)
+                        bundle, detail = build(c, work.path, since, until, tz=tz, now=now, by="command line",
+                                               attach=args.attach)
+                        with bundle.open("rb") as src:
+                            shutil.copyfileobj(src, dst)
+                        dst.flush()
+                        c.audit(now, "data.handover", detail)  # no bundle stays without its record
+                        done = True
+                    finally:
+                        c.close()
+                finally:
+                    work.remove()
         finally:
-            shutil.rmtree(folder, ignore_errors=True)
+            if not done:
+                args.out.unlink(missing_ok=True)
     except (HandoverError, history.EventsDeleted, OSError) as exc:
         print(f"no bundle was made: {exc}", file=sys.stderr)
         return 1

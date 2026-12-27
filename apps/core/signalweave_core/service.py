@@ -33,7 +33,7 @@ from signalweave_events.commands import (
 from signalweave_events.privacy import EVENT_TYPES, GENERATED_ID_RE, STATE_UNREADABLE, conforming, permitted, redact
 from signalweave_sdk import seconds_since
 
-from . import cameras, storagewatch
+from . import cameras, storagewatch, workfiles
 from .cameras import LIVE
 from .cameras import named as _named
 from .storage import StoredStateUnreadable, open_storage
@@ -383,6 +383,7 @@ class CoreService:
         """backfill: fill a rollup that an older database lacks, holding the write lock while it does.
         Core does; the API passes False, so that it can never stall core's ingest."""
         schema = SCHEMA + ROLLUP_SCHEMA + ROLLUP_REMOVE
+        self.db_path = db_path
         self.storage = open_storage(db_path, schema, check_same_thread=check_same_thread)
         self.db = self.storage.connection
         self._rollup_from_events = (ROLLUP_FROM_EVENTS if self.storage.name == "sqlite"
@@ -1824,6 +1825,7 @@ class CoreService:
                 self.audit(now, "retention.sweep", {"removed": removed})
             self._prune_audit(now)
             self._truncate_wal_after_delete()
+        workfiles.clear(workfiles.parent_of(self.db_path))  # copies of what may just have been deleted
         return removed
 
     def delete_events(self, now: datetime, actor: str, *, since: str, until: str,
@@ -1868,4 +1870,5 @@ class CoreService:
                                                          prefix not in EVENT_TYPES else {}),
                                                       **({"simulated_only": True} if simulated_only else {})})
             self._truncate_wal_after_delete()
+        workfiles.clear(workfiles.parent_of(self.db_path))
         return removed

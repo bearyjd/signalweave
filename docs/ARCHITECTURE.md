@@ -2679,7 +2679,7 @@ so. A server older than this refuses `rf.sweep`.
 **Context.** A person who believes they are followed may need to give what was recorded to somebody else, with what it
 can and cannot show. An export has the events only.
 
-**Decision.** One zip for a period: events, coverage, audit records of the period, a README in plain words, an empty
+**Decision.** One zip for a period: events, coverage, the period's audit records about data and sensors (without names or addresses), a README in plain words, an empty
 incident log, files the person adds on the command line, and a SHA-256 manifest whose own checksum is written in the
 audit log. It is built whole before it leaves; a deletion during the building stops it. No signature, no timestamp
 service, no network call.

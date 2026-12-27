@@ -9,7 +9,6 @@ import json
 import logging
 import os
 import re
-import shutil
 import sqlite3
 import threading
 import time
@@ -62,6 +61,7 @@ from signalweave_core import (
     opsmetrics,
     privacy_surface,
     storagewatch,
+    workfiles,
 )
 from signalweave_core.alertrules import ACTIVITY_TYPES, COOLDOWNS, MAX_RULES, AlertRules, TooManyRules
 from signalweave_core.arrivals import COUNTED, arrivals, coverage_json, known_only, lines_json, periods, totals
@@ -87,6 +87,7 @@ from signalweave_core.suggest import NOTE as SUGGEST_NOTE
 from signalweave_core.suggest import suggest, valid_grid
 from signalweave_core.walktest import NOTE as WALK_NOTE
 from signalweave_core.walktest import WALK_SECONDS, WalkTests
+from signalweave_core.workfiles import WorkFolder
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.commands import ABSENT, SAME_NAME, starts_real, validate_settings
 from signalweave_events.privacy import EVENT_TYPES, NAME
@@ -225,6 +226,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                                                                      type(exc).__name__)
                 await asyncio.to_thread(tell_revoked)
                 await asyncio.sleep(next(waits))
+        workfiles.clear(workfiles.parent_of(db_path))  # what a killed process left
         task = asyncio.create_task(tidy())
         yield
         task.cancel()
@@ -2272,34 +2274,37 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         since, until, z = when
         if parse_ts(since) >= parse_ts(until):
             raise HTTPException(422, "until must be after since")
-        if not building.acquire(blocking=False):
+        if not building.acquire(blocking=False):  # held until the file is sent, so there is one copy at most
             raise HTTPException(429, "another bundle is being made; try again when it is done")
-        folder, token = None, request.cookies.get(COOKIE, "")
+        work, token = None, request.cookies.get(COOKIE, "")
+
+        def over() -> None:
+            if work:
+                work.remove()
+            building.release()
 
         def still_allowed() -> None:
             if not auth.session(token):
                 raise HTTPException(401, "not signed in")
 
         try:
-            folder = handover.work_folder(db_path)
+            work = WorkFolder(db_path)
             c = CoreService(db_path, profile=profile, check_same_thread=False, backfill=False)
             try:
-                bundle, detail = handover.build(c, folder, since, until, tz=z, now=now(), by=who["name"],
+                bundle, detail = handover.build(c, work.path, since, until, tz=z, now=now(), by=who["name"],
                                                 still_allowed=still_allowed)
                 still_allowed()
                 c.audit(now(), "data.handover", detail)
             finally:
                 c.close()
         except BaseException as exc:
-            if folder:
-                shutil.rmtree(folder, ignore_errors=True)
+            over()
             if isinstance(exc, history.EventsDeleted):
                 raise HTTPException(409, str(exc)) from None
+            if isinstance(exc, handover.HandoverError):
+                raise HTTPException(507, str(exc)) from None
             raise
-        finally:
-            building.release()
-        return ClosingFile(bundle, done=lambda: shutil.rmtree(folder, ignore_errors=True),
-                           media_type="application/zip", filename="signalweave-handover.zip")
+        return ClosingFile(bundle, done=over, media_type="application/zip", filename="signalweave-handover.zip")
 
     REPORT_DAYS = 400
 
