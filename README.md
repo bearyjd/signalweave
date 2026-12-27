@@ -52,7 +52,7 @@ simulated sensors. It also covers updates, backups, troubleshooting and removal.
 ## Documentation
 **[Install](docs/INSTALL.md)** · [Alerts to a phone](docs/ALERTS.md) · [Architecture](docs/ARCHITECTURE.md) · [Deployment](docs/DEPLOYMENT.md) · [Operator handbook](docs/OPERATOR-HANDBOOK.md) · [Hardware](docs/HARDWARE.md) ·
 [Event schema](docs/EVENT-SCHEMA.md) · [Plugin SDK](docs/PLUGIN-SDK.md) · [Privacy](docs/PRIVACY.md) ·
-[Threat model](docs/THREAT-MODEL.md) · [Roadmap](ROADMAP.md) · [Backlog](BACKLOG.md) ·
+[Threat model](docs/THREAT-MODEL.md) · [Anti-stalking tool suite](docs/ANTI-STALKING.md) · [Roadmap](ROADMAP.md) · [Backlog](BACKLOG.md) ·
 [Releasing](docs/RELEASING.md) ·
 [Existing projects](research/EXISTING-PROJECTS.md) · [ARM64 and resources](research/ARM64-AND-RESOURCES.md) ·
 [Licences](research/LICENCES.md) · [Feasibility](research/FEASIBILITY-MATRIX.md) ·
