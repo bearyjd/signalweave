@@ -16,7 +16,7 @@ events are kept by default, no video, and everything works on the site's own net
 | Camera | Pipeline, masks, zones, tracking, zone editor, walk test, count check (experimental) | Accuracy. One person was counted live, in one trial; the detection rate and false counts are unmeasured |
 | Dashboard | Setup checklist, phone layout, event history and export, needs-attention list, saved alerts, sending them to an address on the site's network ([guide](docs/ALERTS.md)) (experimental) | Sending to a real Home Assistant; a real mail server |
 | Analytics | Typical hours, anomalies, incomplete periods, weekly totals, rain comparison | Weeks of real data; tested on synthetic data only |
-| Server | One-command backup, restore, upgrade and rollback (experimental, SQLite only); separate server and edge; a helper for the start after a reboot and for updates from the dashboard (experimental, stand-ins only) | Upgrade with a real edge in the same stack, a host reboot, the helper on a real machine, arm64 |
+| Server | One-command backup, restore, upgrade and rollback (experimental, SQLite only); separate server and edge; a helper for the start after a reboot and for updates from the dashboard (experimental; tried on real podman in a container, never with a real reboot) | Upgrade with a real edge in the same stack, a host reboot, the helper on a real machine, arm64 |
 | Radio | Aggregate spectrum, waterfall (experimental, receive-only) | Calibration; 30 MSPS overflowed in the strict check |
 
 ## Next, in order
