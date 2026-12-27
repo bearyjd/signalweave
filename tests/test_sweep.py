@@ -265,3 +265,19 @@ def test_a_slow_sweep_does_not_hold_back_the_usual_rounds():
     a.config["period_s"] = 60
     usual = [n for n in range(0, 301, 10) if what(poll(a, float(n))) == USUAL]
     assert usual == [0, 60, 120, 180, 240, 300]
+
+
+def test_what_a_sweep_reads_is_no_recovery_while_a_usual_band_fails():
+    source = Recording()
+    a = radio(source)
+    a._open = lambda: source
+    assert what(poll(a, 0)) == USUAL
+    source.dead = 915e6  # the usual band only: the sweep tunes elsewhere
+    assert what(poll(a, 1)) == SEARCHED and not a.fault_pending
+    with pytest.raises(OSError):
+        poll(a, 61)
+    with pytest.raises(OSError):
+        poll(a, 62)  # the first failure is retried at once
+    assert what(poll(a, 63)) == SEARCHED and a.fault_pending
+    source.dead = 0.0
+    assert what(poll(a, 123)) == USUAL and not a.fault_pending

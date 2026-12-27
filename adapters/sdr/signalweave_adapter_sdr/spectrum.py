@@ -716,6 +716,12 @@ class SpectrumAdapter(SensorAdapter):
                     except Exception as exc:  # noqa: BLE001 - nobody is left to tell
                         log.warning("%s: closing the radio failed: %s", self.sensor_id, type(exc).__name__)
 
+    @property
+    def fault_pending(self) -> bool:
+        """What a sweep reads is no recovery while the usual bands fail: the health would go back and forth, but only
+        during a sweep, and so tell of it."""
+        return self._sweeping and not self._measured
+
     def _failed(self, when: datetime) -> None:
         """A round failed before anything was measured: not `ready`. The first failure is retried at once (the
         radio may just have been plugged in); one that follows another waits a period, as after a partial round."""
