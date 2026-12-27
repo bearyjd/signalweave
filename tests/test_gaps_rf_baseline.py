@@ -171,3 +171,21 @@ def test_when_two_hours_change_equally_the_earlier_hour_decides_the_direction():
     now14 = [rf(NOW.replace(hour=14, minute=m), -90.0) for m in (1, 5, 10)]  # quieter by 20
     items = unusual_bands(h13 + h14 + now13 + now14, NOW)["items"]
     assert [(i["direction"], i["delta_db"]) for i in items] == [("louder", 20)]
+
+
+def test_readings_taken_on_the_road_are_not_part_of_the_baseline():
+    from datetime import datetime, timezone
+
+    from signalweave_analytics import unusual_bands
+
+    def reading(day, power, moving=None):
+        return {"event_type": "rf.band_power", "node_id": "n", "timestamp": f"2026-01-{day:02d}T12:30:00Z",
+                "quality": {"flags": []}, "metadata": {"band": "b", "power_dbm": power,
+                                                       **({} if moving is None else {"moving": moving})}}
+
+    now = datetime(2026, 1, 20, 13, tzinfo=timezone.utc)
+    home = [reading(d, -60.0) for d in range(1, 11)]
+    road = [{**reading(20, -20.0, True), "timestamp": f"2026-01-20T12:{m:02d}:00Z"} for m in (10, 20, 30)]
+    assert unusual_bands(home + road, now)["status"] == "not_enough_data"
+    standing = [{**e, "metadata": {**e["metadata"], "moving": False}} for e in road]
+    assert unusual_bands(home + standing, now)["status"] == "unusual"

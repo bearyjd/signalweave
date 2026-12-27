@@ -223,6 +223,7 @@ const NAMES = {
     "lon": "longitude",
     "lowers": "keeps data for less time",
     "minutes": "minutes",
+    "moving": "node was moving",
     "node": "node",
     "occupancy": "part of the band busy (0 to 1)",
     "period": "one row for each",

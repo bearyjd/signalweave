@@ -113,6 +113,7 @@ class EdgeNode:
         self._described: dict[str, datetime] = {}
         self._not_ready: set[str] = set()  # logged once
         self.topic = f"signalweave/v1/{node_id}/events"
+        self.moving = False  # what a sensor that can tell said last; without one, the node stands
 
     def start(self) -> None:
         if self.remote:  # what the server last set, before anything starts
@@ -167,6 +168,7 @@ class EdgeNode:
             except Exception as exc:  # noqa: BLE001 - a bad command must never stop the node
                 log.warning("could not handle a settings command: %s", type(exc).__name__)
         self._keep_what_works()
+        self._tell_motion()
         for a in self.adapters:
             described = self._describe(a, now)
             collected.extend(described)
@@ -207,6 +209,10 @@ class EdgeNode:
         for sensor in self._known_sensors() - {a.sensor_id for a in self.adapters}:  # chosen to be absent
             collected.extend(self._offers(sensor, now, True))
         collected.extend(self._versions(now))
+        if self.moving:  # readings from on the road must not pass for readings of the home
+            for e in collected:
+                if e.event_type in ("rf.band_power", "rf.spectrum"):
+                    e.metadata["moving"] = True
         collected.extend(answers)
         report = self.status_s and seconds_since(now, self._status_at) >= self.status_s
         if report:  # the backlog before this tick's events are added: they have had no chance to leave yet
@@ -220,6 +226,22 @@ class EdgeNode:
             for e in self.privacy.apply([status], now):
                 self.spool.enqueue(e)
         self.flush()
+
+    def _tell_motion(self) -> None:
+        """What a sensor saw of the node's own movement at the last tick, told to all of them. A sensor that cannot
+        say for the moment (no fix) leaves it as it was; with none that can, or that one switched off, it stands."""
+        telling = [a for a in self.adapters if a.sensor_id not in self.disabled
+                   and getattr(a, "config", {}).get("motion") is True]  # a sensor need not be built as ours are
+        said = [a.moving for a in telling if getattr(a, "moving", None) is not None]
+        moving = any(said) if said else self.moving and bool(telling)
+        if moving != self.moving:
+            log.info("the node %s", "is moving" if moving else "stands")
+        self.moving = moving
+        for a in self.adapters:
+            try:
+                a.set_moving(moving)
+            except Exception as exc:  # noqa: BLE001 - one adapter must never stop the node
+                log.warning("adapter %s did not take that the node moves: %s", a.sensor_id, type(exc).__name__)
 
     # -- settings from the server (ADR-0010) ---------------------------------
     def _masked_names(self, zones: list[dict]) -> list[str]:

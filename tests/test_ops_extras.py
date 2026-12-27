@@ -122,7 +122,7 @@ def test_a_reading_from_the_future_or_another_hour_is_not_evidence():
 def test_the_baseline_reads_only_summary_numbers_and_never_a_transmitter():
     e = rf(NOW, -60.0)
     assert set(EVENT_TYPES["rf.band_power"]) == {"band", "center_hz", "bandwidth_hz", "noise_floor_dbm", "power_dbm",
-                                                "occupancy"}
+                                                "occupancy", "moving"}  # `moving`: a yes or no of the node itself
     assert not (set(e["metadata"]) & set(FORBIDDEN_KEYS))
     src = (ROOT / "packages/analytics/signalweave_analytics/rf_baseline.py").read_text()
     assert "rf.spectrum" not in src and "bins_dbm" not in src  # no samples, no payload

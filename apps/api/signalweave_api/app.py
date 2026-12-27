@@ -907,6 +907,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             for e in events:
                 e["metadata"].pop("lat", None)
                 e["metadata"].pop("lon", None)
+                e["metadata"].pop("moving", None)  # when the node travelled is when somebody did
                 if str(e["metadata"].get("dropped_event_type")).startswith(OPERATOR_ONLY):
                     del e["metadata"]["dropped_event_type"]  # a note that one was dropped names its type
         return events

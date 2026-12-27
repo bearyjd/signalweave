@@ -417,7 +417,7 @@ def secret_store(db):
     nothing else, and a coordinate."""
     core = CoreService(db)
     store(core, ev(DAY + timedelta(hours=1), "gps.fix", sensor="porch-gps", eid="visible-1", fix="3d", lat=51.5,
-                   lon=-0.1))
+                   lon=-0.1, moving=True))
     for i in range(10):
         t = DAY + timedelta(hours=2, minutes=i)
         store(core, ev(t, "presence.enrolled_device", sensor="porch-home", eid=f"hidden-a{i}", present=True,
@@ -442,7 +442,7 @@ def test_a_viewer_gets_nothing_of_what_only_operators_may_see(tmp_path):
     assert ids(seen["events"]) == ["visible-1", "visible-2", "visible-3"]
     text = json.dumps(seen) + v.get("/api/history/choices?day=2026-03-03").text
     for secret in ("presence", "sensor.zones", "node.status", "Secret gate", "attic", "porch-home", "tablet", '"lat"',
-                   '"lon"', "51.5"):
+                   '"lon"', "51.5", '"moving"'):
         assert secret not in text, secret
         assert secret in json.dumps(full), secret  # the test would notice if the store did not have it
     choices = v.get("/api/history/choices?day=2026-03-03").json()

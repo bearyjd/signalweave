@@ -35,7 +35,8 @@ same way and under the same flags.
 config: source ("soapy" | "file" | "synthetic"), bands ([{name, center_hz, sample_rate}]),
 period_s, fft_size, averages, spectrum_bins (0 disables), occupancy_threshold_db,
 calibration_db, driver (soapy args, e.g. "driver=bladerf"), driver_root (full path of a SoapySDR installation
-of your own, whose driver modules are used instead of the system's), gain_db, path (cf32 file).
+of your own, whose driver modules are used instead of the system's), gain_db, path (cf32 file), mobile (a table with any
+of bands, period_s and gain_db, used while the node moves; ADR-0046).
 """
 from __future__ import annotations
 
@@ -478,12 +479,41 @@ class SpectrumAdapter(SensorAdapter):
         self._lock = threading.Lock()  # who closes the source: `stop` or the worker
         self._factors: dict[str, tuple[int, int]] = {}  # per band: last (repeat factor, held block period)
         self.bands = self.config.get("bands", DEFAULT_BANDS)
-        for band in self.bands:
+        mobile = self.config.get("mobile", {})
+        if not isinstance(mobile, dict) or set(mobile) - {"bands", "period_s", "gain_db"}:
+            raise ValueError("mobile takes a table with bands, period_s and gain_db only")
+        self._mobile, self._moving = mobile, False
+        self._switched = False  # measure at the next chance, with the other settings
+        self._opened_gain: object = self.config.get("gain_db")  # of the open source
+        if "bands" in mobile and not mobile["bands"]:
+            raise ValueError("mobile.bands names no band")
+
+        def number(value: object, above: float | None = None) -> bool:
+            return (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+                    and (above is None or value > above))
+
+        # now, not on the road: these are first used when the node moves, with nobody there to read an error
+        if ("period_s" in mobile and not number(mobile["period_s"], 0)
+                or "gain_db" in mobile and not number(mobile["gain_db"])
+                or not all(number(b.get(k), 0) for b in mobile.get("bands", []) for k in ("center_hz", "sample_rate"))):
+            raise ValueError("mobile: period_s, center_hz and sample_rate take a number above 0, gain_db a number")
+        for band in [*self.bands, *mobile.get("bands", [])]:
             if not LABEL.fullmatch(str(band["name"])):
                 raise ValueError(f"band name {band['name']!r}: lower-case letters, digits, _ and - only")
         root = self.config.get("driver_root")
         if root is not None and not (isinstance(root, str) and os.path.isabs(root)):
             raise ValueError("driver_root takes the full path of a directory")
+
+    def _now_set(self, key: str, default=None, moving: bool | None = None):
+        """A setting as it stands now: the one of `mobile` while the node moves, if it has one."""
+        if (self._moving if moving is None else moving) and key in self._mobile:
+            return self._mobile[key]
+        return self.config.get(key, default)
+
+    def set_moving(self, moving: bool) -> None:
+        if moving != self._moving and self._mobile:
+            self._moving = moving
+            self._switched = True
 
     def capabilities(self) -> Capabilities:
         return Capabilities(("rf.band_power", "rf.spectrum"), timestamp_precision_ms=1000.0,
@@ -496,7 +526,7 @@ class SpectrumAdapter(SensorAdapter):
         if kind == "file":
             return FileIq(self.config["path"])
         if kind == "soapy":
-            return SoapyIq(self.config.get("driver", "driver=bladerf"), self.config.get("gain_db"),
+            return SoapyIq(self.config.get("driver", "driver=bladerf"), self._opened_gain,
                            self.config.get("driver_root"))
         raise ValueError(f"unknown IQ source {kind!r}")
 
@@ -595,7 +625,9 @@ class SpectrumAdapter(SensorAdapter):
                     self._failed(job.started)
                     raise job.error
                 return self._publish(job.started, *job.result)
-        if seconds_since(now, self._last) < float(self.config.get("period_s", 60)):
+        if self._switched:  # only here: a measurement that was under way has been handed out and has set `_last`
+            self._switched, self._last = False, None
+        if seconds_since(now, self._last) < float(self._now_set("period_s", 60)):
             return []
         blocking = (getattr(self._source, "blocking", False) if self._source
                     else self.config.get("source", "soapy") == "soapy")
@@ -656,7 +688,12 @@ class SpectrumAdapter(SensorAdapter):
 
         A failure before anything was measured is raised.
         """
+        moving = self._moving  # once: gain and bands of one round come from the same table
+        gain = self._now_set("gain_db", moving=moving)
+        if self._source is not None and self._mobile and gain != self._opened_gain:
+            self._close()  # the gain is set when the radio is opened
         if self._source is None:
+            self._opened_gain = gain
             self._source = self._open()
         fft = int(self.config.get("fft_size", 1024))
         n = fft * int(self.config.get("averages", 64))
@@ -664,7 +701,7 @@ class SpectrumAdapter(SensorAdapter):
         offset = self.config.get("calibration_db")
         events = []
         worst = 1
-        for band in self.bands:
+        for band in self._now_set("bands", self.bands, moving):
             try:
                 iq, overflow, factor, suspect = self._measurement(band, n, fft)
             except Exception as exc:  # noqa: BLE001 - raised by `_publish`, after what was measured

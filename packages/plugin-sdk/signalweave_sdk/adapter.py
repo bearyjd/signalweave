@@ -53,6 +53,8 @@ class SensorAdapter(abc.ABC):
     # True after a `poll` that returned events but holds a fault for the next one to raise: the supervisor then
     # does not take those events for a recovery.
     fault_pending = False
+    # Whether the node itself is moving, from a sensor that can tell (a GPS with `motion = true`); None: it cannot say
+    moving: bool | None = None
 
     def __init__(self, sensor_id: str, node_id: str, config: dict[str, Any] | None = None):
         self.sensor_id = sensor_id
@@ -68,6 +70,9 @@ class SensorAdapter(abc.ABC):
 
     def stop(self) -> None:
         self.health.state = "stopped"
+
+    def set_moving(self, moving: bool) -> None:  # noqa: B027 - optional: most sensors have no use for it
+        """The node is moving, or stands. A sensor with other settings for that takes them at its next measurement."""
 
     def last_events(self) -> list[Event]:
         """What was observed before `stop` and could not be told by then. The supervisor asks once, right after it has

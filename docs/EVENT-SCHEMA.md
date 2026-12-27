@@ -34,9 +34,9 @@ Required keys, without which an event is refused: `fix` (gps.fix); `band`, `powe
 
 | Type | Metadata |
 |---|---|
-| `gps.fix` | fix, pps, lat, lon, satellites, clock_offset_ms |
-| `rf.band_power` | band, center_hz, bandwidth_hz, noise_floor_dbm, power_dbm, occupancy |
-| `rf.spectrum` | band, center_hz, span_hz, bins_dbm[] |
+| `gps.fix` | fix, pps, lat, lon, satellites, clock_offset_ms, moving (only from a GPS with `motion = true`, ADR-0046; not shown to viewers) |
+| `rf.band_power` | band, center_hz, bandwidth_hz, noise_floor_dbm, power_dbm, occupancy, moving (true on readings taken while the node moved, else absent; kept out of the radio baseline) |
+| `rf.spectrum` | band, center_hz, span_hz, bins_dbm[], moving (as above) |
 | `weather.observation` | temp_c, raining, humidity_pct |
 | `contact.state` | name, open |
 | `presence.enrolled_device` | enrollment_ref, present, withdrawn (core then erases that ref's history) |
