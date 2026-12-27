@@ -230,9 +230,9 @@ class EdgeNode:
     def _tell_motion(self) -> None:
         """What a sensor saw of the node's own movement at the last tick, told to all of them. A sensor that cannot
         say for the moment (no fix) leaves it as it was; with none that can, or that one switched off, it stands."""
-        telling = [a for a in self.adapters if a.sensor_id not in self.disabled and "motion" in a.config
-                   and a.config["motion"] is True]
-        said = [a.moving for a in telling if a.moving is not None]
+        telling = [a for a in self.adapters if a.sensor_id not in self.disabled
+                   and getattr(a, "config", {}).get("motion") is True]  # a sensor need not be built as ours are
+        said = [a.moving for a in telling if getattr(a, "moving", None) is not None]
         moving = any(said) if said else self.moving and bool(telling)
         if moving != self.moving:
             log.info("the node %s", "is moving" if moving else "stands")
