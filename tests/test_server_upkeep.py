@@ -1005,7 +1005,7 @@ def test_going_back_to_a_version_without_limits_says_so(server, answer, said):
 
 
 @pytest.mark.parametrize("answer, said", [
-    ((0, "2\n"), "nobody has replaced yet: 2. While signalweave:local runs"), ((0, "0\n"), None),
+    ((0, "2\n"), "a password of their own: 2. While signalweave:local runs"), ((0, "0\n"), None),
     ((1, "disk I/O error"), "has to be replaced could not be checked"), (None, None)])
 def test_going_back_to_a_version_without_given_passwords_says_so(server, answer, said):
     cli(server, "upgrade", "--image", NEW)
@@ -1022,10 +1022,12 @@ def test_what_is_asked_about_given_passwords_counts_those_still_to_be_replaced(t
     for name in ("ada", "vic"):
         store.set_user(name, PW, "viewer")
 
-    def asked(known):
+    def asked(known, limits=True):
         script = su.GIVEN_LOST.replace("/data/auth.db", str(file))
         if not known:  # as in an image without the module
             script = script.replace('"signalweave_api.accounts"', '"signalweave_api.not_there"')
+        if not limits:
+            script = script.replace('"signalweave_api.places"', '"signalweave_api.not_there"')
         env = {**os.environ, "PYTHONPATH": str(ROOT / "apps/api")}
         return subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=env,
                               check=True).stdout.strip()
@@ -1034,6 +1036,12 @@ def test_what_is_asked_about_given_passwords_counts_those_still_to_be_replaced(t
         db.execute("INSERT INTO given_passwords SELECT name, salt FROM users WHERE name='vic'")
         db.execute("INSERT INTO given_passwords VALUES ('ada', x'00')")  # of a password that was replaced
     assert asked(False) == "1" and asked(True) == "0"
+    with closing(sqlite3.connect(file)) as db, db:
+        db.execute("INSERT INTO limited SELECT name, salt FROM users WHERE name='vic'")
+    assert asked(False) == "1" and asked(False, limits=False) == "0", "there vic cannot sign in at all"
+    with closing(sqlite3.connect(file)) as db, db:
+        db.execute("DROP TABLE given_passwords")  # a file of a version before them
+    assert asked(False) == "0"
 
 
 # ------------------------------------------------------------------------------------------------ restore

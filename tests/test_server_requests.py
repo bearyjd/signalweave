@@ -220,6 +220,16 @@ def test_a_version_that_does_not_work_goes_back(server):
     assert said(server)["helper"]["back"] is None
 
 
+def test_a_version_that_does_not_work_goes_back_also_with_passwords_still_to_be_replaced(server):
+    """Only a way back that was asked for in the dashboard is refused for them: here the server would stay down."""
+    note = prepare(server)
+    server.images[BUILT] = (*server.images[BUILT][:2], False, None)
+    server.fail["name='given_passwords'"] = lambda _: (0, "2\n")
+    ask(server, "upgrade", note["offer"])
+    turns(server, 2)
+    assert image_in_use(server) == OLD and last(server) == ("went_back", "unhealthy")
+
+
 def test_the_helper_without_updates_does_not_look_at_requests(server):
     assert cli(server, "install", "--no-updates")[0] == 0
     ask(server, "backup")

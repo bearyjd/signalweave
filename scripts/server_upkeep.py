@@ -132,13 +132,18 @@ db = sqlite3.connect("file:/data/auth.db?mode=ro", uri=True)
 there = db.execute("SELECT 1 FROM sqlite_master WHERE name='limited'").fetchone()
 known = importlib.util.find_spec("signalweave_api.places")
 print(0 if known or not there else db.execute("SELECT count(*) FROM limited").fetchone()[0])"""
-# How many passwords that an admin gave are still to be replaced (ADR-0042), if this image does not know that
+# How many accounts wait for a password of their own (ADR-0042), if this image does not know that. `only-admin` marks
+# those that it shuts out in the same way as a given password, and nothing tells them apart. One that sees only some
+# places is left out where this image does not know limits: it cannot sign in there
 GIVEN_LOST = """import importlib.util, sqlite3
 db = sqlite3.connect("file:/data/auth.db?mode=ro", uri=True)
 there = db.execute("SELECT 1 FROM sqlite_master WHERE name='given_passwords'").fetchone()
 known = importlib.util.find_spec("signalweave_api.accounts")
-print(0 if known or not there else db.execute("SELECT count(*) FROM users u JOIN given_passwords g "
-                                              "ON g.name=u.name AND g.salt=u.salt").fetchone()[0])"""
+count = "SELECT count(*) FROM users u JOIN given_passwords g ON g.name=u.name AND g.salt=u.salt"
+limited = db.execute("SELECT 1 FROM sqlite_master WHERE name='limited'").fetchone()
+if limited and not importlib.util.find_spec("signalweave_api.places"):
+    count += " WHERE u.name NOT IN (SELECT name FROM limited)"
+print(0 if known or not there else db.execute(count).fetchone()[0])"""
 # All of it or nothing: what was moved is moved back. The live file has a second name until its successor is there.
 PUT_IN_PLACE = """import os, pwd, shutil, sys
 work, *names = sys.argv[1:]
@@ -2103,7 +2108,7 @@ class Upkeep:
                      "can sign in again after the next upgrade.")
 
     def say_given_lost(self, old: str) -> None:
-        """An older version takes a password that an admin gave like any other, so the admin who knows it can go on
+        """An older version takes a password that an admin gave like any other, so the admin who gave it can go on
         using it."""
         code, text = self.box(old, "python", "-c", GIVEN_LOST, mounts=[(self.volume, "/data", "ro")])
         count = text.strip()
@@ -2111,8 +2116,9 @@ class Upkeep:
             self.say(f"    Whether {old} knows that a password which an admin gave has to be replaced could not be "
                      "checked. If it does not, such a password signs in and stays.")
         elif int(count):
-            self.say(f"    Passwords that an admin gave and nobody has replaced yet: {count}. While {old} runs they "
-                     "sign in without having to be replaced, so whoever gave one can use it.")
+            self.say(f"    Accounts that still wait for a password of their own: {count}. While {old} runs, a password "
+                     "that an admin gave signs in and is not asked to be replaced, so whoever gave it can use it. An "
+                     "account that only-admin shut out stays shut.")
 
     def step(self, what: str, result: tuple[int, str]) -> str:
         if result[0]:
