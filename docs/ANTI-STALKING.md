@@ -25,9 +25,10 @@ It may still be telling somebody where it is, and so where you are.
 - It does not recognise a phone, a car or a tracker that you did not register, however often it has been near.
 - It does not decide that anything is "following" you or "does not belong".
 - It does not keep, count or send the identifiers of devices that are not registered as yours, and builds no history
-  of them. It takes no identifiers from another tool: known identifier fields, MAC addresses written with separators and
-  numbers of 14 to 16 digits are refused. A value written another way can get through
-  ([limits](PRIVACY.md)).
+  of them. It takes no identifiers from another tool: known identifier fields, MAC addresses written with colons or
+  dashes and numbers of 14 to 16 digits are refused. A value written another way can get through
+  ([limits](PRIVACY.md)). The server's own audit log does keep the network (IP) address of whoever signs in, fails to
+  sign in or uses an access token.
 
 One thing does look at other devices: the sensor for your own devices reads the list of addresses on your local
 network, compares each with your registered ones by a keyed hash, and discards the rest at once.
@@ -42,14 +43,14 @@ anybody who passes by. The rules are in [AGENTS.md](../AGENTS.md) and [PRIVACY.m
 | Part | What you get | State |
 |---|---|---|
 | Camera counts | People, vehicles and animals by zone and line | Experimental, hardware-dependent |
-| Radio levels | How strong the bands are that the radio is set to (as delivered: 2.4 GHz Wi-Fi and 433 MHz, no mobile phone band) | Experimental, hardware-dependent, not calibrated |
+| Radio levels | How strong the bands are that the radio is set to (as the installer sets it up: only one narrow band at 915 MHz, so no Wi-Fi, Bluetooth or mobile phone band) | Experimental, hardware-dependent, not calibrated |
 | "Louder than usual" | A comparison with earlier weeks, for an operator or a token through the programming interface; the dashboard does not show it. Needs 7 days of usable readings | Experimental |
 | Your own devices | "Home" or "away" for devices that you registered, on your local network. A sleeping phone can read as away | Experimental |
 | Unrecognized device | "Something that is not registered is on your network", with nothing about it | Planned |
 | Moving or standing | A box in a car notices that it moves and changes what its radio does | Planned |
 | Sweep | A signal strength meter to search your car and belongings for something that transmits | Planned |
 | Timeline | Movement, radio levels, counts and your devices side by side | Planned |
-| Records | CSV export and reports | Built. One handover file with checksums and notes is planned |
+| Records | CSV export and reports | Experimental. One handover file with checksums and notes is planned |
 
 "Planned" means that it is not there yet.
 
@@ -71,9 +72,11 @@ No radio sweep shows any of these:
 - **Shared accounts and location sharing:** your Apple or Google account, a family plan, shared photos or maps.
 - **The app of your car's maker**, if somebody else has access to it.
 - **SignalWeave itself.** It records who of the registered devices is home, what the cameras count and, if asked, where
-  the box is. Anybody with an account on it, such as whoever set it up, can see that. Check the accounts.
+  the box is. An operator or admin account, such as that of whoever set it up, can see that. Alerts, access tokens and a
+  Home Assistant connection can pass things on to somebody who has no account.
 
-If your phone may be watched, search for help from a device that the person cannot reach.
+**Talk to a support service before you remove software, stop sharing or change accounts:** the other person may notice,
+and that can put you in more danger. If your phone may be watched, search for help from a device that they cannot reach.
 
 ## Other ways to look
 
@@ -88,5 +91,6 @@ If your phone may be watched, search for help from a device that the person cann
 ## Keep a record
 
 Write down, the same day: date and time, place, what you saw, who else saw it, and keep photos unchanged. A pattern of
-dated notes is often what a report needs. SignalWeave deletes its records by itself (events and GPS after 90 days,
-presence and coarse radio spectra after 7), so export early. Its records identify nobody.
+dated notes is often what a report needs. SignalWeave deletes its records by itself (by default events and GPS after
+90 days, presence and coarse radio spectra after 7), and an admin can delete them sooner, so export early. Its records
+do not identify who is following you.
