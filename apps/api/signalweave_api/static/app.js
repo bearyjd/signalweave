@@ -1407,6 +1407,7 @@ function waterfall(rows, end, cover) {
 }
 
 async function radio() {
+  sweepShow();
   const n = ++rfGen;
   const get = (src) => api(`/api/rf?hours=24&source=${src}`);
   let data = await get(rfSource ?? "all");
@@ -1439,6 +1440,9 @@ async function radio() {
   $("#rf-source").hidden = !sim;
   $("#rf-source").replaceChildren(...(sim ? [simBadge(), el("span", `${sim} simulated and ${real} real measurement(s) in the last 24 hours.`)] : []));
 }
+
+$("#sweepsetquiet").onclick = sweepSetQuiet;
+$("#sweepclear").onclick = sweepClear;
 
 $("#rfpick").onchange = async (ev) => {
   rfSource = ev.target.value; rfChosen = true;
@@ -2005,6 +2009,8 @@ function forget(keepAddress) {
   resetCount();
   resetTokens();
   resetSecondStep();
+  sweepForget();
+  $("#sweepquiet").textContent = "";
   $("#reportform").reset(); $("#reportform button").disabled = false; reportPicked = false; $("#reportmsg").textContent = "";
   $("#placesnote").hidden = $("#placesall").hidden = true; $("#placesall").open = false;
   ["#placesnote", "#placeslisted", "#zoneseen", "#whoname", "#stats", "#presence", "#zones-map", "#linesnoroom", "#zonecam", "#zonecamsaid", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
@@ -2015,7 +2021,7 @@ function forget(keepAddress) {
     "#timeline", "#nodemsg", "#diagnostic", "#forgotten",
     "#linelist", "#linesaid", "#linecannot", "#linestoday", "#lines", "#linesonly",
     "#loadedat", "#loaderror", "#histtitle", "#histstatus", "#histnote", "#histrows", "#histmsg", "#histtype", "#histzone", "#histnode", "#histsensor"].forEach((s) => $(s).replaceChildren());
-  document.querySelectorAll("#presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, #maintenancetools, #forgottenbox, #linestodaycard, #linescard, .admin").forEach((n) => (n.hidden = true));
+  document.querySelectorAll("#sweepcard, #presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, #maintenancetools, #forgottenbox, #linestodaycard, #linescard, .admin").forEach((n) => (n.hidden = true));
   $("#chain").className = "";
   mapDrawn = null;
   resetAudit();

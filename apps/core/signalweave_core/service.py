@@ -246,7 +246,8 @@ def _keep_truncating(path: str) -> None:
 MIN_AUDIT_DAYS = 30
 DEFAULT_RETENTION = {"ephemeral": 1, "short": 7, "standard": 90, "long": 730, "audit": 365}
 # The longest category core will honour per event type, whatever the sender asks for.
-RETENTION_CAP = {"rf.spectrum": "short", "sensor.zones": "short", "sensor.adapter": "short", "node.status": "short",
+RETENTION_CAP = {"rf.spectrum": "short", "rf.sweep": "short",
+                 "sensor.zones": "short", "sensor.adapter": "short", "node.status": "short",
                  "sensor.option": "short", "sensor.lines": "short", "node.software": "short",
                  "presence.enrolled_device": "short", "sensor.health": "long",
                  "audit.privacy_drop": "audit", "wireless.identifier_observed": "ephemeral"}
@@ -1657,6 +1658,12 @@ class CoreService:
             else:
                 failed.discard(camera)
         return sum(len(tracks) for camera, tracks in inside.items() if camera not in failed)
+
+    def sweep_readings(self, since: str) -> list[tuple[dict, str]]:
+        """(event, when it arrived) of the `rf.sweep` readings that arrived from `since` on, in the order of arrival."""
+        rows = self.db.execute("SELECT body, received_at FROM events WHERE substr(received_at, 1, 19)>=? "
+                               "AND event_type='rf.sweep' ORDER BY received_at", (since[:19],)).fetchall()
+        return [(json.loads(body), received) for body, received in rows]
 
     def synthetic_counts(self, since: str, prefix: str = "vision.", *, exclude: tuple[str, ...] = (),
                          zones: Zones | None = None) -> dict[str, int]:

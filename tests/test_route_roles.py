@@ -97,6 +97,7 @@ ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/api/countchecks/{check_id}/stop"): "admin",
     ("DELETE", "/api/countchecks/{check_id}"): "admin",
     ("GET", "/api/rf"): "viewer",
+    ("GET", "/api/sweep"): "operator",
     ("GET", "/api/storage"): "operator",
     ("GET", "/api/preview"): "operator",
     ("GET", "/api/preview/detections"): "operator",

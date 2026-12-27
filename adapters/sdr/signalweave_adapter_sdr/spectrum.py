@@ -36,7 +36,9 @@ config: source ("soapy" | "file" | "synthetic"), bands ([{name, center_hz, sampl
 period_s, fft_size, averages, spectrum_bins (0 disables), occupancy_threshold_db,
 calibration_db, driver (soapy args, e.g. "driver=bladerf"), driver_root (full path of a SoapySDR installation
 of your own, whose driver modules are used instead of the system's), gain_db, path (cf32 file), mobile (a table with any
-of bands, period_s and gain_db, used while the node moves; ADR-0046).
+of bands, period_s and gain_db, used while the node moves; ADR-0046), sweep (a table with bands, and optionally
+period_s and for_s, and needs gain_db, as then does the adapter: for that long after the start, `rf.sweep` levels
+of these bands are sent, between rounds of the usual ones, ADR-0047).
 """
 from __future__ import annotations
 
@@ -58,6 +60,7 @@ log = logging.getLogger("signalweave.sdr")
 
 DEFAULT_BANDS = [{"name": "wifi_2g4", "center_hz": 2.437e9, "sample_rate": 20e6},
                  {"name": "ism_433", "center_hz": 433.92e6, "sample_rate": 2e6}]
+SWEEP_MAX_S = 7200
 STUCK_S = 30.0  # beyond a read's own deadline: then the driver is taken to be stuck
 STOP_WAIT_S = 2.0  # how long `stop` waits for a measurement to be abandoned
 # what a driver may say about which radio it is, besides the numbers that are known: what is given as `serial=`, the
@@ -207,6 +210,7 @@ class SoapyIq:
         finally:
             _asking.clear()
         if gain_db is not None:
+            self._dev.setGainMode(SoapySDR.SOAPY_SDR_RX, 0, False)  # no automatic gain
             self._dev.setGain(SoapySDR.SOAPY_SDR_RX, 0, float(gain_db))
 
     def read(self, center_hz, sample_rate, n):
@@ -492,12 +496,38 @@ class SpectrumAdapter(SensorAdapter):
             return (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
                     and (above is None or value > above))
 
+        sweep = self.config.get("sweep", {})
+        if not isinstance(sweep, dict) or set(sweep) - {"bands", "period_s", "gain_db", "for_s"}:
+            raise ValueError("sweep takes a table with bands, period_s, gain_db and for_s only")
+        if sweep and not sweep.get("bands"):
+            raise ValueError("sweep.bands names no band")
+        if ("period_s" in sweep and not number(sweep["period_s"], 0)
+                or "gain_db" in sweep and not number(sweep["gain_db"])
+                or "for_s" in sweep and not (number(sweep["for_s"], 0) and sweep["for_s"] <= SWEEP_MAX_S)
+                or not all(number(b.get(k), 0) for b in sweep.get("bands", []) for k in ("center_hz", "sample_rate"))):
+            raise ValueError("sweep: period_s, center_hz and sample_rate take a number above 0, gain_db a number, "
+                             f"for_s at most {SWEEP_MAX_S}")
         # now, not on the road: these are first used when the node moves, with nobody there to read an error
         if ("period_s" in mobile and not number(mobile["period_s"], 0)
                 or "gain_db" in mobile and not number(mobile["gain_db"])
                 or not all(number(b.get(k), 0) for b in mobile.get("bands", []) for k in ("center_hz", "sample_rate"))):
             raise ValueError("mobile: period_s, center_hz and sample_rate take a number above 0, gain_db a number")
-        for band in [*self.bands, *mobile.get("bands", [])]:
+        self._sweep = sweep
+        self._sweeping = False  # decided in `poll`, when no measurement is under way
+        self._sweep_began: float | None = None  # on the monotonic clock: a corrected wall clock changes nothing
+        self._home_last: datetime | None = None  # the last round of the usual bands, during a sweep and after it
+        self._swept: datetime | None = None  # the last round of the sweep
+        self._unread = 0  # bands the last round of the sweep could not read
+        self._clock = time.monotonic
+        if sweep and ("gain_db" not in sweep or self.config.get("gain_db") is None):
+            # automatic gain turns a stronger signal into the same level: no meter. The usual bands need their own, or
+            # the radio could stay at the sweep's gain
+            raise ValueError("sweep needs gain_db in its table and for the usual bands")
+        if "gain_db" in mobile and self.config.get("gain_db") is None:
+            # not refused: a node that had this would not start after an update, and nothing of it would be watched
+            log.warning("%s: mobile.gain_db is ignored: it needs a gain_db for the usual bands as well", self.sensor_id)
+            self._mobile = {k: v for k, v in mobile.items() if k != "gain_db"}
+        for band in [*self.bands, *mobile.get("bands", []), *sweep.get("bands", [])]:
             if not LABEL.fullmatch(str(band["name"])):
                 raise ValueError(f"band name {band['name']!r}: lower-case letters, digits, _ and - only")
         root = self.config.get("driver_root")
@@ -505,7 +535,10 @@ class SpectrumAdapter(SensorAdapter):
             raise ValueError("driver_root takes the full path of a directory")
 
     def _now_set(self, key: str, default=None, moving: bool | None = None):
-        """A setting as it stands now: the one of `mobile` while the node moves, if it has one."""
+        """A setting as it stands now: the one of `sweep` during a sweep, else the one of `mobile` while the node
+        moves, else the adapter's own."""
+        if self._sweeping and key in ("bands", "period_s", "gain_db"):
+            return self._sweep.get(key, 1 if key == "period_s" else self.config.get(key, default))
         if (self._moving if moving is None else moving) and key in self._mobile:
             return self._mobile[key]
         return self.config.get(key, default)
@@ -516,7 +549,7 @@ class SpectrumAdapter(SensorAdapter):
             self._switched = True
 
     def capabilities(self) -> Capabilities:
-        return Capabilities(("rf.band_power", "rf.spectrum"), timestamp_precision_ms=1000.0,
+        return Capabilities(("rf.band_power", "rf.spectrum", "rf.sweep"), timestamp_precision_ms=1000.0,
                             requires_hardware=True, notes="receive-only, aggregate only")
 
     def _open(self) -> IqSource:
@@ -536,6 +569,8 @@ class SpectrumAdapter(SensorAdapter):
 
     def stop(self) -> None:
         self._last, self._measured, self._failing = None, False, False  # started again, it measures at once
+        self._sweeping, self._sweep_began, self._home_last = False, None, None
+        self._swept, self._unread = None, 0
         job = self._job
         if job:
             with self._lock:
@@ -626,9 +661,32 @@ class SpectrumAdapter(SensorAdapter):
                     raise job.error
                 return self._publish(job.started, *job.result)
         if self._switched:  # only here: a measurement that was under way has been handed out and has set `_last`
-            self._switched, self._last = False, None
-        if seconds_since(now, self._last) < float(self._now_set("period_s", 60)):
+            self._switched, self._last, self._home_last = False, None, None
+        # During a sweep the usual bands are still measured as often as ever: what the radio records of its place does
+        # not stop, so a gap in it does not tell anybody who sees it that a search is going on.
+        active = False
+        if self._sweep:
+            if self._sweep_began is None:
+                self._sweep_began = self._clock()
+            active = self._clock() - self._sweep_began < float(self._sweep.get("for_s", 1800))
+        self._sweeping = False  # the settings of the usual bands, until decided otherwise
+        home_s = float(self._now_set("period_s", 60))
+        # never two usual rounds in a row: with a short usual period one would always be due, and nothing be searched
+        owed = self._home_last is not None and (self._swept is None or self._swept < self._home_last)
+        if active and self._home_last is not None:
+            self._sweeping = True
+            sweep_due = seconds_since(now, self._swept) >= float(self._now_set("period_s", 60))
+            # a usual round that is due goes first, unless a round of the sweep is both owed and due
+            if seconds_since(now, self._home_last) >= home_s and not (owed and sweep_due):
+                self._sweeping = False
+            elif not sweep_due:
+                return []
+        elif not active and seconds_since(now, self._home_last if self._sweep else self._last) < home_s:
             return []
+        if self._sweeping:
+            self._swept = now
+        else:
+            self._home_last = now
         blocking = (getattr(self._source, "blocking", False) if self._source
                     else self.config.get("source", "soapy") == "soapy")
         if not blocking:
@@ -658,16 +716,26 @@ class SpectrumAdapter(SensorAdapter):
                     except Exception as exc:  # noqa: BLE001 - nobody is left to tell
                         log.warning("%s: closing the radio failed: %s", self.sensor_id, type(exc).__name__)
 
+    @property
+    def fault_pending(self) -> bool:
+        """What a sweep reads is no recovery while the usual bands fail: the health would go back and forth, but only
+        during a sweep, and so tell of it."""
+        return self._sweeping and not self._measured
+
     def _failed(self, when: datetime) -> None:
         """A round failed before anything was measured: not `ready`. The first failure is retried at once (the
         radio may just have been plugged in); one that follows another waits a period, as after a partial round."""
         self._measured = False
         if self._failing:
             self._last = when
+        else:
+            self._home_last = None  # the first failure is retried at once, also where that time gates the round
         self._failing = True
 
     def _publish(self, when: datetime, events: list, worst: int, error: Exception | None) -> list:
         """Hand out a round. With `error`, a band failed after `events` were measured."""
+        if self._sweeping:  # a round of the sweep says nothing of the sensor's health (ADR-0047)
+            return events
         if worst > 1:
             self.health.resource["repeat_factor"] = float(worst)
         else:
@@ -690,21 +758,32 @@ class SpectrumAdapter(SensorAdapter):
         """
         moving = self._moving  # once: gain and bands of one round come from the same table
         gain = self._now_set("gain_db", moving=moving)
-        if self._source is not None and self._mobile and gain != self._opened_gain:
+        if self._source is not None and (self._mobile or self._sweep) and gain != self._opened_gain:
             self._close()  # the gain is set when the radio is opened
         if self._source is None:
             self._opened_gain = gain
-            self._source = self._open()
+            if not self._sweeping:  # a sweep opens it with its first band, where a failure is caught
+                self._source = self._open()
         fft = int(self.config.get("fft_size", 1024))
         n = fft * int(self.config.get("averages", 64))
         bins = int(self.config.get("spectrum_bins", 128))
         offset = self.config.get("calibration_db")
         events = []
         worst = 1
-        for band in self._now_set("bands", self.bands, moving):
+        failed = None  # why a band of the sweep could not be read
+        bands = self._now_set("bands", self.bands, moving)
+        for band in bands:
+            # A sweep tunes an eighth of the width above the centre: what is left out around the tuned frequency (the
+            # receiver's own spike) must not be the very frequency that was asked for.
+            tuned = ({**band, "center_hz": band["center_hz"] + band["sample_rate"] / 8} if self._sweeping else band)
             try:
-                iq, overflow, factor, suspect = self._measurement(band, n, fft)
+                if self._source is None:  # closed by a band that failed
+                    self._source = self._open()
+                iq, overflow, factor, suspect = self._measurement(tuned, n, fft)
             except Exception as exc:  # noqa: BLE001 - raised by `_publish`, after what was measured
+                if self._sweeping:  # the other bands are still searched
+                    failed = type(exc).__name__
+                    continue
                 if not events:
                     raise
                 return events, worst, _to_raise_later(exc)
@@ -727,6 +806,11 @@ class SpectrumAdapter(SensorAdapter):
                           quality_score=score, stage="aggregate",
                           privacy_class="public", timestamp_uncertainty_ms=1000.0)
             shift = offset or 0.0
+            if self._sweeping:  # a level to search by, seen by operators only and kept for days
+                events.append(make_event(event_type="rf.sweep", retention_category="short", metadata={
+                    "band": band["name"], "center_hz": band["center_hz"], "power_dbm": round(power + shift, 2),
+                    "occupancy": round(occupancy, 3), "band_count": len(bands)}, **common))
+                continue
             events.append(make_event(event_type="rf.band_power", metadata={
                 "band": band["name"], "center_hz": band["center_hz"], "bandwidth_hz": band["sample_rate"],
                 "power_dbm": round(power + shift, 2), "noise_floor_dbm": round(floor + shift, 2),
@@ -736,4 +820,12 @@ class SpectrumAdapter(SensorAdapter):
                 events.append(make_event(event_type="rf.spectrum", retention_category="short", metadata={
                     "band": band["name"], "center_hz": band["center_hz"], "span_hz": band["sample_rate"],
                     "bins_dbm": [round(float(v) + shift, 1) for v in db(grouped)]}, **common))
+        if self._sweeping:
+            # Never raised: health that came and went only while searching would tell anybody who sees it of the
+            # search. The dashboard says what is not being read (`band_count`, or nothing at all).
+            unread = len(bands) - len(events)
+            if unread and unread != self._unread:
+                log.warning("%s: %d of %d bands of the sweep cannot be read (%s)",
+                            self.sensor_id, unread, len(bands), failed)
+            self._unread = unread
         return events, worst, None
