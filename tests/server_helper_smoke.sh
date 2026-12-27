@@ -422,7 +422,7 @@ sleep 60
 [ "$(runs)" = "api core edge mqtt" ] || die "with a container of podman-compose run these run: $(in_ podman ps -a)"
 [ "$(in_ podman inspect --format '{{.State.Status}}' "$once")" != running ] || die "$once was started"
 ! in_ sh -c "tail -c +$from $HLOG" | grep "was stopped" || die "it was taken for the service"
-in_ podman rm -f "$once" >/dev/null
+in_ podman rm -f -v "$once" >/dev/null
 client more; all_there "after it"
 ok "a container of podman-compose run is not taken for core, and not started"
 
