@@ -793,11 +793,13 @@ Home Assistant): not done. Instead the camera adapter, when `preview_path` is se
 frame, `<preview_path>.tracks.json`, replaced atomically with each frame, mode 0640, removed when the camera closes or is
 switched off (the same opt-in and lifetime as the frame). It holds only numbers and a class from a closed list:
 (1) the boxes of the latest frame's detections (`person|vehicle|animal|package|motion`, four numbers in 0..1; a box that
-touches a privacy mask is left out; at most 50); (2) three 16x12 grids of counts for tracks that were confirmed:
+touches a privacy mask or a masked zone (`masked_zones`) is left out; at most 50); (2) three 16x12 grids of counts for tracks that were confirmed:
 where they started, where they stopped, and seconds spent standing still. No id, category, colour, time of day, path or
 image. Counts are kept in hourly buckets in the adapter's memory for at most 72 hours and are lost on restart; cells under a
 mask count nothing. Ages use the clock passed to the adapter (`seconds_since`): a step back starts a new bucket, a long
-gap drops the old ones.
+gap drops the old ones. A grid cell that a privacy mask or a masked zone touches counts nothing, and loses what it
+holds if the zones change so that it is touched; so no suggestion is made from activity there. A camera that is not told
+which zones are masked (an isolated plugin) counts nothing and writes no box.
 
 **What the server does.** Both routes (`GET /api/preview/detections`, `GET /api/zones/suggestions`, operators) sit
 behind the same guard as `/api/preview`: no fresh frame, no answer. The file is untrusted input: size limit, strict

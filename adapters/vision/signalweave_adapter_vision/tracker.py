@@ -353,7 +353,8 @@ class Tracker:
             if t.zone:
                 left_at = t.last_seen if expired else now
                 out.append(Transition("exited", t, t.zone, left_at,
-                                      (left_at - t.entered).total_seconds(), direction(t.origin, t.foot), view))
+                                      max(0.0, (left_at - t.entered).total_seconds()),
+                                      direction(t.origin, t.foot), view))
             if zone:
                 t.entered = now
                 out.append(Transition("entered", t, zone, now, None, direction(t.origin, t.foot), view))
@@ -390,6 +391,8 @@ class Tracker:
                                direction(t.origin, foot), view) for t, zone, entered, at, foot, view in told]
 
     def _update(self, detections: list[Detection], now: datetime) -> list[Transition]:
+        for t in self.tracks:  # a clock set back, also with the object in view: no visit began after now
+            t.entered = min(t.entered, now) if t.entered else None
         before = [] if self.guess else self._settle(None)  # guesses of the time before it was switched off
         pairs = self._pairs(detections, now)
         after = {j: (self.tracks[i], guess == "still") for i, j, guess in pairs if guess}
@@ -423,7 +426,6 @@ class Tracker:
             quiet = seconds_since(now, t.last_seen)
             if quiet == float("inf"):  # clock stepped back: restart this track's timers
                 t.last_seen, quiet = now, 0.0
-                t.entered = min(t.entered, now) if t.entered else None
             expired = quiet > self.max_age_s and id(t) not in waiting and t.seen is None
             out += self._look(t, now, expired)
             if not expired:

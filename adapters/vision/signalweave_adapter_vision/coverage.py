@@ -3,7 +3,8 @@
 Memory only while the camera runs; the one thing written out is a sidecar next to the preview frame (same
 opt-in, same lifetime: removed when the camera closes, see camera.py). A cell holds a number, never a track,
 a time of day, an id or a path. Counts go in hourly buckets and the buckets older than WINDOW_H are dropped, so
-nothing older than three days is kept. Cells under a privacy mask count nothing.
+nothing older than three days is kept. A cell that a privacy mask or a masked zone touches counts nothing, and loses
+what it holds when it gets to be one. While it is not known which zones are masked, nothing is counted.
 """
 from __future__ import annotations
 
@@ -62,9 +63,26 @@ class _Bucket:
 
 class Coverage:
     def __init__(self, masks: list[Zone] | None = None):
-        self.masks = masks or []
+        self._hidden: tuple[Zone, ...] | None | bool = False  # False: never set
+        self._blocked: frozenset[int] = frozenset()  # the cells that count nothing
         self._buckets: deque[_Bucket] = deque(maxlen=WINDOW_H + 1)
         self._last: dict[int, tuple[tuple[float, float], datetime]] = {}  # id(track) -> (foot, seen at)
+        self.hide(masks or [])
+
+    def hide(self, zones: list[Zone] | None) -> None:
+        """The places that count nothing from now on: privacy masks and masked zones. None: not known which they
+        are, so that every place may be one."""
+        hidden = None if zones is None else tuple(zones)
+        if hidden == self._hidden:
+            return
+        self._hidden = hidden
+        self._blocked = frozenset(
+            i for i in range(COLS * ROWS) if hidden is None or box_masked(
+                hidden, (i % COLS / COLS, i // COLS / ROWS, (i % COLS + 1) / COLS, (i // COLS + 1) / ROWS)))
+        for b in self._buckets:
+            for layer in (b.starts, b.stops, b.dwell):
+                for i in self._blocked:
+                    layer[i] = 0.0
 
     def clear(self) -> None:
         self._buckets.clear()
@@ -87,11 +105,11 @@ class Coverage:
         tracks that became confirmed on this frame. Only confirmed tracks of the KINDS count."""
         b = self._bucket(now)
         for t in newly_confirmed:
-            if t.kind in KINDS and not masked(self.masks, t.origin):
+            if t.kind in KINDS and cell_of(*t.origin) not in self._blocked:
                 b.starts[cell_of(*t.origin)] += 1
         for t in finished:
             self._last.pop(id(t), None)
-            if t.kind in KINDS and t.confirmed and not masked(self.masks, t.foot):
+            if t.kind in KINDS and t.confirmed and cell_of(*t.foot) not in self._blocked:
                 b.stops[cell_of(*t.foot)] += 1
         live = set()
         for t in tracks:
@@ -100,7 +118,7 @@ class Coverage:
                 continue
             prev = self._last.get(id(t))
             self._last[id(t)] = (t.foot, now)
-            if prev is None or masked(self.masks, t.foot):
+            if prev is None or cell_of(*t.foot) in self._blocked:
                 continue
             (px, py), seen = prev
             step = seconds_since(now, seen)
