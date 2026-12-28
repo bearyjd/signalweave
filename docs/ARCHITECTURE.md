@@ -1250,7 +1250,7 @@ dashboard's export begins with the coverage rows unless a person unticks the box
    | `not_watched` | `failed` | From a failed or degraded report to the next healthy one |
    | | `off` | Switched off |
    | | `restarted` | From the last report to the first of a new run, up to 15 minutes. Longer is `silent`. The edge marks only the first healthy report as `started`, so a fault counts as the first report of a run if the report that ends it is marked |
-   | | `silent` | Over 15 minutes between two reports, or before the first stored report of an expected camera. A node delivers in order (`apps/edge/signalweave_edge/spool.py:386`), so once a later report is here, nothing is normally still to come |
+   | | `silent` | Over 15 minutes between two reports, or before the first stored report of an expected camera. A node sends what it never sent first and then what it tried longest ago (`Spool.pending` in `apps/edge/signalweave_edge/spool.py`), so a later report can arrive before an earlier one that is waiting to be sent again |
    | | `motion_only` | For vehicles: the camera could not tell a vehicle. For people, animals and packages alone: it could not, and had sent none of these under the same software |
    | `unknown` | `not_heard` | Nothing more since the last report. The node may be holding it back |
    | | `expired` | From before the time from which both the reports and the counted types are still stored |
