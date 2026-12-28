@@ -57,9 +57,10 @@ PASSAGES = tuple(f"vision.{kind}.crossed_{way}" for kind, way in WAYS.values())
 
 
 def lines_json(a: Arrivals, tz: tzinfo, core: CoreService | None = None) -> dict[str, dict[str, Any]]:
-    """The passages at each line: of the whole period, of today, and of each day that had one. As in `totals`, a count
-    is None if nothing was counted and nobody is known to have been watching. `watched_today`: the coverage of today;
-    that of the period is with the coverage. Like that one it is only there for who is told of the lines. `core`: a day
+    """The passages at each line: of the whole period, of today, of each day that had one, and of each week (those of
+    `coverage_json`). As in `totals`, a count is None if nothing was counted and nobody is known to have been watching.
+    `watched_today` and `watched_by_week`: the coverage of today and of each week; that of the period is with the
+    coverage. Like that one they are only there for who is told of the lines. `core`: a day
     of 25 hours can begin before a period of 24 does, and what is missing of it is read there (in its snapshot).
     `gone`: no camera has a line of this name any more. A viewer is never told of such a line."""
     counts, cov = crossings_by_day(a.crossings, tz), a.coverage
@@ -76,21 +77,34 @@ def lines_json(a: Arrivals, tz: tzinfo, core: CoreService | None = None) -> dict
     def of(line: str, which: Iterable[str], counts: Counter = counts) -> dict[str, int]:
         which = list(which)
         return {column: sum(counts[day, line, *what] for day in which) for column, what in WAYS.items()}
+    weeks = _weeks([*a.daily, *days])
+    of_weeks = [(key, *_week(monday, tz)) for key, monday in weeks.items()]
+    in_week = {key: [day for day in days if week_of(date.fromisoformat(day)) == key] for key in weeks}
     out = {}
     named = {line for c in (counts, of_today) for _, line, *_ in c}
     for line in sorted({*cov.lines_to_list, *whole.lines_to_list, *named}):
         seen = {**over(cov.of_line(line), [("all", cov.since, cov.until)]),
                 **over(whole.of_line(line), [("today", start, cov.until)])}
+        weekly_seen = over(cov.of_line(line), of_weeks)
 
         def known(n: dict[str, int], times: Times) -> dict[str, int | None]:
             return {column: v if v or times.seconds()["some_s"] else None for column, v in n.items()}
         out[line] = {"total": known(of(line, days), seen["all"]),
                      "today": known(of(line, [a.today], of_today), seen["today"]),
                      "by_day": {day: n for day in days if any((n := of(line, [day])).values())},
+                     "by_week": {w: known(of(line, in_week[w]), weekly_seen[w]) for w in weeks},
                      **({"gone": True} if cov.lines is not None and line not in cov.lines_now else {}),
                      **({} if cov.lines is None else {
-                         "watched_today": {"state": seen["today"].state, **seen["today"].seconds()}})}
+                         "watched_today": {"state": seen["today"].state, **seen["today"].seconds()},
+                         "watched_by_week": {w: {"state": weekly_seen[w].state, **weekly_seen[w].seconds()}
+                                             for w in weeks}})}
     return out
+
+
+def _weeks(days: Iterable[str]) -> dict[str, date]:
+    """The ISO weeks of these days, each with its Monday, oldest first."""
+    mondays = sorted({date.fromisoformat(day) - timedelta(days=date.fromisoformat(day).weekday()) for day in days})
+    return {week_of(monday): monday for monday in mondays}
 
 
 def coverage_json(a: Arrivals, tz: tzinfo) -> dict[str, Any]:
@@ -105,10 +119,7 @@ def coverage_json(a: Arrivals, tz: tzinfo) -> dict[str, Any]:
         return {key: {**say(times[key]), "over": end <= cov.now} for key, _, end in periods}
 
     days = day_periods(a.daily, tz)
-    weeks: dict[str, date] = {}
-    for day in a.daily:
-        monday = date.fromisoformat(day) - timedelta(days=date.fromisoformat(day).weekday())
-        weeks.setdefault(week_of(monday), monday)
+    weeks = _weeks(a.daily)
     return {
         **cov.as_json(), "days": by(days),
         "weeks": by([(key, *_week(monday, tz)) for key, monday in weeks.items()]),

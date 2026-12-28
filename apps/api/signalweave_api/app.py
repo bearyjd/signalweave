@@ -78,7 +78,9 @@ from signalweave_core.attention import reference as attention_reference
 from signalweave_core.cameras import OPERATOR_TYPES, line_names
 from signalweave_core.checklist import checklist
 from signalweave_core.countcheck import KINDS as COUNT_KINDS
+from signalweave_core.countcheck import LINE_KINDS as COUNT_LINE_KINDS
 from signalweave_core.countcheck import NOTE as COUNT_NOTE
+from signalweave_core.countcheck import WAYS as COUNT_WAYS
 from signalweave_core.countcheck import Busy, CountChecks, NotYours
 from signalweave_core.coverage import CROSSED, Coverage, Scope, coverage, watching
 from signalweave_core.serverhelper import NotNow, ServerHelper
@@ -1972,10 +1974,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         said = AlertRules(c).zones_described(reference(c))
         for sensor in sorted(sensors):
             if not said.get((node, sensor), ([], True))[1]:
-                raise HTTPException(409, f"It is not certain which zones {node}/{sensor} has now, so they cannot be "
-                                         "changed or tested. Wait for its next report (at most an hour) or restart the "
-                                         "edge, then start again. If the node's clock is or was wrong, correct it; "
-                                         "then this takes two hours.")
+                raise HTTPException(409, f"It is not certain which zones or lines {node}/{sensor} has now, so "
+                                         "they cannot be changed or tested. Wait for its next report (at most an "
+                                         "hour) or restart the edge, then start again. If the node's clock is or was "
+                                         "wrong, correct it; then this takes two hours.")
         return said
 
     @app.get("/api/zones")
@@ -2063,21 +2065,35 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
 
+    def lines_reported(c: CoreService, reading: dict | None = None) -> dict[tuple[str, str], list[str]]:
+        out: dict[tuple[str, str], list[str]] = {}
+        for x in current_lines(c, reading):
+            out.setdefault((x["node_id"], x["sensor_id"]), []).append(x["line"])
+        return out
+
     @app.get("/api/countchecks")
     def countchecks(who=Depends(operator), c: CoreService = Depends(core)):
-        return {"checks": CountChecks(c).results(now(), walk_reported(c)), "note": COUNT_NOTE}
+        return {"checks": CountChecks(c).results(now(), walk_reported(c), lines_reported(c)), "note": COUNT_NOTE}
 
     @app.post("/api/countchecks")
     def countcheck_start(body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
+        """`{node, sensor, zone, kind}`, or for one way of a line `{node, sensor, line, way, kind}`."""
         node, sensor = camera_of(body)
-        zone_name, kind = body.get("zone"), body.get("kind")
-        if not isinstance(zone_name, str) or kind not in tuple(COUNT_KINDS):
-            raise HTTPException(422, "zone must be a zone, and kind one of " + ", ".join(COUNT_KINDS))
-        if zone_name not in walk_reported(c, certain_zones(c, node, [sensor])).get((node, sensor), ()):
-            raise HTTPException(404, "that camera does not report this zone")
+        at_line = "line" in body
+        what, way, kind = "line" if at_line else "zone", body.get("way"), body.get("kind")
+        name, kinds = body.get(what), tuple(COUNT_LINE_KINDS if at_line else COUNT_KINDS)
+        if at_line and ("zone" in body or way not in COUNT_WAYS):
+            raise HTTPException(422, "a check of a line names a line and a way, in or out, and no zone")
+        if not at_line and "way" in body:
+            raise HTTPException(422, "only a line has a way")
+        if not isinstance(name, str) or kind not in kinds:
+            raise HTTPException(422, f"{what} must be a {what}, and kind one of " + ", ".join(kinds))
+        there = (lines_reported if at_line else walk_reported)(c, certain_zones(c, node, [sensor]))
+        if name not in there.get((node, sensor), ()):
+            raise HTTPException(404, f"that camera does not report this {what}")
         if c.latest_sensor_adapters().get((node, sensor), {}).get("metadata", {}).get("vehicle_events") is False:
             raise HTTPException(409, "This camera only sees motion, so it counts nothing yet. Switch its detector on.")
-        return count_change(lambda: CountChecks(c).start(node, sensor, zone_name, kind, now(), who["name"]))
+        return count_change(lambda: CountChecks(c).start(node, sensor, name, kind, now(), who["name"], way))
 
     @app.post("/api/countchecks/{check_id}/taps")
     def countcheck_taps(check_id: str, body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):

@@ -306,3 +306,29 @@ assert.equal(said({ zones: 0 }), "has 0 zones");
 assert.equal(said({ points: [0, 0, 1, 1] }), "where a line is");
 console.log("ok");
 """)
+
+
+def test_the_passages_by_week():
+    node("""
+const n = {people_in: 3, people_out: 2, vehicles_in: 0, vehicles_out: 0, animals_in: null, animals_out: null};
+const none = Object.fromEntries(Object.keys(n).map((k) => [k, null]));
+const whole = {state: "watched", length_s: 7200, watched_s: 7200, some_s: 7200, not_watched_s: 0, unknown_s: 0};
+const weeks = {"2026-W51": whole, "2026-W52": whole};
+const summary = {lines: {Gate: {by_week: {"2026-W51": none, "2026-W52": n}, watched_by_week: weeks},
+  Old: {gone: true, by_week: {"2026-W51": n, "2026-W52": none}, watched_by_week: weeks}},
+  coverage: {lines: {}, weeks: {"2026-W51": {over: true}, "2026-W52": {over: false}}}};
+const got = lineWeeks(summary);
+assert.deepEqual(got.head, ["Week", "Line", "People", "Vehicles", "Animals", "Watched"]);
+assert.deepEqual(got.rows, [["2026-W52, so far", "Gate", "3 in, 2 out", "0 in, 0 out", "–", "all of it"],
+  ["2026-W51", "Gate", "–", "–", "–", "all of it"],
+  ["2026-W51", "Old", "3 in, 2 out", "0 in, 0 out", "–", "all of it"]]);
+assert.equal(lineWeeks(summary, 1).rows.length, 1);
+const viewer = {lines: {Gate: {by_week: {"2026-W52": n}}}, coverage: {}};
+assert.deepEqual(lineWeeks(viewer).rows, [["2026-W52", "Gate", "3 in, 2 out", "0 in, 0 out", "–"]]);
+// who is not told of the watching reads 0 before the line was drawn: those weeks are left out
+const zero = Object.fromEntries(Object.keys(n).map((k) => [k, 0]));
+const drawn = {lines: {Gate: {by_week: {"2026-W50": zero, "2026-W51": n, "2026-W52": zero}},
+  New: {by_week: {"2026-W50": zero, "2026-W51": zero, "2026-W52": zero}}}, coverage: {}};
+assert.deepEqual(lineWeeks(drawn).rows.map(([w, name]) => [w, name]), [["2026-W52", "Gate"], ["2026-W51", "Gate"]]);
+assert.deepEqual(lineWeeks({coverage: null}).rows, []);
+""")

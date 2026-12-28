@@ -490,9 +490,10 @@ during one walk.
 - Not claimed: no accuracy, range or false-alarm figure. Real cameras are untested here (synthetic events only);
   treat it as experimental until a real walk has been recorded in research/HARDWARE-BENCHMARKS.md.
 
-- **Count check** (ADR-0030; how to do one: docs/OPERATOR-HANDBOOK.md). An admin taps for each one that enters a zone; core compares that with the
+- **Count check** (ADR-0030; how to do one: docs/OPERATOR-HANDBOOK.md). An admin taps for each one that enters a zone, or passes a line one way; core compares that with the
   camera's counts once the camera has reported from after the end. Operators read the results, viewers get nothing. API: `GET /api/countchecks`
-  (operator); `POST /api/countchecks` with `{node, sensor, zone, kind}`, `POST /api/countchecks/{id}/taps` and `/stop` with
+  (operator); `POST /api/countchecks` with `{node, sensor, zone, kind}`, or for a line `{node, sensor, line, way, kind}` (`way`: `in` or `out`;
+  such a check has `line` and `way` in place of `zone`), `POST /api/countchecks/{id}/taps` and `/stop` with
   `{elapsed_ms, taps: [{n, at_ms}], undo: [n]}`, `DELETE /api/countchecks/{id}` (admin; only who started it can tap). Audit records
   `countcheck.started`, `.stopped` and `.deleted`, without zone or counts. A camera that only detects motion is refused (409). The
   state is one row of `settings`. Core works the results out and deletes the single taps, so it must be running.
@@ -1254,8 +1255,8 @@ log on the page shows 100 at a time, so other records are soon further back: **O
 - A line that goes up and down in the picture does better than a level one where people walk to and fro along it.
 - Who turns, sits down or gets up just at the line may be missed. Who goes away and turns there may be told only when they leave the picture, with the right time. A stop, a fault or new lines before that lose it.
 - A shadow is allowed for beside a hidden place. A strong reflection, or a box that shows one side of somebody at the edge, is not: it can still make a crossing of somebody who stayed in the hidden place.
-- The Overview shows each line's passages of today, Activity those of 90 days, and the CSV report those of each day or week. `GET /api/summary` has them under `lines`. The events are in History, and an alert rule can name a line.
-  Viewers read 0, and not "not known", for the time before the line was drawn.
+- The Overview shows each line's passages of today, Activity those of 90 days and of each week, and the CSV report those of each day or week. `GET /api/summary` has them under `lines`, also by week (`by_week`, with `watched_by_week`; null: not known). The events are in History, and an alert rule can name a line.
+  Viewers read 0, and not "not known", for the time before the line was drawn. Their weekly table leaves out a line's weeks before the first one with a passage; the API and the CSV report still say 0.
 - **In minus out is not the number inside.** Every passage that was missed stays in that sum. SignalWeave does not show it.
 - An older server refuses these events, and what it refused is lost. If you go back to one: delete rules for a line first, and `sensor.lines` events too, because the old server shows
   those to viewers.
