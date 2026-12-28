@@ -1568,6 +1568,9 @@ are stored, and when each consent ends. Admins get "Privacy controls" on the Adm
 
 The dashboard warns ("Worth a look") 30 days before the CA, dashboard or broker certificate ends. The dashboard and
 broker certificates last 825 days: `python3 scripts/signalweave_init.py --reissue-certs` replaces them and keeps the CA.
+The new ones keep the names of `SW_HOSTNAME` and of the old certificates, so no `--host` has to be repeated. Only the
+address the server listened on and no longer has is left out; `--drop-host NAME` leaves out another. The command lists
+what is no longer covered.
 The CA lasts 1825 days and nothing renews it: a new CA means a new secrets directory's `ca.crt` on every node and in
 every browser that trusts it. Plan it before the warning.
 

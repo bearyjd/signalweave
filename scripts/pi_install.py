@@ -1163,6 +1163,8 @@ def keep_version(root, s):
     if selected(root, "staged") == s["to"]:
         (root / "staged").unlink()
     note(root, s, state="done", reason=None)
+    with contextlib.suppress(OSError):  # the switch is done: a full disk leaves the installer of the version before
+        keep_switcher(root)
 
 
 def go_back(root, service, s, why, tried=False):
@@ -1321,11 +1323,18 @@ def settle(root, service):
             go_back(root, service, s, s["reason"] or "interrupted")
 
 
+def keep_switcher(root, release=None):
+    """The second unit runs a copy of the installer of the version that works (ADR-0037): keep it at that one."""
+    if release or (root / UPDATES).is_file():
+        release = release or selected(root, "current")
+        replace(root / SWITCHER, (root / "releases" / release / "scripts/pi_install.py").read_bytes())
+
+
 def allow_updates(root, node, release, on):
     """Let the dashboard switch between the versions that are here, or end that."""
     path = switch_unit_path(node)
     if on:
-        replace(root / SWITCHER, (root / "releases" / release / "scripts/pi_install.py").read_bytes())
+        keep_switcher(root, release)
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.exists():
             replace(path, switch_unit(node).encode())
@@ -1871,9 +1880,14 @@ def install(args):
             if args.action == "install" and args.remote_updates not in (None, updates):
                 with contextlib.suppress(OSError, subprocess.SubprocessError):
                     allow_updates(root, node, target, updates)
-            if switched and old:
-                point(root, "current", old)
-                restart(service)
+            if old:
+                if switched:
+                    point(root, "current", old)
+                # --remote-updates, repeated, has copied the installer of the version that did not work
+                with contextlib.suppress(OSError):
+                    keep_switcher(root)
+                if switched:
+                    restart(service)
             elif switched:
                 (root / "current").unlink(missing_ok=True)
                 systemctl("disable", "--now", service)
@@ -1885,6 +1899,8 @@ def install(args):
             (root / SWITCH).unlink(missing_ok=True)  # it told of versions that a person has gone over since
         if selected(root, "staged") == target:
             (root / "staged").unlink()
+        with contextlib.suppress(OSError):  # the version runs: a full disk does not undo that
+            keep_switcher(root)
         if args.action == "install":
             prune(root)
             if not probe()["linger"]:

@@ -424,3 +424,55 @@ def test_a_switch_has_the_lock_and_gives_it_to_nobody(installed, monkeypatch):
     assert seen == [(False, [])]
     with pi.alone(home / "install.lock") as free:  # nor does the node, which systemd has started, keep it
         assert free
+
+
+def newer_installer(tmp_path, monkeypatch):
+    """What is installed from now on has an installer that differs in one line."""
+    source = tmp_path / "newer-source"
+    for path in list(pi.source_files()):
+        copy = source / path.relative_to(pi.SOURCE)
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_bytes(path.read_bytes())
+    installer = source / "scripts/pi_install.py"
+    installer.write_text(installer.read_text() + "# newer\n")
+    monkeypatch.setattr(pi, "SOURCE", source)
+    monkeypatch.setattr(pi, "source_files", lambda base=source, files=pi.source_files: files(base))
+
+
+def switcher_is_of(home, release):
+    return (home / "switcher.py").read_bytes() == (home / "releases" / release / "scripts/pi_install.py").read_bytes()
+
+
+def test_an_update_and_a_rollback_bring_the_installer_of_the_second_unit_along(installed, monkeypatch):
+    tmp, home, install = installed
+    install("--remote-updates")
+    newer_installer(tmp, monkeypatch)
+    install(release=NEW)  # without repeating the flag: it stays on
+    assert switcher_is_of(home, NEW) and not switcher_is_of(home, OLD)
+    install("rollback")
+    assert switcher_is_of(home, OLD)
+
+
+def test_a_switch_in_the_dashboard_brings_the_installer_of_the_second_unit_along(installed, monkeypatch):
+    tmp, home, install = installed
+    install("--remote-updates")
+    newer_installer(tmp, monkeypatch)
+    install("--stage-only", release=NEW)
+    assert switcher_is_of(home, OLD)  # nothing runs it yet
+    assert Software(home, "porch", active=OLD, start=lambda n: True).ask({"from": OLD, "to": NEW}, 5) is None
+    done = switcher(tmp, home)
+    assert done.returncode == 0 and "done" in done.stdout, done.stderr
+    assert (home / "switcher.py").read_text().endswith("# newer\n") and switcher_is_of(home, NEW)
+
+
+def test_a_failed_update_with_the_flag_repeated_leaves_the_installer_that_works(installed, monkeypatch):
+    tmp, home, install = installed
+    install("--remote-updates")
+    newer_installer(tmp, monkeypatch)
+
+    def fails(service):
+        raise subprocess.CalledProcessError(1, "systemctl")
+    monkeypatch.setattr(pi, "restart", fails)
+    with pytest.raises(subprocess.CalledProcessError):
+        install("--remote-updates", release=NEW)
+    assert switcher_is_of(home, OLD)
