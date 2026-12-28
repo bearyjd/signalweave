@@ -1084,15 +1084,40 @@ counts are not changed. Only the built-in GPS and radio sensors take part, not p
 A signal strength meter per band (ADR-0047). It says how strong a band is, not what is sent or who sends it. Tried with
 made-up data only, and never with a tracker.
 
-**What it can miss.** The radio listens to one band at a time, for a few hundredths of a second, then moves on: each
-band is heard a few percent of the time at best. A transmitter that sends a short burst every few minutes will mostly be
-missed. A tracker that is silent or only records does not show at all. **Finding nothing does not mean there is
-nothing.** If you find a device, follow [If you find a tracker](ANTI-STALKING.md#if-you-find-a-tracker): do not drive
-home or anywhere secret with it.
+**What it can miss.** The radio listens to one slice of one band at a time, for a few thousandths of a second, then
+moves on. A pass over a country's bands takes about 10 seconds on a Pi 5 with a bladeRF, and each slice is heard for a
+few thousandths of a second of it. Short bursts are nearly always missed, and longer transmissions can be too. A tracker that is silent or only
+records does not show at all. **Finding nothing does not mean there is nothing.** If you find a device, follow
+[If you find a tracker](ANTI-STALKING.md#if-you-find-a-tracker): do not drive home or anywhere secret with it.
 
-Add the sweep as a prepared setting of the radio, so that an admin can start it from the dashboard. This needs a node
-that was installed with remote settings, see "Settings from the server". Both gains have to be set: with automatic gain
-the level would not rise as you come closer.
+**What you need.** A radio node installed with remote settings ("Settings from the server"), and a fixed `gain_db` on
+the radio: with automatic gain the level would not rise as you come closer. A radio with a fixed gain offers the scan
+by itself; nothing else has to be prepared. Update the server before the node: an older server refuses `rf.sweep`.
+
+**How to search.**
+1. **The box must reach its server**: the readings are shown by the server, so away from its network you see nothing.
+   Connect the node with a cable if you can: its own Wi-Fi sends during the sweep, and so does the phone or computer you
+   read the page on. Keep both several metres from the antenna, and go where there are few other people.
+2. Open Radio, pick the **country** you are in and press **Scan** (admins only; it asks for your password). **Stop
+   scan** goes back to the radio's installed setting.
+3. Wait until every band has a current reading, and press **This is quiet** away from what you search.
+4. Move the antenna slowly around the car or bag, inside and underneath. Stay at each place for a minute or more.
+   **Do not watch the page while driving.** Many trackers send only when they move; to search while moving, the server
+   has to travel with the box and somebody else has to drive. The quiet reading then means little, as the surroundings
+   change all the time.
+5. A band that rises again and again when the antenna is near one spot is worth looking at by hand.
+
+**What a country's scan listens on.** The bands on which phones send to public mobile networks, the short-range bands
+near 433, 868 or 915 MHz, and 2.4 GHz (`packages/event-schema/signalweave_events/regions.py`). Countries are grouped
+into a few regions, and a region may include a band one of its countries does not use. The list was collected on
+2026-12-27, mostly from volunteer-kept tables: it may be incomplete or out of date. The wide time-shared mobile bands
+(38, 40, 41, 42, 43, 48 and 5G n77 to n79) are left out. **Also not heard:** satellite uplinks (satellite trackers),
+315 MHz and Japan's 426 MHz, 1.2, 5 and 5.8 GHz (video transmitters, Wi-Fi), ultra-wideband, the VHF and UHF of radio
+microphones, and everything else outside the listed spans. A country that is not listed cannot be chosen. A host so
+slow that a pass takes over 30 seconds shows bands as having no reading. To take the scan away from a radio, put
+`scan = false` in its `[[adapter]]` block.
+
+To search other bands, prepare a setting of your own, with `bands` in place of a country:
 
 ```toml
 [[option]]
@@ -1106,33 +1131,15 @@ bands = [{ name = "ism_915", center_hz = 915e6, sample_rate = 2e6 }]     # measu
 sweep = { for_s = 1800, period_s = 1, gain_db = 30, bands = [
   { name = "low_433", center_hz = 433.92e6, sample_rate = 2e6 },
   { name = "mid_915", center_hz = 915e6, sample_rate = 8e6 },
-  { name = "ble_37", center_hz = 2.402e9, sample_rate = 4e6 },
-  { name = "ble_38", center_hz = 2.426e9, sample_rate = 4e6 },
-  { name = "ble_39", center_hz = 2.480e9, sample_rate = 4e6 },
 ] }
 ```
 
-Each band covers only about `sample_rate` hertz near `center_hz` (in a sweep from three eighths below to five eighths
-above). The three `ble_` bands are where Bluetooth LE devices announce themselves; they cover little else of 2.4 GHz.
-**GPS trackers mostly report over the mobile network.** Add the bands on which phones *send* to your mobile networks
-(the uplink bands; they differ by country and carrier, so look them up). More bands make each round longer, so each is
-heard less often.
+Each such band covers only about `sample_rate` hertz near `center_hz` (in a sweep from three eighths below to five
+eighths above). `region = "US"` in place of `bands` gives a country's list. Start such a setting under Admin by its
+name, and end it by choosing `installed`.
 
-1. Update the server before the node: an older server refuses `rf.sweep`.
-2. **The box must reach its server**: the readings are shown by the server, so away from its network you see nothing.
-   Connect the node with a cable if you can: its own Wi-Fi sends during the sweep, and so does the phone or computer you
-   read the page on. Keep both several metres from the antenna, and go where there are few other people.
-3. Under Admin, choose the setting `sweep` for the radio. Open Radio, wait until every band has a current reading, and
-   press **This is quiet** away from what you search.
-4. Move the antenna slowly around the car or bag, inside and underneath. Stay at each place for a minute or more.
-   **Do not watch the page while driving.** Many trackers send only when they move; to search while moving, the server
-   has to travel with the box and somebody else has to drive. The quiet reading then means little, as the surroundings
-   change all the time.
-5. A band that rises again and again when the antenna is near one spot is worth looking at by hand.
-
-The sweep ends by itself after `for_s` seconds (30 minutes, at most 2 hours). For another, choose `installed` first and
-then `sweep` again. A node that restarts with the setting chosen sweeps again. The usual bands go on being measured
-during the sweep.
+The scan ends by itself after `for_s` seconds (30 minutes, at most 2 hours). Press **Stop scan**, then **Scan** for
+another. A node that restarts with a scan chosen scans again. The usual bands go on being measured during the sweep.
 
 A live camera (device index, `/dev/` path or `rtsp://` URL) is detected and tracked on a thread of its own, at the
 camera's rate and at most `max_fps` times a second (default 8; costs in docs/HARDWARE.md); each tick only collects the finished events, stamped

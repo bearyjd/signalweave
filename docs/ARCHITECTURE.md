@@ -2654,9 +2654,13 @@ the energy it sends, with the antenna close to it.
 **Decision.**
 1. The radio adapter has a `sweep` table (bands, period, gain, duration). For that duration after it starts it sends
    `rf.sweep` of those bands: band, centre, level, busy share. Energy only, no spectrum, nothing demodulated. Between
-   them it measures its usual bands as often as ever. Fixed gain is required. Each band is tuned an eighth of its width
-   above its centre, so that the receiver's own spike, which is left out, is not on the frequency asked for.
-2. It is started by choosing a prepared setting (ADR-0031). No new kind of command. It ends by itself after `for_s`
+   them it measures its usual bands as often as ever. Fixed gain is required. A band set by hand is tuned an eighth of the
+   sample rate above its centre, so that the receiver's own spike, which is left out, is not on the frequency asked
+   for. A region's bands are read slice by slice, moved every other pass so that each spot and edge is heard.
+2. It is started by choosing a setting (ADR-0031). No new kind of command. A radio with a fixed gain offers one
+   `scan-<region>` setting for every region by itself, without the node's owner preparing it: the country is picked on
+   the Radio page when somebody searches, and can be anywhere. It stays receive-only and takes the password. These do
+   not count towards the node's own limit of settings. It ends by itself after `for_s`
    (1800, at most 7200) on a monotonic clock.
 3. An event type of its own: operators only, `short` retention, not in the radio baseline or the Radio charts. A round of the sweep
    changes nothing of the sensor's health, which everybody signed in can see: a band it cannot read is logged, and the

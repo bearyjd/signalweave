@@ -88,6 +88,7 @@ from signalweave_core.walktest import WALK_SECONDS, WalkTests
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.commands import ABSENT, SAME_NAME, starts_real, validate_settings
 from signalweave_events.privacy import EVENT_TYPES, NAME
+from signalweave_events.regions import COUNTRIES
 from signalweave_events.zone_presets import ZONE_PRESETS
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -2081,8 +2082,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     @app.get("/api/sweep")
     def sweep(seconds: int = Query(600, ge=1, le=600), who=Depends(operator), c: CoreService = Depends(core)):
         """EXPERIMENTAL (ADR-0047). What radios that are sweeping said lately: one row for each node, radio and band.
-        `age_s`: how old the newest reading is, the larger of the time since it arrived and the difference between
-        its own time and its arrival (a late one is not the level now, and with a clock that is wrong nobody can tell).
+        `age_s`: how old the newest reading is, the time since it arrived plus the difference between its own time and
+        its arrival (a late one is not the level now, and with a clock that is wrong nobody can tell).
         `points`: [arrival, level], in the order of arrival."""
         ref = now()
         rows: dict[tuple, dict] = {}
@@ -2091,11 +2092,13 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             row = rows.setdefault((e["node_id"], e["sensor_id"], m["band"]), {
                 "node": e["node_id"], "sensor": e["sensor_id"], "band": m["band"], "points": []})
             late = abs((parse_ts(received) - parse_ts(e["timestamp"])).total_seconds())
-            row.update(age_s=max(0.0, (ref - parse_ts(received)).total_seconds(), late),
+            row.update(age_s=max(0.0, (ref - parse_ts(received)).total_seconds()) + late,
                        band_count=m.get("band_count"), flags=e["quality"].get("flags", []),
                        simulated=bool(e["provenance"].get("synthetic")))
             row["points"].append([received, m["power_dbm"]])
-        return {"rows": [rows[k] for k in sorted(rows)], "until": format_ts(ref)}
+        return {"rows": [rows[k] for k in sorted(rows)], "until": format_ts(ref),
+                "countries": sorted(([code, name, plan] for code, (name, plan) in COUNTRIES.items()),
+                                    key=lambda row: row[1])}
 
     @app.get("/api/storage")
     def storage(who=Depends(operator_or_token), c: CoreService = Depends(core)):

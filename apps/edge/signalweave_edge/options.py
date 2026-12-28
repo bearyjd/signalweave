@@ -33,6 +33,7 @@ from typing import Any
 
 from signalweave_events.commands import ABSENT, INSTALLED, option_name_ok, starts_real
 from signalweave_events.privacy import OPTION_TYPES
+from signalweave_events.regions import PLANS
 from signalweave_sdk import SensorAdapter
 
 from .config import EdgeConfig, build_adapters, make_adapter
@@ -92,6 +93,9 @@ class SensorOptions:
                 spoiled |= {sid} if known else ids
                 log.warning("option %d of edge.toml cannot be used, so nothing can be chosen for %s: %s", number,
                             sid if known else "any sensor", exc)
+        for sid, base in installed.items():
+            if sid not in spoiled:
+                self._add_scans(sid, base)
         for sensor in list(self._specs):
             if sensor.removeprefix(f"{self._node}-") not in spoiled:
                 self._offer(sensor, strict)
@@ -126,6 +130,22 @@ class SensorOptions:
             if KINDS[kind] == "gps":  # coordinates only if the person who wrote it asked for them
                 spec.setdefault("position", False)
             specs[name] = spec
+        self._specs[sensor] = specs
+
+    def _add_scans(self, sid: str, base: dict) -> None:
+        """A radio with a fixed gain can be told to search, for any region, with nothing prepared (ADR-0047). They do
+        not count towards `MAX_OPTIONS`, and a block of the node's own with such a name wins."""
+        gain = base.get("gain_db")
+        if base["type"] != "sdr" or base.get("scan") is False:
+            return
+        if isinstance(gain, bool) or not isinstance(gain, (int, float)):
+            return
+        sensor = f"{self._node}-{sid}"
+        specs = self._specs.get(sensor) or {INSTALLED: dict(base)}
+        own = base.get("sweep") if isinstance(base.get("sweep"), dict) else {}
+        own = {k: v for k, v in own.items() if k not in ("bands", "region")}
+        for plan in PLANS:
+            specs.setdefault(f"scan-{plan}", {**base, "sweep": {"gain_db": gain, **own, "region": plan}})
         self._specs[sensor] = specs
 
     def _offer(self, sensor: str, strict: bool) -> None:

@@ -1443,6 +1443,10 @@ async function radio() {
 
 $("#sweepsetquiet").onclick = sweepSetQuiet;
 $("#sweepclear").onclick = sweepClear;
+$("#sweepscan").onclick = sweepScan;
+$("#sweepstop").onclick = sweepEnd;
+$("#sweepradio").onchange = sweepState;
+$("#sweepcountry").onchange = sweepState;
 
 $("#rfpick").onchange = async (ev) => {
   rfSource = ev.target.value; rfChosen = true;

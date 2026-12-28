@@ -73,7 +73,7 @@ function drawOptions(list) {
     const row = [s.node_id, s.sensor_id, cell];
     if (admin) {
       const td = el("td");
-      if (!s.waiting) td.append(...s.choices.filter((o) => !o.chosen).map((o) => choiceButton(s.node_id, s.sensor_id, o)));
+      if (!s.waiting) td.append(...s.choices.filter((o) => !o.chosen && !o.option.startsWith("scan-")).map((o) => choiceButton(s.node_id, s.sensor_id, o)));
       row.push(td);
     }
     return row;
@@ -85,7 +85,7 @@ function choiceButton(node, sensor, o, quiet = "quiet") {
   return b;
 }
 // The buttons of the setup checklist: only what the node itself offers.
-const setupChoices = (c) => c.options.map((o) => choiceButton(c.node_id, c.sensor_id,
+const setupChoices = (c) => c.options.filter((o) => !o.startsWith("scan-")).map((o) => choiceButton(c.node_id, c.sensor_id,
   { option: o, adapter: null, real: o !== "absent" }, ""));
 
 function forgetOptions() {

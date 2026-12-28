@@ -293,11 +293,12 @@
     </div>
     <div class="card" id="sweepcard" hidden><h2>Sweep (experimental)</h2>
       <p class="muted">A signal strength meter for searching your own car and belongings. Your phone and this screen's computer send too: keep them several metres from the antenna. Press "This is quiet", then move the antenna slowly around what you search. Never watch this while driving.</p>
+      <p id="sweepstartrow" class="admin" hidden><label>Country <select id="sweepcountry"></select></label> <label id="sweepradiorow" hidden>Radio <select id="sweepradio"></select></label> <button type="button" id="sweepscan">Scan</button> <button type="button" id="sweepstop" class="quiet">Stop scan</button> <span id="sweepstate" class="muted"></span></p>
       <p><button type="button" id="sweepsetquiet">This is quiet</button> <button type="button" id="sweepclear">Clear peaks</button></p>
       <div id="sweepbands" aria-live="off"></div>
       <p id="sweepquiet" class="muted"></p>
       <p id="sweepnote" class="muted"></p>
-      <p class="bad">Finding nothing does not mean there is nothing. The radio hears each band for a moment every few seconds, so a short burst is mostly missed. A tracker can be silent for hours, one that never transmits does not show, and only the bands of the sweep setting are heard. If you find a device, do not drive home or anywhere secret with it, and ask the police before you remove it.</p>
+      <p class="bad">Finding nothing does not mean there is nothing. The radio hears each slice of a band for a few thousandths of a second about every ten seconds, so short bursts are nearly always missed. A tracker can be silent for hours, one that never transmits does not show, and only the bands of the chosen country are heard, from a list that may be incomplete. If you find a device, do not drive home or anywhere secret with it, and ask the police before you remove it.</p>
     </div>
     <p id="rf-source" class="sourceline" hidden></p>
     <ul id="rfwatched" class="watched"></ul>
