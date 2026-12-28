@@ -10,7 +10,7 @@ from typing import Any, Callable, Iterable, Iterator
 from signalweave_core.arrivals import WAYS
 from signalweave_events import parse_ts
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import StreamingResponse
+from starlette.responses import FileResponse, StreamingResponse
 
 FORMATS = {"jsonl": "application/x-ndjson", "csv": "text/csv; charset=utf-8"}
 COLUMNS = ("time_utc", "time_local", "event_type", "node_id", "sensor_id", "zone", "data", "confidence", "metadata")
@@ -113,4 +113,20 @@ class ClosingStream(StreamingResponse):
             await super().__call__(scope, receive, send)
         finally:
             with anyio.CancelScope(shield=True):  # also when this request was cancelled
+                await run_in_threadpool(self._done)
+
+
+class ClosingFile(FileResponse):
+    """A file that says when its sending is over, however it ends, so that it can be removed."""
+
+    def __init__(self, path: Any, done: Callable[[], None], **kw: Any):
+        super().__init__(path, **kw)
+        self._done = done
+
+    async def __call__(self, scope, receive, send) -> None:
+        import anyio
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
                 await run_in_threadpool(self._done)

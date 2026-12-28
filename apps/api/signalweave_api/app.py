@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import sqlite3
+import threading
 import time
 from contextlib import asynccontextmanager, contextmanager
 from datetime import date, datetime, timedelta, timezone
@@ -61,6 +62,7 @@ from signalweave_core import (
     privacy_surface,
     storagewatch,
     timeline,
+    workfiles,
 )
 from signalweave_core.alertrules import ACTIVITY_TYPES, COOLDOWNS, MAX_RULES, AlertRules, TooManyRules
 from signalweave_core.arrivals import COUNTED, arrivals, coverage_json, known_only, lines_json, periods, totals
@@ -86,6 +88,7 @@ from signalweave_core.suggest import NOTE as SUGGEST_NOTE
 from signalweave_core.suggest import suggest, valid_grid
 from signalweave_core.walktest import NOTE as WALK_NOTE
 from signalweave_core.walktest import WALK_SECONDS, WalkTests
+from signalweave_core.workfiles import WorkFolder
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.commands import ABSENT, SAME_NAME, starts_real, validate_settings
 from signalweave_events.privacy import EVENT_TYPES, NAME
@@ -94,12 +97,12 @@ from signalweave_events.zone_presets import ZONE_PRESETS
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import names, secondstep
+from . import handover, names, secondstep
 from . import tokens as tokens_module
 from .accounts import Accounts
 from .auth import CODE_ASKED, EVERYWHERE, NEW_PASSWORD_ASKED, ROLES, SESSION_S, AuthStore, password_trouble
 from .cursors import BadCursor, Cursors
-from .exporting import FORMATS, ClosingStream, as_csv, coverage_rows, jsonl, report_csv
+from .exporting import FORMATS, ClosingFile, ClosingStream, as_csv, coverage_rows, jsonl, report_csv
 from .places import Limits, Place
 from .secondstep import SecondStep, Wrong, is_app_code
 from .tokens import DAYS as TOKEN_DAYS
@@ -224,6 +227,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                                                                      type(exc).__name__)
                 await asyncio.to_thread(tell_revoked)
                 await asyncio.sleep(next(waits))
+        workfiles.clear(workfiles.parent_of(db_path))  # what a killed process left
         task = asyncio.create_task(tidy())
         yield
         task.cancel()
@@ -2266,6 +2270,48 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                              headers={"Content-Disposition": f"attachment; filename=signalweave.{format}",
                                       "X-SignalWeave-Coverage": "; ".join([watched["state"], *(
                                           f"{k}={watched[k]}" for k in ("watched_s", "length_s"))])})
+
+    building = threading.Lock()  # one bundle at a time: each needs room on disk for all of its period
+
+    @app.get("/api/handover")
+    def handover_bundle(request: Request, who=Depends(admin), when=Depends(period)):
+        """What was recorded in a day or range, as a zip to hand over (ADR-0050). It is built whole before the first
+        byte leaves and recorded in the audit log, with the checksum of its manifest. 409 if events of the period
+        were deleted while it was built; 429 while another is being built."""
+        since, until, z = when
+        if parse_ts(since) >= parse_ts(until):
+            raise HTTPException(422, "until must be after since")
+        if not building.acquire(blocking=False):  # held until the file is sent, so there is one copy at most
+            raise HTTPException(429, "another bundle is being made; try again when it is done")
+        work, token = None, request.cookies.get(COOKIE, "")
+
+        def over() -> None:
+            if work:
+                work.remove()
+            building.release()
+
+        def still_allowed() -> None:
+            if not auth.session(token):
+                raise HTTPException(401, "not signed in")
+
+        try:
+            work = WorkFolder(db_path)
+            c = CoreService(db_path, profile=profile, check_same_thread=False, backfill=False)
+            try:
+                bundle, detail = handover.build(c, work.path, since, until, tz=z, now=now(), by=who["name"],
+                                                still_allowed=still_allowed)
+                still_allowed()
+                c.audit(now(), "data.handover", detail)
+            finally:
+                c.close()
+        except BaseException as exc:
+            over()
+            if isinstance(exc, history.EventsDeleted):
+                raise HTTPException(409, str(exc)) from None
+            if isinstance(exc, handover.HandoverError):
+                raise HTTPException(507, str(exc)) from None
+            raise
+        return ClosingFile(bundle, done=over, media_type="application/zip", filename="signalweave-handover.zip")
 
     REPORT_DAYS = 400
 

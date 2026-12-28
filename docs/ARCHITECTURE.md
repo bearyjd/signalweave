@@ -2688,3 +2688,18 @@ radio levels, counts and their own devices over the same time.
 **Consequences.** Its coarse cells show that things happened in the same quarter hour, not that they belong together.
 
 **Cost of reversing.** Low: a route and a tab.
+
+### ADR-0050: Handover bundle
+
+**Context.** A person who believes they are followed may need to give what was recorded to somebody else, with what it
+can and cannot show. An export has the events only.
+
+**Decision.** One zip for a period: events, coverage, the period's audit records about data and sensors (without names or addresses), a README in plain words, an empty
+incident log, files the person adds on the command line, and a SHA-256 manifest whose own checksum is written in the
+audit log. It is built whole before it leaves; a deletion during the building stops it. No signature, no timestamp
+service, no network call.
+
+**Consequences.** The checksums show that nothing was changed after the bundle was made, not that the records are true:
+whoever runs the server can change them beforehand. Building needs free disk beside the database for the period.
+
+**Cost of reversing.** Low: one module, one route, one button.
