@@ -157,7 +157,13 @@
   case, a plan check on PostgreSQL. A sensor that sends no `sensor.health` makes the health lookup walk back through
   its events (as before, through `ix_events_type_ts`).
 - [x] Run CI: the workflow ran on GitHub (2026-12-16); the first run on `main` passed dependencies, test, stack (Docker) and image.
-- [ ] arm64 image: builds in CI under QEMU; never run, never built on a Pi or here (docs/RELEASING.md).
+- [ ] arm64 image: a CI job (`arm64`) builds it on a native arm64 runner and runs it with the three compose smoke tests.
+  Never built or run on a Pi; the vision flavour and the plugin sandbox are not run on arm64 (docs/RELEASING.md).
+- [ ] Tools for the proofs on an installed node (docs/PI-OPERATIONS.md, experimental):
+  - [x] `scripts/pi_reconcile.py`: every event of a window reconciled by id (`window`, `watch`, `restarts`).
+  - [ ] Run `watch` over an unbroken 72 hours, and `restarts` on a trial node.
+  - [x] `scripts/bench_spool.py`: spool write rate and WAL size (B8).
+  - [ ] Run it on the Pi's SD card, and on an SSD.
 - [ ] Package hashes, image signing and pinned CI actions (ADR-0013, partly implemented):
   - [x] Hash-pinned `requirements-base.txt` / `requirements-vision.txt`, Dockerfile `--require-hashes` with a `FLAVOUR` argument; `scripts/check_hashes.py` (offline, also in ci_local.sh and ci.yml) and `tests/test_supply_chain.py`. CI's `image` job builds the base flavour from these files for amd64 and arm64; the vision flavour has not been built in CI.
   - [ ] Image signing: procedure written in docs/RELEASING.md, never executed; no image is published.

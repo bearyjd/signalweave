@@ -51,7 +51,9 @@ version of an earlier build. The image also has `scripts/core_snapshot.py`, so t
 that belongs to the database.
 
 ## arm64
-**The arm64 image is only partly verified**: it builds in GitHub CI under QEMU (2026-12-16); it has not been built or run here or on a Pi.
+**The arm64 image is only partly verified.** CI's `arm64` job builds it on a native arm64 runner, runs it and runs the
+three compose smoke tests with Docker; the `image` job builds both architectures (arm64 under QEMU). It has not been
+built or run here or on a Pi, and the vision flavour and the plugin sandbox have not run on arm64.
 
 To build it on an x86-64 machine, register the qemu emulator once (needs root), then build:
 
