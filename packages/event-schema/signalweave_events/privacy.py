@@ -26,6 +26,7 @@ LABEL = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 # the name of a prepared setting: a label that cannot hold a MAC, a serial number or a key (12 hex digits)
 OPTION = re.compile(r"(?!.*(?:[0-9a-f][_-]*){12})[a-z][a-z0-9_-]{0,31}")
 RELEASE = re.compile(r"src-[0-9a-f]{12}")  # a version of a node's software, named by its content (ADR-0037)
+SETTINGS = re.compile(r"set-[g-v]{12}")  # a sensor's settings, told apart, never told; no hex, so no MAC
 TRACK = re.compile(r"[a-z0-9]{1,16}")
 EVENT_ID = re.compile(r"[A-Za-z0-9_.-]{8,64}")
 NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
@@ -105,7 +106,8 @@ EVENT_TYPES: dict[str, dict[str, Any]] = {
                       "consecutive_failures": NUM, "started": BOOL, "poll_ms": NUM},
     # what this sensor is (shown in the dashboard) and the property zones it watches; never masks
     "sensor.adapter": {"adapter": LABEL, "version": VERSION, "synthetic": BOOL, "requires_hardware": BOOL,
-                       "timestamp_precision_ms": NUM, "vision_events": BOOL, "vehicle_events": BOOL},
+                       "timestamp_precision_ms": NUM, "vision_events": BOOL, "vehicle_events": BOOL,
+                       "settings": SETTINGS},
     "sensor.zones": {"polygon": NUMS},
     # the lines it counts at, if it has any: how many there are, without a name, and the two points of each. And how
     # many zones the report names, on an event of its own: an older core refuses that one event and keeps the zones

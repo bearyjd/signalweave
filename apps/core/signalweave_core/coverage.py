@@ -1370,6 +1370,9 @@ class _Reader:
                     add(s, when[0], "software", when[1])
                 if was.get(cameras.CHOICE) != new.get(cameras.CHOICE):
                     add(s, when[0], "choice", when[1])
+                elif (was.get(cameras.SETTINGS) and new.get(cameras.SETTINGS)  # one that begins to say it has not
+                      and was[cameras.SETTINGS] != new[cameras.SETTINGS]):
+                    add(s, when[0], "detector_settings", when[1])
                 for what, old, now in (("zone", was["zones"], new["zones"]),
                                        ("line", was.get(cameras.LINES, {}), new.get(cameras.LINES, {}))):
                     if zone is not None and self.what not in (None, what):
@@ -1381,4 +1384,30 @@ class _Reader:
                             add(s, when[0], f"{what}_not_reported", when[1], name)
                         elif old[name] != now[name]:
                             add(s, when[0], f"{what}_shape", when[1], name)
+        if not self.viewer and any(t.startswith("rf.") for t in self.scope.types):
+            for s in there.values():
+                for at, after, what in self._radio_changes(s) if s.entry is None else ():
+                    add(s, at, what, after)
         return sorted(out, key=lambda c: (parse_ts(c["at"]), c["node_id"], c["sensor_id"], c["what"]), reverse=True)
+
+    def _radio_changes(self, s: _Sensor) -> list[tuple[str, str, str]]:
+        """(since when, after when, what) of a radio. It is on no list, so this goes by the descriptions that are still
+        stored, and ends with their retention."""
+        def find() -> list[tuple[str, str, str]]:
+            out, was, before = [], None, ""
+            radio = "rf" in (self._sends(s.key) or ())  # other sensors describe themselves too: theirs are not these
+            rows = self.core.db.execute(
+                "SELECT ts, body FROM events WHERE node_id=? AND sensor_id=? AND event_type='sensor.adapter' "
+                f"AND synthetic={int(s.simulated)}", self.names[s.key]).fetchall()
+            for ts, body in sorted(rows, key=lambda r: parse_ts(r[0])):
+                if parse_ts(ts) > self.now + cameras.LIVE:
+                    continue  # a wrong clock
+                new = conforming("sensor.adapter", json.loads(body)["metadata"])
+                if was and (radio or ADAPTERS.get(new["adapter"]) == "rf"):
+                    if was["settings"] and new["settings"] and was["settings"] != new["settings"]:
+                        out.append((ts, before, "radio_settings"))
+                    if (was["adapter"], was["version"]) != (new["adapter"], new["version"]):
+                        out.append((ts, before, "radio_software"))
+                was, before = new, ts
+            return out
+        return self._once(("radio", s.key, s.simulated), find) if s.key in self.names else []

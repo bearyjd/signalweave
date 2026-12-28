@@ -1391,7 +1391,7 @@ A viewer's zones are those that the cameras of the figure show them now (`Covera
 
 **What it cannot say.**
 - That the picture was usable: a covered or moved camera reads as watched, with a note beside it if its checks are on (ADR-0035), and so does a frozen one unless its check is on (ADR-0032).
-- That a detector's model, threshold or frame rate changed: the node does not report them, and a new metadata key would make an older core refuse the whole description (`packages/event-schema/signalweave_events/privacy.py:197-199`).
+- That the settings of a node's detector or radio changed before the node named them, or on a node that does not. Since this was built (experimental), `sensor.adapter` carries `settings`, a hash of them: a camera's change is recorded with its setup, a radio's is read from the descriptions that are still stored, so it ends with their retention (7 days). The switch of a moving node to other radio settings is not listed (those readings are marked `moving`), and `/api/rf/baseline` compares across a change without saying so. A server older than the key refuses a newer node's whole description, so the server is upgraded first.
 - That a clock was wrong by less than 5 minutes; that it was set wrong in the middle of a run that began live; or that a node booted offline with a clock that was less than 15 minutes behind.
 - Which hours lost events belong to.
 - That two installs share a node id: the reports of one hide the death of the other. The needs-attention list shows that conflict while it lasts (ADR-0016), and the counts of both are mixed anyway.

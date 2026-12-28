@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import abc
+import hashlib
+import json
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -30,6 +32,16 @@ class AdapterHealth:
     consecutive_failures: int = 0
     events_emitted: int = 0
     resource: dict[str, float] = field(default_factory=dict)
+
+
+_NO_HEX = str.maketrans("0123456789abcdef", "ghijklmnopqrstuv")
+
+
+def fingerprint(settings: dict[str, Any]) -> str:
+    """One set of settings told from another, in the shape of `sensor.adapter`'s `settings`."""
+    text = json.dumps(settings, sort_keys=True, default=str)
+    # the hash is written with g to v for 0 to f: the key must not be able to carry a MAC address
+    return f"set-{hashlib.sha256(text.encode()).hexdigest()[:12].translate(_NO_HEX)}"
 
 
 class SensorAdapter(abc.ABC):
@@ -70,6 +82,11 @@ class SensorAdapter(abc.ABC):
 
     def stop(self) -> None:
         self.health.state = "stopped"
+
+    def settings_id(self) -> str | None:
+        """A name (`fingerprint`) of the settings that decide what is counted or how strong a level is read, so that
+        the server can say when they changed (experimental). Never a setting itself. None: it cannot say."""
+        return None
 
     def set_moving(self, moving: bool) -> None:  # noqa: B027 - optional: most sensors have no use for it
         """The node is moving, or stands. A sensor with other settings for that takes them at its next measurement."""

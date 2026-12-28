@@ -1457,7 +1457,7 @@ async function radio() {
   $("#rfbar").hidden = !mixed; $("#rfpick").value = data.source;
   const box = $("#rf");
   const cards = [], end = data.coverage ? Date.parse(data.coverage.until) : serverNow();
-  drawLines("#rfwatched", sayCoverage(data.coverage, atNow(), false));
+  drawLines("#rfwatched", [...sayCoverage(data.coverage, atNow(), false), ...sayChanges(data.coverage, atNow())]);
   for (const band of new Set([...Object.keys(data.band_power), ...Object.keys(data.spectrum)])) {
     const card = el("div", null, "card"), points = data.band_power[band] || [];
     card.append(coded("h2", "band", band));

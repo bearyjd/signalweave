@@ -1064,7 +1064,10 @@
 - [x] Coverage where it was still missing (experimental, made-up data only, `tests/test_watched_gaps.py`): vehicles present in Home Assistant, part of a
   walk test, the presence list, unrecognized devices, changes and lost events on the timeline, lost events in the CSV report, changes in the alert
   history and banners.
-- [ ] Coverage still missing: changes of radio settings and of the detector's model, threshold and frame rate are not recorded; `/metrics` has no
+- [x] Changed radio and detector settings are listed for operators (experimental, made-up data only).
+- [ ] Changed settings: the radio baseline (`/api/rf/baseline`, unusual bands) does not mark a comparison across a change; a radio's changes end with
+  the retention of its descriptions; a moving node's switch of radio settings is not listed.
+- [ ] Coverage still missing: `/metrics` has no
   figure for setup changes or radios; alert messages say nothing of changes; `/api/events` and the first-run counts carry no coverage. Owner decisions:
   whether a changed privacy mask is said, and whether Home Assistant keeps showing a presence state while its sensor is silent.
 - [x] Coverage tried with a running Home Assistant: the state *unknown*, `expire_after`, and retained messages after a restart of Home Assistant.
