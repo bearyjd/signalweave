@@ -167,3 +167,6 @@ section.unloaded > :not(.ownstate) { display:none; }
 }
 .sweeprow { display:flex; flex-wrap:wrap; gap:.25rem 1rem; align-items:center; margin:.4rem 0; }
 .sweeprow strong { flex:0 0 9rem; } .sweeprow meter { flex:1 1 12rem; height:1.2rem; }
+.unmap { width:100%; max-height:360px; display:block; border:1px solid var(--line); border-radius:8px; margin-bottom:.75rem; }
+.unmap circle { fill:var(--bad); fill-opacity:.55; stroke:var(--bad); } .unmap circle.sim { fill:var(--muted); stroke:var(--muted); }
+.unmap .bar { stroke:var(--fg); stroke-width:2; fill:none; } .unmap text { fill:var(--muted); font-size:12px; }

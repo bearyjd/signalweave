@@ -62,6 +62,7 @@ from signalweave_core import (
     privacy_surface,
     storagewatch,
     timeline,
+    unrecognized,
     workfiles,
 )
 from signalweave_core.alertrules import ACTIVITY_TYPES, COOLDOWNS, MAX_RULES, AlertRules, TooManyRules
@@ -1266,6 +1267,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                         c: CoreService = Depends(core)):
         """Movement, radio levels, camera counts and registered devices of a period, side by side (ADR-0049)."""
         return timeline.timeline(c, reference(c), hours)
+
+    @app.get("/api/unrecognized")
+    def unrecognized_history(hours: int = Query(24, ge=1, le=24 * 30), who=Depends(operator),
+                             c: CoreService = Depends(core)):
+        """When something unregistered was on a node's network, how many at once, and where the node was (ADR-0048)."""
+        return unrecognized.sightings(c, reference(c), hours)
 
     @app.get("/api/presence")
     def presence(who=Depends(operator), c: CoreService = Depends(core)):

@@ -1065,6 +1065,24 @@ type = "presence"
 id = "lan"
 enrollments = "/data/enrollments.json" # python -m signalweave_adapter_env.presence enroll ...
 ```
+### Devices you did not register (experimental)
+The presence sensor can also record when something that is not enrolled was on the node's network, and how many at once, and the dashboard
+shows where the node was then (ADR-0048). Tried with made-up tables only.
+
+1. Enroll your own fixed equipment, or everything counts it: the router first, then printers, the server and the like, each with
+   `python -m signalweave_adapter_env.presence enroll --ref router --own-equipment --consent "mine"`. They are recognised and never reported.
+2. Add `report_unrecognized = true` to the `[[adapter]]` block of the presence sensor and restart the node.
+3. For positions, the node's GPS has to send them (`position = true` in its block; off by default on new nodes) and have a fix. The store then
+   holds where the node was.
+4. Operators and admins read it on **Timeline**, under Unrecognized devices: a table of times, and a map of the node's positions with no streets
+   (nothing is fetched from outside). The records are ordinary events: kept as long as standard data, deleted and exported with the rest, and
+   in a handover bundle.
+
+**What it misses.** The node only knows devices that have exchanged something with it: one that joined the network and never talked to the node
+is not noticed, and the node does not go looking. Devices that are only nearby, or on another network, are not seen at all, so a node that is
+away from a network with others on it records nothing. It does not tell devices apart: two times are not known to be the same device. Phones
+that use a new address count like any other.
+
 ### Timeline (experimental)
 The Timeline tab (operators and admins) shows one period, 6 hours, 24 hours or 7 days, in 96 equal cells (ADR-0049):
 whether a node with a GPS moved, the loudest reading of each radio band (shaded against that band only), the visits each

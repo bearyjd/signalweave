@@ -13,7 +13,11 @@ Enroll (consent of the device owner is required and recorded):
     python -m signalweave_adapter_env.presence enroll --ref kitchen-tablet --consent "name, date"
 The address is read from stdin so it does not land in shell history.
 
-config: enrollments (path), period_s, away_after_s, command (default `ip -s neigh show`),
+Equipment of your own that is always there (the router, a printer, the server) is enrolled with `--own-equipment`: it is
+recognised and never reported. With `report_unrecognized = true` the sensor also says whether anything that is not
+enrolled was on the network, and how many at once (ADR-0048). No address or other mark of such a device is kept or sent.
+
+config: enrollments (path), period_s, away_after_s, report_unrecognized, command (default `ip -s neigh show`),
 table (read this file instead of running the command).
 """
 from __future__ import annotations
@@ -63,13 +67,14 @@ class Enrollments:
     def digest(self, mac: str) -> str:
         return hmac.new(bytes.fromhex(self.key), _normalise(mac).encode(), hashlib.sha256).hexdigest()
 
-    def add(self, ref: str, mac: str, consent: str) -> None:
+    def add(self, ref: str, mac: str, consent: str, *, own_equipment: bool = False) -> None:
         if not REF_RE.match(ref) or IDENTIFIER_RE.search(ref):
             raise ValueError("ref must be a short lower-case label, not an identifier")
         if not consent.strip():
             raise ValueError("record who consented and when")
         self.devices[ref] = {"digest": self.digest(mac), "consent": consent.strip(),
-                             "at": datetime.now(timezone.utc).date().isoformat()}
+                             "at": datetime.now(timezone.utc).date().isoformat(),
+                             **({"own_equipment": True} if own_equipment else {})}
         # an earlier withdrawal stays listed: core may not have heard of it yet
         self.save()
 
@@ -115,11 +120,14 @@ class PresenceAdapter(SensorAdapter):
         self._seen: dict[str, datetime] = {}
         self._state: dict[str, bool] = {}  # what core was last told
         self._announced: set[tuple[str, str]] = set()
+        self._unknown: list[tuple[datetime, int]] = []  # how many were not enrolled, per reading; never which
+        self._unknown_said: tuple[int, datetime] | None = None
         self._started: datetime | None = None
         self._last: datetime | None = None
 
     def capabilities(self) -> Capabilities:
-        return Capabilities(("presence.enrolled_device",), timestamp_precision_ms=60_000.0,
+        unknown = ("presence.unrecognized",) if self.config.get("report_unrecognized") is True else ()
+        return Capabilities(("presence.enrolled_device", *unknown), timestamp_precision_ms=60_000.0,
                             notes="enrolled devices only")
 
     def _table(self) -> str:
@@ -139,10 +147,14 @@ class PresenceAdapter(SensorAdapter):
         self._started = not_after(self._started, now) or now
         self._seen = {ref: not_after(t, now) for ref, t in self._seen.items()}  # clock stepped back
         away_after = float(self.config.get("away_after_s", 600))
+        strangers: set[str] = set()  # of this reading only: one device may stand in the table with two addresses
         for ip, mac, state, confirmed in neighbours(table):
+            fresh = state == "REACHABLE" or confirmed <= 2 * period
             if not (ref := by_digest.get(enrolled.digest(mac))):
+                if fresh:
+                    strangers.add(mac)  # it is not nudged, and only how many there were is remembered
                 continue
-            if state == "REACHABLE" or confirmed <= 2 * period:
+            if fresh:
                 self._seen[ref] = now
             else:
                 self._nudge(ip)
@@ -164,6 +176,8 @@ class PresenceAdapter(SensorAdapter):
                 events.append(event({"enrollment_ref": ref, "present": False, "withdrawn": True},
                                     when=min(datetime.fromisoformat(at), now), event_id=digest))
         for ref in sorted(enrolled.devices):
+            if enrolled.devices[ref].get("own_equipment"):
+                continue
             seen = self._seen.get(ref)
             if seen and seconds_since(now, seen) <= away_after:
                 present = True
@@ -174,6 +188,22 @@ class PresenceAdapter(SensorAdapter):
             if self._state.get(ref) != present:
                 self._state[ref] = present
                 events.append(event({"enrollment_ref": ref, "present": present}))
+        if self.config.get("report_unrecognized") is True:
+            self._unknown = [(not_after(at, now), n) for at, n in self._unknown if seconds_since(now, at) <= away_after]
+            if strangers:
+                self._unknown.append((now, len(strangers)))
+            most, said = max((n for _, n in self._unknown), default=0), self._unknown_said
+            # "none" only after watching long enough, and only while something enrolled is seen: a table that shows
+            # nothing at all may just as well not be working
+            watching = seconds_since(now, self._started) > away_after and any(
+                seconds_since(now, seen) <= away_after for seen in self._seen.values())
+            due = said is None or said[0] != most or not 0 <= (now - said[1]).total_seconds() < 300
+            if (most or watching) and due:
+                self._unknown_said = (most, now)
+                events.append(make_event(
+                    sensor_id=self.sensor_id, node_id=self.node_id, event_type="presence.unrecognized", when=now,
+                    adapter=self.adapter_name, privacy_class="sensitive", retention_category="standard",
+                    timestamp_uncertainty_ms=60_000.0, metadata={"present": most > 0, "count": most}))
         self.health.events_emitted += len(events)
         return events
 
@@ -183,12 +213,15 @@ def main() -> None:
     ap.add_argument("action", choices=["enroll", "withdraw", "list"])
     ap.add_argument("--ref")
     ap.add_argument("--consent", default="")
+    ap.add_argument("--own-equipment", action="store_true",
+                    help="a router, printer or server of your own: recognised, never reported")
     ap.add_argument("--file", default=os.environ.get("SW_ENROLLMENTS", "/data/enrollments.json"))
     a = ap.parse_args()
     store = Enrollments(a.file)
     if a.action == "list":
         for ref, v in store.devices.items():
-            print(f"{ref}\tconsent: {v['consent']}\tenrolled {v['at']}")
+            own = "\town equipment" if v.get("own_equipment") else ""
+            print(f"{ref}\tconsent: {v['consent']}\tenrolled {v['at']}{own}")
         return
     if not a.ref:
         sys.exit("--ref is required")
@@ -197,7 +230,7 @@ def main() -> None:
         return
     mac = getpass.getpass("Device address: ") if sys.stdin.isatty() else sys.stdin.readline()
     try:
-        store.add(a.ref, mac, a.consent)
+        store.add(a.ref, mac, a.consent, own_equipment=a.own_equipment)
     except ValueError as exc:
         sys.exit(str(exc))
 

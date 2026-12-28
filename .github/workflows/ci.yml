@@ -19,6 +19,7 @@ jobs:
       - run: uv pip install -p .venv/bin/python -e ".[mqtt,api,vision,dev]"
       - run: .venv/bin/ruff check .
       - run: node --check apps/api/signalweave_api/static/app.js
+      - run: node --check apps/api/signalweave_api/static/unrecognized.js
       - run: node --check apps/api/signalweave_api/static/alerts.js
       - run: node --check apps/api/signalweave_api/static/places.js
       - run: node --check apps/api/signalweave_api/static/names.js

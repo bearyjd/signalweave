@@ -288,6 +288,10 @@
     <p class="muted">What was known, side by side. A hatched cell means not watched, or a view that was in doubt; an empty one that nothing is known. Neither means that nothing happened. Two things at the same time are not thereby connected.</p>
     <p><label>Period <select id="tlhours"><option value="6">Last 6 hours</option><option value="24" selected>Last 24 hours</option><option value="168">Last 7 days</option></select></label></p>
     <div class="card"><div id="tlrows"></div></div>
+    <div class="card"><h2>Unrecognized devices</h2>
+      <p class="muted">Times when something that you did not register was on a node's network, and where the node was. It cannot tell one such device from another, and it does not see devices that never joined the network.</p>
+      <p><label>Period <select id="unhours"><option value="24" selected>Last 24 hours</option><option value="168">Last 7 days</option><option value="720">Last 30 days</option></select></label></p>
+      <div id="unmap"></div><div class="scroll tall"><table id="unrows" class="stack"></table></div><p id="unnote" class="muted"></p></div>
   </section>
 
   <section data-tab="Radio" hidden>
@@ -506,6 +510,7 @@
 <script src="/static/countcheck.js"></script>
 <script src="/static/sweep.js"></script>
 <script src="/static/timeline.js"></script>
+<script src="/static/unrecognized.js"></script>
 <script src="/static/signin.js"></script>
 <script src="/static/accounts.js"></script>
 <script src="/static/people.js"></script>

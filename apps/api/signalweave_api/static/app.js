@@ -1444,6 +1444,7 @@ async function radio() {
 $("#sweepsetquiet").onclick = sweepSetQuiet;
 $("#sweepclear").onclick = sweepClear;
 $("#tlhours").onchange = () => go("Timeline");
+$("#unhours").onchange = () => go("Timeline");
 $("#sweepscan").onclick = sweepScan;
 $("#sweepstop").onclick = sweepEnd;
 $("#sweepradio").onchange = sweepState;
@@ -1772,7 +1773,7 @@ function forgetWhat({ since, until, sensor, zone }) {  // the request itself in 
   return [period, sensor && `sensor ${sensor}`, zone && `zone ${zone}`].filter(Boolean).join(", ");
 }
 
-const TABS = { Overview: overview, Activity: activity, History: eventHistory, Timeline: periodTimeline, Radio: radio, Admin: admin };
+const TABS = { Overview: overview, Activity: activity, History: eventHistory, Timeline: () => Promise.all([periodTimeline(), unrecognizedSeen()]), Radio: radio, Admin: admin };
 // Overview shows what is happening now; Activity and Radio show hourly and daily quantities, a minute is enough. A list
 // being read (History) and forms being filled in (Admin) are not replaced under the reader: they have a button.
 const REFRESH_MS = { Overview: 10000, Activity: 60000, Timeline: 60000, Radio: 60000 };
@@ -2018,7 +2019,7 @@ function forget(keepAddress) {
   $("#sweepquiet").textContent = "";
   $("#reportform").reset(); $("#reportform button").disabled = false; reportPicked = false; $("#reportmsg").textContent = "";
   $("#placesnote").hidden = $("#placesall").hidden = true; $("#placesall").open = false;
-  ["#placesnote", "#placeslisted", "#zoneseen", "#whoname", "#stats", "#tlrows", "#presence", "#zones-map", "#linesnoroom", "#zonecam", "#zonecamsaid", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
+  ["#placesnote", "#placeslisted", "#zoneseen", "#whoname", "#stats", "#tlrows", "#unmap", "#unrows", "#unnote", "#presence", "#zones-map", "#linesnoroom", "#zonecam", "#zonecamsaid", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#baseline", "#baselinenote", "#digest", "#digestunusual", "#digestrule", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#versions", "#versionsmsg", "#commands", "#pushresults", "#retention", "#retentionmsg", "#datamsg",
     "#watchday", "#watchgone", "#watchmsg", "#watchperiod", "#rfwatched", "#histwatched",
