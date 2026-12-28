@@ -1382,6 +1382,7 @@ class _Reader:
         stored, and ends with their retention."""
         def find() -> list[tuple[str, str, str]]:
             out, was, before = [], None, ""
+            radio = "rf" in (self._sends(s.key) or ())  # other sensors describe themselves too: theirs are not these
             rows = self.core.db.execute(
                 "SELECT ts, body FROM events WHERE node_id=? AND sensor_id=? AND event_type='sensor.adapter' "
                 f"AND synthetic={int(s.simulated)}", self.names[s.key]).fetchall()
@@ -1389,11 +1390,11 @@ class _Reader:
                 if parse_ts(ts) > self.now + cameras.LIVE:
                     continue  # a wrong clock
                 new = conforming("sensor.adapter", json.loads(body)["metadata"])
-                if was:
+                if was and (radio or ADAPTERS.get(new["adapter"]) == "rf"):
                     if was["settings"] and new["settings"] and was["settings"] != new["settings"]:
                         out.append((ts, before, "radio_settings"))
                     if (was["adapter"], was["version"]) != (new["adapter"], new["version"]):
-                        out.append((ts, before, "software"))
+                        out.append((ts, before, "radio_software"))
                 was, before = new, ts
             return out
         return self._once(("radio", s.key, s.simulated), find) if s.key in self.names else []

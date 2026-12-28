@@ -550,12 +550,11 @@ class SpectrumAdapter(SensorAdapter):
         return self.config.get(key, default)
 
     def settings_id(self) -> str:
-        """The levels depend on these. As configured: a sweep for a while, or the switch for a moving node, is no change
-        of them (readings from a moving node are marked). The driver is left out, as it may name one radio."""
-        plain = ("source", "period_s", "gain_db", "occupancy_threshold_db", "fft_size", "averages", "spectrum_bins",
+        """The levels of the usual bands depend on these. How often it measures, the sweep and the table for a moving
+        node (its readings are marked) do not change them. The driver is left out, as it may name one radio."""
+        plain = ("source", "gain_db", "occupancy_threshold_db", "fft_size", "averages", "spectrum_bins",
                  "calibration_db")
-        return fingerprint({**{k: self.config.get(k) for k in plain}, "bands": self.bands, "sweep": self._sweep,
-                            "mobile": self._mobile})
+        return fingerprint({**{k: self.config.get(k) for k in plain}, "bands": self.bands})
 
     def set_moving(self, moving: bool) -> None:
         if moving != self._moving and self._mobile:

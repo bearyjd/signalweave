@@ -8,12 +8,13 @@ from datetime import datetime, timedelta
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.privacy import redact
 
+from . import cameras as camera_list
 from . import storagewatch
 from .coverage import COUNTED, CROSSED, Coverage, Scope, coverage
 from .service import CoreService
 
 CELLS = 96
-RADIO_CHANGES = ("radio_settings", "software")
+RADIO_CHANGES = ("radio_settings", "radio_software")
 VISITS = tuple(f"vision.{kind}.entered" for kind in ("vehicle", "person", "animal", "package")) + (
     "vision.person.detected",)
 PRESENCE = "presence.enrolled_device"
@@ -68,11 +69,13 @@ def timeline(core: CoreService, now: datetime, hours: int) -> dict:
         simulated = {(e["node_id"], e["sensor_id"]) for e in read("sensor.health", synthetic=True)}
 
         bands: dict[tuple, list] = {}
+        heard: dict[tuple, set] = {}  # the radios behind each row
         for e in read("rf.band_power"):
             i, m = cell(parse_ts(e["timestamp"])), e["metadata"]
             if i is None:
                 continue
             key = (e["node_id"], m["band"])
+            heard.setdefault(key, set()).add(camera_list.named(e["node_id"], e["sensor_id"]))
             row = bands.setdefault(key, [None] * CELLS)
             row[i] = m["power_dbm"] if row[i] is None else max(row[i], m["power_dbm"])
             if e["provenance"].get("synthetic"):
@@ -121,10 +124,10 @@ def timeline(core: CoreService, now: datetime, hours: int) -> dict:
                         simulated.add(key[:2])
         # radios: only what changed of their settings (their levels say for themselves when nothing was measured)
         radios = coverage(core, start, now, now, Scope(("rf.band_power",), others=True))
-        retuned: dict[str, set] = {}
+        retuned: dict[tuple, set] = {}  # radio -> cells
         for c in radios.changes:
             if c["what"] in RADIO_CHANGES and (i := cell(parse_ts(c["at"]))) is not None:
-                retuned.setdefault(c["node_id"], set()).add(i)
+                retuned.setdefault((c["node_id"], c["sensor_id"]), set()).add(i)
 
         everything = coverage(core, start, now, now, Scope(COUNTED, any_kind=True))
         keys = {k for k in everything.sensors if k[0] not in gone} | {k[:2] for k in counted}
@@ -199,6 +202,6 @@ def timeline(core: CoreService, now: datetime, hours: int) -> dict:
             "moving": [{"node_id": n, "cells": row, "simulated": ("moving", n) in simulated}
                        for n, row in sorted(moving.items())],
             "bands": [{"node_id": n, "band": b, "cells": row, "simulated": ("band", n, b) in simulated,
-                       "changed": sorted(retuned.get(redact(n)[:64], ()))}
+                       "changed": sorted({i for radio in heard[n, b] for i in retuned.get(radio, ())})}
                       for (n, b), row in sorted(bands.items())],
             "cameras": cameras, "devices": devices}

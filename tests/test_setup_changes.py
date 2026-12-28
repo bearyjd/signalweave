@@ -10,7 +10,7 @@ from signalweave_events.privacy import violation
 from test_place_limits import Limits
 from test_viewer_zones import H, site  # noqa: F401 - fixture
 
-A, B = "set-0123456789ab", "set-ba9876543210"
+A, B = "set-ghijklmnopqr", "set-vutsrqponmlk"
 RF = Scope(("rf.band_power",), others=True)
 
 
@@ -22,7 +22,7 @@ def description(adapter="spectrum", settings=A, **more):
 
 def test_the_settings_of_an_event_are_a_name_of_a_fixed_shape():
     assert violation(description()) is None
-    for bad in ("gain 30", "set-0123", "aa:bb:cc:dd:ee:ff", 7):
+    for bad in ("gain 30", "set-ghij", "aa:bb:cc:dd:ee:ff", "set-aabbccddeeff", "set-0123456789ab", 7):
         assert violation(description(settings=bad)), bad
 
 
@@ -32,6 +32,9 @@ def test_a_radio_names_its_settings_and_not_its_driver():
     assert radio(gain_db=30) == radio(gain_db=30, driver="driver=bladerf,serial=1")
     assert violation(description(settings=radio(gain_db=30))) is None
     assert radio(gain_db=30) != radio(gain_db=31)
+    # these change no level of the usual bands
+    sweep = {"bands": [{"name": "wide", "center_hz": 433e6, "sample_rate": 2e6}], "gain_db": 20, "for_s": 60}
+    assert radio(gain_db=30) == radio(gain_db=30, period_s=9, sweep=sweep, mobile={"period_s": 2})
 
 
 def test_a_camera_names_the_model_by_its_content_the_threshold_and_the_frame_rate(tmp_path):
@@ -45,11 +48,11 @@ def test_a_camera_names_the_model_by_its_content_the_threshold_and_the_frame_rat
                 camera(detector="motion")}) == 5
 
 
-def radio(site, minutes, settings, version="1.0", **kw):  # noqa: F811
-    site.store("sensor.adapter", minutes, sensor="rf", adapter="spectrum", version=version, synthetic=False,
-               vision_events=False, vehicle_events=False, **({"settings": settings} if settings else {}), **kw)
-    site.ok(minutes, sensor="rf")
-    site.store("rf.band_power", minutes, sensor="rf", band="ism", center_hz=915e6, bandwidth_hz=2e6, power_dbm=-60,
+def radio(site, minutes, settings, version="1.0", sensor="rf", band="ism"):  # noqa: F811
+    site.store("sensor.adapter", minutes, sensor=sensor, adapter="spectrum", version=version, synthetic=False,
+               vision_events=False, vehicle_events=False, **({"settings": settings} if settings else {}))
+    site.ok(minutes, sensor=sensor)
+    site.store("rf.band_power", minutes, sensor=sensor, band=band, center_hz=915e6, bandwidth_hz=2e6, power_dbm=-60,
                noise_floor_dbm=-90, occupancy=0.1)
 
 
@@ -67,6 +70,26 @@ def test_changed_radio_settings_are_listed_on_the_radio_page_and_the_timeline(si
     out = timeline(site.core, site.now, 24)
     assert [c["what"] for c in out["coverage"]["changes"]] == ["radio_settings"]
     assert len(out["bands"][0]["changed"]) == 1
+
+
+def test_of_two_radios_only_the_changed_one_is_marked(site):  # noqa: F811
+    for minutes, settings, version in ((200, A, "1.0"), (140, B, "1.0"), (20, B, "1.1")):
+        radio(site, minutes, settings, version)
+        radio(site, minutes, A, sensor="rf2", band="lora")
+    assert changes(site, RF) == ["radio_software", "radio_settings"]
+    marked = {r["band"]: len(r["changed"]) for r in timeline(site.core, site.now, 24)["bands"]}
+    assert marked == {"ism": 2, "lora": 0}
+
+
+def test_another_sensor_has_no_radio_changes(site):  # noqa: F811
+    for sensor, adapter, kind in (("gps", "gpsd", "gps.fix"), ("c9", "camera", None)):
+        for minutes, settings, version in ((200, A, "1.0"), (20, B, "1.1")):
+            site.store("sensor.adapter", minutes, sensor=sensor, adapter=adapter, version=version, synthetic=False,
+                       vision_events=False, vehicle_events=False, settings=settings)
+            site.ok(minutes, sensor=sensor)
+            if kind:
+                site.store(kind, minutes, sensor=sensor, fix="3d")
+    assert changes(site, Scope(("rf.band_power", "gps.fix", "vision."), others=True)) == []
 
 
 def test_changed_detector_settings_are_listed_for_operators_only(site):  # noqa: F811

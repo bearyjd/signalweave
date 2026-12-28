@@ -26,7 +26,7 @@ LABEL = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 # the name of a prepared setting: a label that cannot hold a MAC, a serial number or a key (12 hex digits)
 OPTION = re.compile(r"(?!.*(?:[0-9a-f][_-]*){12})[a-z][a-z0-9_-]{0,31}")
 RELEASE = re.compile(r"src-[0-9a-f]{12}")  # a version of a node's software, named by its content (ADR-0037)
-SETTINGS = re.compile(r"set-[0-9a-f]{12}")  # settings of a sensor, told apart and never told (`sensor.adapter`)
+SETTINGS = re.compile(r"set-[g-v]{12}")  # a sensor's settings, told apart, never told; no hex, so no MAC
 TRACK = re.compile(r"[a-z0-9]{1,16}")
 EVENT_ID = re.compile(r"[A-Za-z0-9_.-]{8,64}")
 NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")

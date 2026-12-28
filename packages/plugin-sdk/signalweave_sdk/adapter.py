@@ -34,10 +34,14 @@ class AdapterHealth:
     resource: dict[str, float] = field(default_factory=dict)
 
 
+_NO_HEX = str.maketrans("0123456789abcdef", "ghijklmnopqrstuv")
+
+
 def fingerprint(settings: dict[str, Any]) -> str:
     """One set of settings told from another, in the shape of `sensor.adapter`'s `settings`."""
     text = json.dumps(settings, sort_keys=True, default=str)
-    return f"set-{hashlib.sha256(text.encode()).hexdigest()[:12]}"
+    # the hash is written with g to v for 0 to f: the key must not be able to carry a MAC address
+    return f"set-{hashlib.sha256(text.encode()).hexdigest()[:12].translate(_NO_HEX)}"
 
 
 class SensorAdapter(abc.ABC):
