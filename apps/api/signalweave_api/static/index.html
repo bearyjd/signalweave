@@ -284,6 +284,12 @@
       <p><button id="histmore" type="button" hidden>Load more</button></p></div>
   </section>
 
+  <section data-tab="Timeline" hidden>
+    <p class="muted">What was known, side by side. A hatched cell means not watched, or a view that was in doubt; an empty one that nothing is known. Neither means that nothing happened. Two things at the same time are not thereby connected.</p>
+    <p><label>Period <select id="tlhours"><option value="6">Last 6 hours</option><option value="24" selected>Last 24 hours</option><option value="168">Last 7 days</option></select></label></p>
+    <div class="card"><div id="tlrows"></div></div>
+  </section>
+
   <section data-tab="Radio" hidden>
     <p class="muted">Receive-only, aggregate measurements. No identifiers or content.</p>
     <div id="rfbar" class="sourceline" hidden>
@@ -499,6 +505,7 @@
 <script src="/static/server.js"></script>
 <script src="/static/countcheck.js"></script>
 <script src="/static/sweep.js"></script>
+<script src="/static/timeline.js"></script>
 <script src="/static/signin.js"></script>
 <script src="/static/accounts.js"></script>
 <script src="/static/people.js"></script>
