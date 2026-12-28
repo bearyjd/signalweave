@@ -328,6 +328,9 @@ one tab stop; arrow keys, Home and End move between cells. "Last 24 hours" is `G
 arrivals, typical stay, the unusual hours with an expected range, the hours not judged, and the sensors with gaps, in fixed
 sentences. It is computed on each request and stored nowhere; **it is not sent** (no email, push, webhook or MQTT). Saved
 alerts can be sent to an address, or mailed through a mail server, on the site's own network, if an admin sets that up: [guide](ALERTS.md).
+A visit that moves between zones is one arrival and one visit, timed from its first entry to its last exit. The heatmap
+counts it in the hour of its first entry of the day. The digest's hours count it in each hour in which it entered a zone,
+so they can add up to more than its arrivals.
 A motion-only camera (its own `sensor.adapter` description says `vehicle_events` false) counts no arrivals, so a zero from it is
 not data. For a source whose cameras are all like that, `/api/digest` returns `needs_detector: true`, `arrivals` and
 `dwell_median_s` null, every hour `not_measured` and one sentence that says "not measured" with the command to switch

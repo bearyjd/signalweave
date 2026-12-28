@@ -69,6 +69,8 @@ COUNTED = ("vision.vehicle.", "vision.person.", "vision.animal.", "vision.packag
 CROSSED = tuple(t for t in sorted(EVENT_TYPES) if crossing_of(t))
 SEEN_AT = {"line": CROSSED, "zone": tuple(t for t in sorted(EVENT_TYPES) if t.startswith(COUNTED) and t not in CROSSED)}
 VEHICLE = ("vision.vehicle.entered", "vision.vehicle.exited")
+# what only a detector tells. Motion needs none
+DETECTED = ("vision.vehicle", "vision.person", "vision.animal", "vision.package")
 OTHER_KINDS = tuple(t for t in sorted(EVENT_TYPES) if t.startswith(("vision.person.", "vision.animal.",
                                                                     "vision.package.")))
 # what a list of all events holds, without what a node says of its settings, which nobody counts
@@ -1285,12 +1287,15 @@ class _Reader:
             s.known_from, s.counted_from = self._stored_from(self._types_of(s, maybe=False))
             if entry:
                 s.history = self._history(key, entry)
-                if any(t.startswith("vision.vehicle") for t in self.scope.types):
+                if any(t.startswith(DETECTED) for t in self.scope.types):
                     s.can = self._vehicles(s)
-                    if self.scope.any_kind and s.can[1].spans and (told := self._tells_others(s)):
+                    # where no vehicle is asked for, a camera that has told other kinds can tell what is
+                    others = self.scope.any_kind or not any(
+                        t.startswith("vision.vehicle") for t in self.scope.types)
+                    if others and s.can[1].spans and (told := self._tells_others(s)):
                         could, could_not = s.can
                         s.can = Spans([*could.spans, *told]), _rest(_rest(could_not), Spans(told))
-                        self.no_vehicles = True
+                        self.no_vehicles = self.no_vehicles or self.scope.any_kind
         zone = redact(self.scope.zone)[:64] if self.scope.zone is not None else None
         site, parts = self._site(zone)
         there = {key: self.found[key] for key in parts}
