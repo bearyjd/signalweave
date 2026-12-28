@@ -808,7 +808,7 @@
 - [ ] Accounts limited to places (ADR-0041): sent alerts by place when somebody asks. The saved alerts in the dashboard
   (experimental, read only), API tokens by place (ADR-0033 point 9, experimental), the dialog for the admin and the warning in the zone editor before a given name is used again are
   built. PostgreSQL: tests exist, see the pull request for what was run.
-- [ ] Tokens by place: the box **Only some places** was **not tried in a browser** (`tests/dashboard_smoke.py` has no check of it), and the warning in the
+- [ ] Tokens by place: the box **Only some places** was **not tried in a browser** (`tests/dashboard_smoke.py` has no check of it; a Node test with a stand-in for the page checks what it sends), and the warning in the
   zone editor before a name is used again does not name tokens.
 - [ ] Dialog for these accounts: a change that the server finishes later than the page's second look (45 s) shows only when the list is loaded
   again. In the zone editor no detection boxes show if the answer with them always takes longer than the next picture (10 s).

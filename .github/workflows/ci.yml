@@ -35,6 +35,7 @@ jobs:
       matrix: { part: [0, 1, 2, 3] }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: { fetch-depth: 0 }   # tests run older versions from the history, and skip without it
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       - run: uv venv .venv
       - run: uv pip install -p .venv/bin/python -e ".[mqtt,api,vision,dev]"
@@ -107,6 +108,7 @@ jobs:
       DSN: postgresql://postgres:ci-throwaway@127.0.0.1:28501/postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: { fetch-depth: 0 }   # tests run older versions from the history, and skip without it
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       - run: uv venv .venv && uv pip install -p .venv/bin/python -e ".[mqtt,api,vision,dev,pg]"
       - run: SW_TEST_PG_DSN="$DSN" .venv/bin/python -m pytest tests/test_postgres.py -q

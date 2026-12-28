@@ -1,6 +1,7 @@
 """API tokens (ADR-0033): what one may read, that it can do nothing else, when it ends, and what is kept of it."""
 import contextlib
 import csv
+import hashlib
 import io
 import json
 import logging
@@ -659,6 +660,60 @@ const location = { protocol: PROTOCOL, origin: `${PROTOCOL}//sw` };
     assert done.returncode == 0, done.stderr
 
 
+@pytest.mark.skipif(not shutil.which("node"), reason="requires Node")
+def test_the_card_sends_the_places_that_are_ticked(tmp_path):
+    """The script of the picker with a stand-in for the page; the body is what `POST /api/tokens` takes (DRIVE)."""
+    accounts = SIGNIN.with_name("accounts.js").read_text()
+
+    def part(first, after):
+        at = accounts.index(first)
+        return accounts[at:accounts.index(after, at)]
+    script = tmp_path / "picker.js"
+    script.write_text("""
+const assert = require("node:assert/strict");
+const made = [];
+const el = (tag) => { const n = { tag, children: [], textContent: "", hidden: false, setAttribute() {},
+  append(...c) { this.children.push(...c); }, replaceChildren() { this.children = []; this.textContent = ""; },
+  querySelector: () => ({}), focus() {}, reset() {}, elements: { limited: {}, view: {} } }; made.push(n); return n; };
+const parts = {}, $ = (s) => parts[s] ??= el(s);
+class SignedOut extends Error {}
+const sent = [];
+const api = async (path, o) => {
+  const given = (place) => ({ node_id: "pi", sensor_id: "a-cam", place });
+  if (path === "/api/accounts/places") return { places: ["Drive", "Gate"].map(given) };
+  if (o) sent.push(JSON.parse(o.body));
+  return { id: "new", token: "swr_new", tokens: [] };
+};
+const table = () => {}, addEventListener = () => {}, tab = "Admin", shown = 1;
+const location = { protocol: "http:", origin: "http://sw" };
+""" + accounts[:accounts.index("function placesChange(")] + part("function bySensor(", "\n}\n") + "\n}\n"
+        + part("function cameraPlaces(", "function placesPicked(")
+        + SIGNIN.read_text().replace('"use strict";', "") + """
+(async () => {
+  setUpTokens();
+  const form = $("#tokenform"), f = form.elements, field = () => ({ value: "x" });
+  Object.assign(f, { name: field(), view: field(), days: field(), events: {}, password: field(), code: field() });
+  const tick = async () => { made.length = 0; f.limited.checked = true; await pickTokenPlaces();
+    return made.filter((n) => n.tag === "input"); };
+  const send = () => form.onsubmit({ preventDefault() {}, target: { ...f, reset() {} } });
+  let boxes = await tick();
+  assert.equal(boxes.length, 2);
+  assert.deepEqual([f.view.value, f.view.disabled], ["viewer", true]);
+  boxes[0].checked = true; boxes[0].onchange();
+  boxes[1].checked = true; boxes[1].onchange();
+  boxes[1].checked = false; boxes[1].onchange();
+  await send();
+  assert.deepEqual(sent.at(-1).places, DRIVE);
+  assert.equal(sent.at(-1).view, "viewer");
+  boxes = await tick();  // ticked again: nothing is left of what was ticked before
+  await send();
+  assert.deepEqual(sent.at(-1).places, []);
+})().catch((e) => { console.error(e); process.exit(1); });
+""".replace("DRIVE", json.dumps(DRIVE)))
+    done = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=15)
+    assert done.returncode == 0, done.stderr
+
+
 # -- limited to places ------------------------------------------------------------------------------------------
 def test_a_limited_token_is_made_listed_and_recorded(site):
     admin = site.client("admin")
@@ -669,8 +724,14 @@ def test_a_limited_token_is_made_listed_and_recorded(site):
     assert audited(site, "token.created")[-1][1]["places"] == ["pi/a-cam/Drive"]
     events = reader(site, made.token).get("/api/events?limit=1000").json()
     assert events and {e["zone"] for e in events} == {"Drive"}
-    whole = make(admin, "whole")
-    assert not hasattr(whole, "places") and "places" not in admin.get("/api/tokens").json()["tokens"][0]
+    whole_secret = make(admin, "whole").token
+    listed = {t["name"]: t for t in admin.get("/api/tokens").json()["tokens"]}
+    assert "places" not in listed["whole"]
+    # sealed: a version without the table looks for the SHA-256 of the secret, and must not find the limited one
+    with closing(sqlite3.connect(site.auth)) as db:
+        hashes = dict(db.execute("SELECT name, hash FROM tokens").fetchall())
+    for name, token, plain in (("tool", made.token, False), ("whole", whole_secret, True)):
+        assert (hashes[name] == hashlib.sha256(token.split("_", 2)[2].encode()).hexdigest()) is plain, name
 
 
 @pytest.mark.parametrize("body, expect", [
