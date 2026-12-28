@@ -55,6 +55,7 @@ def _checked(files: dict[str, bytes]) -> None:
     assert said == {n: hashlib.sha256(b).hexdigest() for n, b in files.items() if n != "MANIFEST.sha256"}
 
 
+@pytest.mark.sqlite_only("the command and the work folder go by the database file")
 def test_a_bundle_holds_the_day_and_is_recorded(db, tmp_path, capsys):
     note = tmp_path / "note.bin"
     note.write_bytes(b"\x00\xff not parsed =1+1")
@@ -83,6 +84,7 @@ def test_a_bundle_holds_the_day_and_is_recorded(db, tmp_path, capsys):
     assert not list(tmp_path.glob(".signalweave-work-*"))
 
 
+@pytest.mark.sqlite_only("the command looks for the database file")
 @pytest.mark.parametrize("case", ["exists", "no-db", "backwards", "missing", "folder", "twice", "newline"])
 def test_nothing_is_made_when_something_is_wrong(db, tmp_path, case):
     out, since, until, extra, core_db = tmp_path / "b.zip", DAY, DAY, [], db
@@ -115,6 +117,7 @@ def test_nothing_is_made_when_something_is_wrong(db, tmp_path, case):
     assert not (tmp_path / "typo.db").exists() and not list(tmp_path.glob(".signalweave-work-*"))
 
 
+@pytest.mark.sqlite_only("the command and the work folder go by the database file")
 def test_a_work_folder_of_a_killed_process_goes_and_one_in_use_stays(db, tmp_path):
     used = WorkFolder(db)
     left = tmp_path / ".signalweave-work-left"
@@ -132,6 +135,7 @@ def test_a_work_folder_of_a_killed_process_goes_and_one_in_use_stays(db, tmp_pat
     assert not used.path.exists()
 
 
+@pytest.mark.sqlite_only("the command and the work folder go by the database file")
 def test_a_full_disk_leaves_no_file_and_no_record(db, tmp_path, monkeypatch):
     monkeypatch.setattr(handover, "MIN_FREE", 10**18)
     out = tmp_path / "b.zip"
