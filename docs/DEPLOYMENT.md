@@ -1417,7 +1417,8 @@ A restore goes into a project, secrets directory and settings file that do not e
    the restore with `--bind`, or without that the one the old server was given with `--bind` (`SW_BIND_CHOSEN` in the settings file). Otherwise
    the broker and the dashboard then listen on the address towards the default route, or without a route on the one in the settings file.
 5. Deletions, consent withdrawals, retention and account changes made after the backup are **not** known to the restored server, and the
-   nodes start to report at once. Repeat them now: [After a restore](PI-OPERATIONS.md#after-a-restore) has the command that lists them
+   nodes start to report at once (a node says its consent withdrawals again at each start, so restarting the nodes repeats
+   those). Repeat them now: [After a restore](PI-OPERATIONS.md#after-a-restore) has the command that lists them
    from the replaced database. To repeat them before any node can connect, restore with `--no-start` and keep the broker's
    port closed in the firewall until it is done (`SW_MQTT_PORT` in the settings file, 8883 if it is not there;
    `unset SW_MQTT_PORT` before you type a compose command, because a variable of the shell wins over the file). An edge in the same stack does not go through that port: start with `--profile server` instead of
