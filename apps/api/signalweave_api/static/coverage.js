@@ -69,6 +69,7 @@ const REASONS = {
   refused: ({ who, when }) => `Not known ${when}: events of ${who} were refused. The node and the server may have different versions, or a consent has ended.`,
   clock: ({ nodes, when }) => `Not certain ${when}: the clock of ${nodes} was wrong or could not be checked.`,
   zone_not_reported: ({ who, when }) => `Not known ${when}: ${who} did not report this zone.`,
+  line_not_reported: ({ who, when }) => `Not known ${when}: ${who} did not report this line.`,
   not_recorded: ({ who, when, before }) => `Not known ${before ?? when}: it was not recorded yet ${who ? `what ${who} could detect` : "which cameras there were"}.`,
   not_shown: ({ who }) => `Not known: nothing was heard from ${who} for days, and what it saw before is not shown.`,
   no_camera: ({ when, before, cameras, mine }) => `${mine ? "No camera was known for a zone of yours" : cameras ? "No camera was set up" : "No sensor for this was known"} ${before ?? when}.`,

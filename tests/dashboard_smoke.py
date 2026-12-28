@@ -95,7 +95,7 @@ def not_run(name: str, why: str = "no arrivals on the server") -> None:
 # what of an earlier user's page is still there: filled boxes, shown restricted cards, the preview, typed dates, a tick
 LEFTOVERS = """() => [
   ...["presence", "zones-map", "linesnoroom", "zonecam", "zonelist", "zonemsg", "walklist", "walkmsg", "countplace",
-      "linelist", "linesaid", "linestoday", "lines",
+      "linelist", "linesaid", "linestoday", "lines", "lineweeks",
       "countlist", "countmsg", "countnote", "storage", "nodes", "adapters",
       "cmdmsg", "commands", "pushresults", "options", "optionsmsg", "versions",
       "versionsmsg", "server", "servermsg", "asktitle", "asktext", "askgo", "askerror",

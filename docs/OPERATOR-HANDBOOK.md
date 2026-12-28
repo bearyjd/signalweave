@@ -35,14 +35,18 @@ Use this for a shift check, planned downtime or a data removal request. For inst
 - **What a viewer reads.** The same, without the cause where it is for operators. Viewers always read that changes to zones are shown to operators only.
 - **Exports** made here begin with rows whose type starts with `coverage.`, unless the box beside the buttons is unticked. Do not count them as events.
 - **Walk test.** "Not known: the camera was not reporting" says nothing about the zone. Look at the camera, then walk again.
-- **Count check** (experimental, admins start one, operators read it). It tells how many of those who entered a zone the camera counted.
+- **Count check** (experimental, admins start one, operators read it). It tells how many of those who entered a zone, or passed a line one way, the camera counted.
   1. Stand where you see the whole zone, with a phone. Under **Zones and lines** choose the zone and what to count, then **Start count check**.
   2. Tap once each time one enters. Two together are two taps. Out and straight back in is one. At a door the camera counts that as two, which shows as a false count. Leave the screen on: another page, a locked phone or two
      minutes without a connection end the check.
   3. Count at least 20 passes, in at most an hour, then **Stop**. The result comes after the camera's next report, usually within minutes.
   4. Do one by day and one in poor light. They are two results: do not add them up.
 
-  If the camera's software or detector, or the zone, changes during a check, there is no result. If it changes later, the old result says so: do a new one.
+  For a line choose **Line (name), in** or **out**, and tap only those who pass that way; the arrow on the map points to "in". The other way is a check
+  of its own, which a second person can run at the same time. Those who pass the other way are not compared, so one that the camera counted the wrong way
+  round shows as a miss. Near a protected zone passages are left out, and show as misses too.
+
+  If the camera's software or detector, or the zone or line, changes during a check, there is no result. If it changes later, the old result says so: do a new one.
   "18 of 20 passes counted" is about that place and that time. Do not look at another screen of the dashboard while you tap, and do not test while
   the node's clock is wrong: there is then no result.
 - **Empty lists** say which it is: nothing stored, not ready to be judged yet, or judged and nothing unusual.
@@ -68,7 +72,7 @@ Experimental, tested with made-up data only. A line counts who passes over it, "
   If it was not known what the change replaced, for example because the camera was silent, there is no Revert, and the history says so.
   A switch of a node's version has none either: go back under **Versions** (Admin).
   A switch-off that the server sent by itself because a consent ended has none either: renew the consent and switch the sensor on.
-- **Lines today** is on the Overview, and **Lines, last 90 days** in Activity. A dash means not known. It is not 0. Passages are not arrivals and are in no other figure.
+- **Lines today** is on the Overview, and **Lines, last 90 days** in Activity, with a table of the last 8 weeks under it. A dash means not known. It is not 0. Passages are not arrivals and are in no other figure.
 - **In minus out is not the number inside.** Every passage that was missed stays in that sum. SignalWeave does not show it.
 
 ### Daily and weekly reports

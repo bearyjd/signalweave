@@ -1066,6 +1066,14 @@ class _Reader:
         """Whether this is about some places only: one of that name, or any line."""
         return zone is not None or self.what == "line"
 
+    def _unnamed(self, history: _History | None = None, zone: str | None = None) -> str:
+        """The reason for time in which a camera did not name what is asked about. A filter by a name alone can mean
+        either: it is a line if this camera only ever had a line of that name."""
+        line = self.what == "line" or (self.what is None and zone is not None and history is not None
+                                       and bool(history.when(lambda s: zone in cameras.places(s, "line"))[0].spans)
+                                       and not history.when(lambda s: zone in cameras.places(s, "zone"))[0].spans)
+        return "line_not_reported" if line else "zone_not_reported"
+
     def _names_zone(self, history: _History, zone: str | None) -> Spans:
         """When the camera had this zone or line (None: any line)."""
         def test(setup: dict) -> bool:
@@ -1191,10 +1199,10 @@ class _Reader:
         if self._asked(zone) and s.history and not self.viewer:
             before = Spans([(FIRST, s.history.began)])
             out = _say(out, before, UNKNOWN, "not_recorded", lambda why: why is None)
-            out = _say(out, _rest(before, self._names_zone(s.history, zone)), UNKNOWN, "zone_not_reported",
+            out = _say(out, _rest(before, self._names_zone(s.history, zone)), UNKNOWN, self._unnamed(s.history, zone),
                        lambda why: why not in STRONG)
         elif self.limited and (self._asked(zone) or self.what == "zone") and self.what:
-            out = _say(out, _rest(self._had(s.key, zone)), UNKNOWN, "zone_not_reported",
+            out = _say(out, _rest(self._had(s.key, zone)), UNKNOWN, self._unnamed(),
                        lambda why: why not in STRONG)
         if s.entry and s.entry["kind"] == "unknown":  # it may be no camera at all
             out = lay_over(out, Spans([(FIRST, LAST)]), "not_recorded")
