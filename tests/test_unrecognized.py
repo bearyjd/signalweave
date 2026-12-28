@@ -134,7 +134,8 @@ def test_stretches_and_where_the_node_was(tmp_path):
         ("2026-01-05T12:40:00Z", "2026-01-05T12:40:00Z", 1, None),   # a simulated fix places nothing real
         ("2026-01-05T12:00:00Z", "2026-01-05T12:05:00Z", 3, 10.0)]
     assert [(p["lat"], p["count"]) for p in got["points"]] == [(10.0, 1), (10.5, 3)]
-    assert sightings(core, at(60 * 48), 24) == {"stretches": [], "points": [], "more": False}
+    later = sightings(core, at(60 * 48), 24)
+    assert (later["stretches"], later["points"], later["more"]) == ([], [], False)
 
 
 def test_a_long_quiet_time_does_not_push_old_sightings_out(tmp_path):

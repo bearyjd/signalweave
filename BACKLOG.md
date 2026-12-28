@@ -1050,6 +1050,12 @@
   disabled for the next person who signs in on that tab; a test is lost if the settings change while its connection fails.
 - [x] Coverage beside every count (ADR-0029, experimental): dashboard, `/api/history`, export rows, alert history, `cameras_now`, sent messages, walk
   test, `/api/rf`, rain comparison, Home Assistant, `/metrics`. `tests/test_coverage_agree.py` checks that they say the same of the same time.
+- [x] Coverage where it was still missing (experimental, made-up data only, `tests/test_watched_gaps.py`): vehicles present in Home Assistant, part of a
+  walk test, the presence list, unrecognized devices, changes and lost events on the timeline, lost events in the CSV report, changes in the alert
+  history and banners.
+- [ ] Coverage still missing: changes of radio settings and of the detector's model, threshold and frame rate are not recorded; `/metrics` has no
+  figure for setup changes or radios; alert messages say nothing of changes; `/api/events` and the first-run counts carry no coverage. Owner decisions:
+  whether a changed privacy mask is said, and whether Home Assistant keeps showing a presence state while its sensor is silent.
 - [x] Coverage tried with a running Home Assistant: the state *unknown*, `expire_after`, and retained messages after a restart of Home Assistant.
 - [ ] Coverage: try it with a real outage and a Pi; measure the alert poll there (32 ms for the word alone on a loaded workstation, 4 cameras, 90 days, 20,000 audit records, so it is kept 30 s).
 - [ ] Coverage: a sensor that is no camera (weather, radio, door) cannot be marked as removed. It counts as silent in the history until its reports expire or

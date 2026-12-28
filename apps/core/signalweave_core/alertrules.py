@@ -622,14 +622,22 @@ class AlertRules:
         """Whether the cameras of all of these are watched now: watched, not_watched or unknown."""
         return coverage(self.core, now - NOW, now, now, *scopes).state_now
 
+    def changes_in(self, now: datetime, minutes: int, *scopes: Scope) -> list[str]:
+        """What kinds of change to these cameras fall in the last `minutes`. For a viewer's scope only that a camera
+        came or went."""
+        found = coverage(self.core, now - timedelta(minutes=minutes), now, now, *scopes)
+        return sorted({c["what"] for c in found.changes})
+
     def current(self, now: datetime, tz: ZoneInfo, *, viewer: bool, hidden: tuple[str, ...],
                 cameras_now: Callable[..., str | None] | None = None,
-                places: Callable[[], Places] | None = None) -> dict[str, Any]:
+                places: Callable[[], Places] | None = None,
+                changes_in: Callable[..., list[str]] | None = None) -> dict[str, Any]:
         """The rules, and for each that matches: how much arrived within its cooldown (activity) or stands now (system).
         When to show a banner is up to the page, which knows what it has shown. `cameras_now`, only if a rule waits for
         something that cameras see: whether they are watched now, in one word (ADR-0029). A caller that asks often can
-        give a `cameras_now` that keeps the word for a while. `places`: for a limited account, what gives the places
-        for `_zones`; called only if there is a rule it could be told of."""
+        give a `cameras_now` that keeps the word for a while, and the same for `changes_in`: an alert of something that
+        cameras see has `changes` if the cameras or their setup changed within its cooldown. `places`: for a limited
+        account, what gives the places for `_zones`; called only if there is a rule it could be told of."""
         state = self.load()
         quiet = state["quiet"] and {"start": state["quiet"][0], "end": state["quiet"][1]}
         out: dict[str, Any] = {"timezone": str(tz), "generated": format_ts(now), "quiet": quiet, "quiet_now": False,
@@ -682,6 +690,10 @@ class AlertRules:
                     "rule": rule["id"], "count": len(found), "simulated": sum(e.synthetic for e in found),
                     "latest": found[-1].ts, "zones": sorted({e.zone for e in found if e.zone}),
                     "keys": [e.id for e in sorted(found, key=lambda e: -e.row)[:KEYS]]})
+                if rule["type"].startswith("vision."):
+                    asked = (now, rule["cooldown"], *self.scopes([rule], zones, others=False))
+                    if changed := (changes_in or self.changes_in)(*asked):
+                        out["alerts"][-1]["changes"] = changed
         return out
 
     def unsent(self, rules: list[dict], since: dict[str, datetime], until: datetime, now: datetime,

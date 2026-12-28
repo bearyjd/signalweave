@@ -1148,7 +1148,11 @@ async function overview() {
     const home = await api("/api/presence");
     if (newest("presence", n)) {
       $("#presencecard").hidden = !home.length;
-      table($("#presence"), ["Device", "State", "Since"], home.map((p) => [p.ref, p.present ? "home" : "away", when(p.since)]), "");
+      // a sensor that is not reporting knows nothing of now: what it said last is only that
+      table($("#presence"), ["Device", "State", "Since"], home.map((p) => {
+        const state = p.present ? "home" : "away";
+        return [p.ref, p.watching === "watched" ? state : `not known now (last: ${state})`, when(p.since)];
+      }), "");
     }
     // the generation is taken before the request: of two overlapping refreshes only the later one may set the frame
     const mine = session, gen = ++previewGen;
@@ -2022,7 +2026,7 @@ function forget(keepAddress) {
   $("#sweepquiet").textContent = "";
   $("#reportform").reset(); $("#reportform button").disabled = false; reportPicked = false; $("#reportmsg").textContent = "";
   $("#placesnote").hidden = $("#placesall").hidden = true; $("#placesall").open = false;
-  ["#placesnote", "#placeslisted", "#zoneseen", "#whoname", "#stats", "#tlrows", "#unmap", "#unrows", "#unnote", "#presence", "#zones-map", "#linesnoroom", "#zonecam", "#zonecamsaid", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
+  ["#placesnote", "#placeslisted", "#zoneseen", "#whoname", "#stats", "#tlrows", "#tlnotes", "#unwatched", "#unmap", "#unrows", "#unnote", "#presence", "#zones-map", "#linesnoroom", "#zonecam", "#zonecamsaid", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#baseline", "#baselinenote", "#digest", "#digestunusual", "#digestrule", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#versions", "#versionsmsg", "#commands", "#pushresults", "#retention", "#retentionmsg", "#datamsg",
     "#watchday", "#watchgone", "#watchmsg", "#watchperiod", "#rfwatched", "#histwatched",

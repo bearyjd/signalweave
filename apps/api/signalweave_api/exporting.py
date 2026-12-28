@@ -86,7 +86,8 @@ def report_csv(rows: Iterable[dict[str, Any]], made: str) -> str:
     """The rows of `arrivals.totals`. A count that is not known is an empty cell, never 0. Without a line the file is
     the same as before there were any (ADR-0038)."""
     rows = list(rows)
-    columns = REPORT_COLUMNS + (LINE_COLUMNS if any(row["area"] == "line" for row in rows) else ())
+    columns = (REPORT_COLUMNS + (LINE_COLUMNS if any(row["area"] == "line" for row in rows) else ())
+               + ("node_losses",))  # the newest column, so last also in a file with lines
     def text(value: Any) -> Any:
         if isinstance(value, bool):
             return "yes" if value else "no"

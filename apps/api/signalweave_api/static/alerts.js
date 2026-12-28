@@ -127,6 +127,7 @@ function drawBanners() {
     let node = have.get(rule.id);
     have.delete(rule.id);
     const more = needsCamera(rule) ? sayCamerasNow(alertState.cameras_now) : "";
+    const changed = sayChanged(match.changes);
     const text = JSON.stringify([rule, match, more, shownZone()]);
     if (node?.dataset.shows === text) continue;  // unchanged: not read out again, and the focus stays
     if (!node) {
@@ -143,7 +144,8 @@ function drawBanners() {
     node.dataset.shows = text;
     const what = alertRuleText(rule), [say, open, dismiss] = node.children;
     say.replaceChildren(el("b", `Alert: ${what}`), " — ", alertCount(match.count, match.simulated), bannerText(rule, match),
-      more && `. There may be more: ${more[0].toLowerCase()}${more.slice(1)}.`);
+      more && `. There may be more: ${more[0].toLowerCase()}${more.slice(1)}.`,
+      changed && `${more ? " " : ". "}${changed}, so counts before and after may not be comparable.`);
     open.textContent = rule.kind === "system" ? "Show problems" : "Show events";  // the rule may have changed its kind
     open.setAttribute("aria-label", `${open.textContent}: ${what}`);
     dismiss.setAttribute("aria-label", `Dismiss: ${what}`);
@@ -460,7 +462,7 @@ async function loadAlertPast() {
   note.textContent = alertPastSays(past, !!me.places);
   const cover = past.coverage;
   if (cover && !past.entries.length && cover.length_s && cover.state !== "watched") note.textContent += ` ${NOT_EMPTY}`;
-  drawLines("#alertpastwatched", sayCoverage(cover, atNow(), alertsSayCameras(past.rules)));
+  drawLines("#alertpastwatched", [...sayCoverage(cover, atNow(), alertsSayCameras(past.rules)), ...sayChanges(cover, atNow())]);
   if (past.problems_since) note.textContent += ` System problems that were over before ${when(past.problems_since)} cannot be listed: the reports needed to tell are no longer stored.`;
   if (!past.entries.length) { $("#alertpast").replaceChildren(); return; }
   table($("#alertpast"), ["Time", "Rule", "What matched", "Data"], past.entries.map((e) => {
