@@ -456,7 +456,8 @@ def _where(since: str | None, until: str | None, sensor: str | None, zone: str |
     # the audit trail is not data about people, and must outlive a deletion
     # nor are the records that monitoring and the sensor lists read: they hold no data about people
     ops = ",".join(f"'{t}'" for t in OPERATING_TYPES)
-    clauses = ["stage!='audit'", "substr(event_type,1,6)!='audit.'", f"event_type NOT IN ({ops})"]
+    # by type only: the stage is the sender's word, and must not put an observation out of reach
+    clauses = ["substr(event_type,1,6)!='audit.'", f"event_type NOT IN ({ops})"]
     args: list = []
     # a range matches the time the event says or the time core received it: a node with a wrong clock is not a way
     # to escape a deletion of "the last day"

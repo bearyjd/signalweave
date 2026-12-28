@@ -33,6 +33,9 @@ EXPIRE_S = 600  # core publishes every minute: after this long without, Home Ass
 # How long the broker keeps a state (it is retained). Home Assistant counts EXPIRE_S from when it receives a value, so
 # after a restart of its own it would show one from days ago as new, and that for 10 minutes. Three missed rounds.
 KEPT_S = 180
+# in `settings`: the labels whose presence entity the broker may hold. Both of its messages are kept without end, so one
+# whose events are deleted (Forget, Delete, retention) must still be removed, which needs its label until that is done
+PUBLISHED_KEY = "ha_presence_published"
 NOT_KNOWN = "None"  # what Home Assistant's MQTT sensor takes for the state "unknown"
 # What the needs-attention list says (counts of what a person sees: ignored items and maintenance are not counted),
 # as plain numbers. Not the items' text: nothing a node wrote, and no node or sensor name, reaches Home Assistant.
@@ -75,6 +78,29 @@ def kept_s(topic: str) -> int | None:
     """How long the broker may keep a message, or None for always: discovery, and presence, which has no
     `expire_after` either: who was at home last is shown until core says something else."""
     return KEPT_S if topic.startswith(f"{PREFIX}/") and not topic.startswith(f"{PREFIX}/presence/") else None
+
+
+def presence_topics(ref: str) -> tuple[str, str]:
+    """(discovery, state) of the presence entity of one label."""
+    return f"homeassistant/binary_sensor/signalweave_presence_{ref}/config", f"{PREFIX}/presence/{ref}"
+
+
+def _published(core: CoreService) -> set[str]:
+    row = core.db.execute("SELECT value FROM settings WHERE key=?", (PUBLISHED_KEY,)).fetchone()
+    return set(json.loads(row[0])) if row else set()
+
+
+def _note_published(core: CoreService, refs: set[str]) -> None:
+    with core.db:
+        core.db.execute(core.storage.upsert_setting_sql, (PUBLISHED_KEY, json.dumps(sorted(refs))))
+
+
+def removed(core: CoreService, topics: set[str]) -> None:
+    """The broker has these removals: forget the labels of which it has both."""
+    held = _published(core)
+    done = {ref for ref in held if topics.issuperset(presence_topics(ref))}
+    if done:
+        _note_published(core, held - done)
 
 
 def messages(core: CoreService, now: datetime, tz: ZoneInfo) -> list[tuple[str, str]]:
@@ -124,12 +150,15 @@ def messages(core: CoreService, now: datetime, tz: ZoneInfo) -> list[tuple[str, 
         newest[e["metadata"]["enrollment_ref"]] = e["metadata"]
         if e["node_id"] not in forgotten:
             latest[e["metadata"]["enrollment_ref"]] = e["metadata"]
-    for ref in sorted(newest):
-        meta = None if newest[ref].get("withdrawn") else latest.get(ref)
+    held = _published(core)
+    shown = set()
+    for ref in sorted(newest.keys() | held):
+        meta = None if newest.get(ref, {}).get("withdrawn") else latest.get(ref)
         uid = f"signalweave_presence_{ref}"
-        config_topic, state_topic = f"homeassistant/binary_sensor/{uid}/config", f"{PREFIX}/presence/{ref}"
+        config_topic, state_topic = presence_topics(ref)
         # an empty retained message removes the entity and its last state: a device whose newest report from any node
-        # is a withdrawal, or one that only forgotten nodes reported (not current; back when a node reports it again)
+        # is a withdrawal, one that only forgotten nodes reported (not current; back when a node reports it again), or
+        # one that was published and has no stored event any more
         if meta is None or meta.get("withdrawn"):
             out += [(config_topic, ""), (state_topic, "")]
             continue
@@ -137,4 +166,7 @@ def messages(core: CoreService, now: datetime, tz: ZoneInfo) -> list[tuple[str, 
             {"name": f"{ref} home", "unique_id": uid, "device_class": "presence",
              "state_topic": state_topic, "device": DEVICE})))
         out.append((state_topic, "ON" if meta["present"] else "OFF"))
+        shown.add(ref)
+    if not shown <= held:
+        _note_published(core, held | shown)  # before it is sent: a crash in between must not lose the label
     return out

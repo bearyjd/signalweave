@@ -52,10 +52,12 @@ before the capability is enabled.
 - Track ids are random per visit: a returning vehicle is not recognised.
 - Presence discards unknown addresses immediately. Withdrawal applies on the next poll, and core then
   deletes that person's stored presence history (backups excepted). Core keeps the label and the time
-  of withdrawal so that a late copy of older data cannot bring it back.
+  of withdrawal so that a late copy of older data cannot bring it back, also when an admin deletes that
+  time; the retention sweep removes them.
 - Core caps retention per event type, so a node cannot ask for data to be kept longer.
 - Presence history and current presence are shown to operators and admins only, not viewers.
-  (Home Assistant, if enabled, receives current presence.)
+  (Home Assistant, if enabled, receives current presence. When that presence is deleted, core removes it from the
+  broker at its next publish, about a minute later, and keeps the label until the broker has confirmed that.)
 - The event history (any role) follows the same rules: a viewer's list, counts and filter choices leave out the event
   types only operators may see, and coordinates; asking for one by name answers as for a type that does not exist. The
   mark that continues a list is encrypted, because a plain position would tell how many hidden events lie between.
