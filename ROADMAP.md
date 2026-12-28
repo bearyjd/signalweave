@@ -91,6 +91,8 @@ consenting test devices stay separate from the product (ADR-0007).
   - Pairing a new node by a code or an SD card image, which needs a new network address on the server. Recommended: no, keep SSH.
   - Who holds a signing key for releases, where, and how it is replaced. Recommended: the owner, offline; nothing that needs it before it exists.
   - Whether the server fetches new versions from the internet by itself. Recommended: no, upload only.
+  - Decided by the owner on 2026-12-28: bringing a new version to the server or a node keeps needing a terminal; nothing is uploaded from the
+    browser. Item 3 counts as done except that step.
 - What "deleted" means to a person who deletes data, given backups and journals.
 - Whether damaged edge spools that were set aside are deleted after a time.
 - Count check (ADR-0030), built with these defaults: only admins run one, operators read the results and viewers see nothing of it;
