@@ -17,7 +17,7 @@ from datetime import date, datetime, timedelta, timezone
 from itertools import chain, repeat
 from pathlib import Path
 from statistics import median
-from typing import Annotated
+from typing import Annotated, Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response
@@ -1062,20 +1062,17 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """True when every camera of the chosen source is known (by its own description) to emit no vehicle events,
         as with the motion detector: its quiet days are then not data. A node that does not say is not judged. For a
         limited account only the cameras of its zones are asked, and with one that is not shown it is not known.
-        `seen`: the coverage of its visits up to now. A viewer's are those that show them a zone: what a camera
-        with every zone masked can tell is no part of their figures. If none does, all are asked, since a camera
-        without zones and one with every zone masked look the same."""
-        if isinstance(zones, Places) and (seen is None or seen.unseen(now=True)):
-            return False
-        forgotten = c.forgotten_nodes()
-        cams = {key: e["metadata"] for key, e in c.latest_sensor_adapters(synthetic).items()
-                if key[0] not in forgotten and e["metadata"].get("vision_events") is True}
-        if zones is not None:
+        `seen`: the coverage of its visits up to now."""
+        forgotten, own = c.forgotten_nodes(), None
+        if isinstance(zones, Places):
+            if seen is None or seen.unseen(now=True):
+                return False
             lines = line_names(c)
             own = {place[:2] for place in zones if place not in lines}
-            if isinstance(zones, Places) or own & cams.keys():
-                cams = {key: cams[key] for key in own & cams.keys()}
-        return bool(cams) and not any(m.get("vehicle_events") is not False for m in cams.values())
+        cams = [e["metadata"] for key, e in c.latest_sensor_adapters(synthetic).items()
+                if key[0] not in forgotten and (own is None or key in own)
+                and e["metadata"].get("vision_events") is True]
+        return bool(cams) and not any(m.get("vehicle_events") is not False for m in cams)
 
     @app.get("/api/summary")
     def summary(days: int = Query(35, ge=1, le=400), tz_override: str | None = Query(None, alias="tz"),
@@ -1606,9 +1603,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     WORD_S = 30.0  # every open page asks for the alerts every 10 seconds, and this reads the audit log
     words: dict = {}  # what the rules need to be watched -> (when, the word)
 
-    def alert_places(c: CoreService, who: dict) -> Places | None:
-        """The places of a limited account that it is shown now; None for any other (ADR-0041)."""
-        return None if who["places"] is EVERYWHERE else allowed(c, who)["zones"]
+    def alert_places(c: CoreService, who: dict) -> Callable[[], Places] | None:
+        """For a limited account what tells the places that it is shown now; None for any other (ADR-0041). Asked only
+        if a rule needs them: the open page polls, and to find them out takes reading the zone reports."""
+        return None if who["places"] is EVERYWHERE else lambda: allowed(c, who)["zones"]
 
     def one_state(c: CoreService, who: dict):
         """For a limited account, which places are shown and what is in them are of one state. Not for the others: the

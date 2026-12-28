@@ -211,12 +211,17 @@ def places(setup: dict[str, Any], what: str | None = None) -> dict[str, str]:
     return {**(setup["zones"] if what != "line" else {}), **(setup.get(LINES, {}) if what != "zone" else {})}
 
 
-def line_names(core: Any) -> set[tuple[str, str, str]]:
-    """(node, sensor, name) of what was a line when it was last reported, and not a zone."""
-    return {(node, sensor, name) for node, sensor, name, line, zone in core.db.execute(
+def place_names(core: Any) -> dict[tuple[str, str, str], bool]:
+    """(node, sensor, name) of every zone and line that a camera reported -> whether it was a line the last time."""
+    return {(node, sensor, name): line > zone for node, sensor, name, line, zone in core.db.execute(
         "SELECT node_id, sensor_id, zone, MAX(CASE WHEN event_type='sensor.lines' THEN rowid ELSE 0 END), "
         "MAX(CASE WHEN event_type='sensor.zones' THEN rowid ELSE 0 END) FROM events WHERE event_type IN "
-        "('sensor.lines', 'sensor.zones') AND zone IS NOT NULL GROUP BY node_id, sensor_id, zone") if line > zone}
+        "('sensor.lines', 'sensor.zones') AND zone IS NOT NULL GROUP BY node_id, sensor_id, zone")}
+
+
+def line_names(core: Any) -> set[tuple[str, str, str]]:
+    """(node, sensor, name) of what was a line when it was last reported, and not a zone."""
+    return {place for place, line in place_names(core).items() if line}
 
 
 def _descriptions(core: Any, entry: dict, node: str, sensor: str, now: datetime, gone: int) -> list[tuple[str, dict]]:

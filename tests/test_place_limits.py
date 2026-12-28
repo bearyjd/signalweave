@@ -22,6 +22,7 @@ from signalweave_api import places, users
 from signalweave_api.auth import EVERYWHERE, AuthStore
 from signalweave_api.secondstep import SecondStep
 from signalweave_core import cameras
+from signalweave_core.alertrules import AlertRules
 from signalweave_core.attention import Attention
 from signalweave_core.coverage import COUNTED, Scope, _Reader, coverage
 from signalweave_core.privacy_surface import forget, forget_count
@@ -528,23 +529,56 @@ def test_nobody_is_said_to_watch_a_place_that_cannot_be_shown(site, given, word)
     assert (c.get("/api/alerts/history?days=1").json()["coverage"]["now"] == "watched") == (word == "watched")
 
 
-@pytest.mark.parametrize("zone, needed", [("Gate", True), (None, False)], ids=["one shows a zone", "none does"])
-def test_a_viewer_is_judged_by_the_cameras_that_show_them_a_zone(site, zone, needed):
-    """What a camera can tell of which every zone is masked is no part of their figures. With no zone at all it could
-    as well be a camera without zones."""
+@pytest.mark.parametrize("how", ["no zone", "a line"])
+def test_a_viewer_is_not_told_that_a_detector_is_missing_whose_vehicles_they_count(site, how):
+    """One camera has a zone and sees motion only; the vehicles come from one that shows the viewer no zone."""
     for m in range(400, -1, -5):
         for sensor, can in (("a-cam", False), ("b-cam", True)):
             site.store("sensor.adapter", m + 0.2, sensor=sensor, adapter="motion", synthetic=False, vision_events=True,
                        vehicle_events=can)
-            if zone and sensor == "a-cam":
-                site.store("sensor.zones", m + 0.2, sensor=sensor, zone=zone, polygon=SQUARE)
+            if sensor == "a-cam":
+                site.store("sensor.zones", m + 0.2, sensor=sensor, zone="Gate", polygon=SQUARE)
+            elif how == "a line":
+                site.store("sensor.lines", m + 0.2, sensor=sensor, zone="Kerb", points=DIAGONAL)
             site.ok(m, sensor=sensor)
-
-    def said(role):
+    if how == "a line":
+        site.store(CROSSED_IN, 90, sensor="b-cam", zone="Kerb")
+    else:
+        site.store(ENTERED, 90, sensor="b-cam", track_id="t1")
+    for role in ("viewer", "operator"):
         c = site.client(role)
-        return [c.get(f"/api/{name}").json()["needs_detector"] for name in ("summary", "digest", "progress")]
-    assert said("viewer") == [needed] * 3
-    assert said("operator") == [False] * 3
+        assert [c.get(f"/api/{name}").json()["needs_detector"] for name in ("summary", "digest", "progress")] == [
+            False] * 3, role
+
+
+@pytest.mark.parametrize("kind, given, listed", [
+    (ENTERED, (GATE,), True), (ENTERED, (DOOR,), False), (ENTERED, (LINE,), False),
+    (CROSSED_IN, (LINE,), True), (CROSSED_IN, (GATE,), False), (CROSSED_IN, (DOOR,), False),
+    (CONTACT, (DOOR,), True), (CONTACT, (GATE,), False), (CONTACT, (LINE,), False)])
+def test_a_rule_is_of_a_place_only_as_what_that_place_is(site, kind, given, listed):
+    """A rule for a camera's zone is not one for a door of that name, nor the other way round."""
+    watched_by(site, lines=("Kerb",))
+    site.store(CONTACT, 2, sensor="door", zone="Porch", name="door", open=True)
+    site.ok(1, sensor="door")
+    cameras.update(site.core, site.now + timedelta(seconds=90))
+    limit(site, *given)
+    name = {GATE: "Gate", LINE: "Kerb", DOOR: "Porch"}[given[0]]
+    save_rules(site, alert_rule(1, kind, name))
+    c = site.client("viewer")
+    assert [len(c.get(f"/api/alerts{path}").json()["rules"]) for path in ("", "/history")] == [int(listed)] * 2
+
+
+def test_the_places_are_not_looked_up_for_alerts_without_a_rule_for_them(site, monkeypatch):
+    watched_by(site)
+    limit(site, GATE)
+    c, asked = site.client("viewer"), []
+    shown = AlertRules.zones_shown
+    monkeypatch.setattr(AlertRules, "zones_shown", lambda self, now: asked.append(1) or shown(self, now))
+    for rules in ([], [{"id": f"{1:016x}", **SYSTEM}, alert_rule(2, "presence.enrolled_device")]):
+        save_rules(site, *rules)
+        assert c.get("/api/alerts").json()["rules"] == [] and not asked
+    save_rules(site, alert_rule(1, ENTERED))
+    assert len(c.get("/api/alerts").json()["rules"]) == 1 and asked
 
 
 def test_a_viewer_who_is_shown_the_same_zones_is_told_more(site):

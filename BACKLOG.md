@@ -804,8 +804,10 @@
   built. PostgreSQL: tests exist, see the pull request for what was run.
 - [ ] Dialog for these accounts: a change that the server finishes later than the page's second look (45 s) shows only when the list is loaded
   again. In the zone editor no detection boxes show if the answer with them always takes longer than the next picture (10 s).
-- [x] `needs_detector` of a viewer goes by the cameras that show them a zone (`tests/test_place_limits.py`). If none shows one,
-  by all cameras, as before: the server cannot tell a camera without zones from one with every zone masked.
+- [ ] `needs_detector` in `/api/summary` looks at all cameras, also those that show a viewer no zone. To see it: one camera whose `sensor.adapter`
+  says `vehicle_events: false` gives true; add a second one that can tell vehicles and whose zones are masked, and a viewer gets false.
+  An account limited to places is told of its own cameras only. Asking only the cameras that show a viewer a zone is wrong: the
+  vehicles of a camera with only a line, or without zones, are in their figures (`tests/test_place_limits.py`).
 - [ ] `/api/privacy` names a sensor and its node to a viewer once a consent has an end, also if no zone of it is shown. To see it:
   `POST /api/privacy/consent` for a sensor as admin, then `GET /api/privacy` as viewer. Decide whether that is meant.
 - [x] Losses at a node are shown to operators and admins as the advisory `events_lost` (and `spool_damaged`), with the number, until 7 days after the

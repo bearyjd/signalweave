@@ -227,7 +227,8 @@ disk is played with limits on the file size. A power cut, containers and a Pi ar
 Open **Needs attention → Saved alerts** on the Overview. An operator or admin adds a rule about an activity (an event in a
 zone or anywhere, on chosen days and hours of the site's time zone) or about system problems. Rules are kept on the server
 and are the same for everyone who may see them. An account that is limited to places sees only the rules that can be about its
-places, matched with what was seen there, and cannot change them (experimental, ADR-0041). While a signed-in dashboard is open on any view, a rule that matches shows
+places, matched with what was seen there, and cannot change them (experimental, ADR-0041): it has no *Needs attention*,
+and **Saved alerts** is a card of its own on its Overview. While a signed-in dashboard is open on any view, a rule that matches shows
 one banner, at most once per cooldown. Quiet hours hold the banners back, not the matches.
 
 **Alert history** lists what the rules match in the stored data, also from when no dashboard was open. An entry goes when its
