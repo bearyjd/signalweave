@@ -799,9 +799,11 @@
 - [ ] The same with real password managers: **none was tried**. The fields say what they are (one's own name, new and present password; "off" for a password that is for somebody else). A manager that ignores "off" could offer to save somebody else's new password as the admin's own.
 - [ ] An account that was given a password and never used can wait for ever. Decide whether a given password ends after some days.
 - [ ] *Sign out everywhere* by an admin needs the audit log. If the disk is full, only `users add NAME` ends the sessions of somebody else.
-- [ ] Accounts limited to places (ADR-0041): tokens and sent alerts by place when somebody asks. The saved alerts in the dashboard
-  (experimental, read only), the dialog for the admin and the warning in the zone editor before a given name is used again are
+- [ ] Accounts limited to places (ADR-0041): sent alerts by place when somebody asks. The saved alerts in the dashboard
+  (experimental, read only), API tokens by place (ADR-0033 point 9, experimental), the dialog for the admin and the warning in the zone editor before a given name is used again are
   built. PostgreSQL: tests exist, see the pull request for what was run.
+- [ ] Tokens by place: the box **Only some places** was **not tried in a browser** (`tests/dashboard_smoke.py` has no check of it), and the warning in the
+  zone editor before a name is used again does not name tokens.
 - [ ] Dialog for these accounts: a change that the server finishes later than the page's second look (45 s) shows only when the list is loaded
   again. In the zone editor no detection boxes show if the answer with them always takes longer than the next picture (10 s).
 - [ ] `needs_detector` in `/api/summary` looks at all cameras, also those that show a viewer no zone. To see it: one camera whose `sensor.adapter`

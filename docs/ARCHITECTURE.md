@@ -1639,6 +1639,13 @@ the extra keys in `remote.json`.
    and then records, and a record that failed is made at a later look (`Tokens.tell`), however late.
 8. *New tables only.* With one more column in `users` the released version could not change a password, and its snapshot tool would refuse the file. Copies
    leave tokens out, as they do sessions: a restored copy must not bring back a revoked one.
+9. *A viewer's token can be limited to places* (experimental), chosen when it is made, among those that viewers are shown then, and never changed. They are
+   its own, not an account's. It reads what both a token and a limited account read (ADR-0041 9): `/api/events`, the history and its choices, `/api/range`,
+   the summary, digest, progress card, report and the alert history, with the same single-event and time-zone rules as any token. `reads` answers 403 on every
+   route that is not opened to limited accounts, and `require` 401 as before. `/api/alerts`, `/api/me` and `/api/first-run` take no token at all.
+   *No change may widen such a token:* its places are a new table, `token_places`, and the stored hash is SHA-256 of `limited:` and the secret. A version
+   without the table compares the plain hash and answers "not valid", as does this one if the rows are gone; a plain token that has got rows answers so too.
+   The mark has a character that a secret cannot have. As for accounts, this guards against ignorance and damage, not against a person who has the file.
 
 **Rejected.** A list of forbidden routes: a new one would be open. JWT: cannot be revoked without a list, and then has no advantage. Tokens for every user:
 nobody asked, and nobody would look at the list. A token that never ends.
@@ -2333,7 +2340,7 @@ documentation says that a tmpfs hides what the image has in that folder, and not
 
 ### ADR-0041: An account can be limited to places, and every route is shut to it unless it is opened
 
-**Accepted** (2026-12-25), built except for tokens by place, experimental: `signalweave_api/places.py`, `Places` in core's `service.py`, `static/accounts.js`. Open are Overview, Activity (with the report), History and the saved alerts, read-only.
+**Accepted** (2026-12-25), built, experimental (tokens by place: ADR-0033 point 9): `signalweave_api/places.py`, `Places` in core's `service.py`, `static/accounts.js`. Open are Overview, Activity (with the report), History and the saved alerts, read-only.
 
 **Context.** Every viewer sees every zone that is not masked. A guest or a helper should see the gate and nothing else, "on every route and in every export".
 The filter for viewers is not enough for that: it lets pass what names no zone (radio, GPS, weather, health), and the coverage names every camera. Tried with two installs that differ only in
@@ -2374,7 +2381,7 @@ what was not given, 16 of 18 viewer requests gave different answers with only th
    Which name is drawn again is found in the page, against a list that it asks for when it opens the editor and again when it sends. The server does not refuse such a change, so another program that sends one is not warned. Only admins can send one, so operators are told nothing.
 
 9. *What is open*, each with `allowed` before anything is counted, never a filter over a finished answer: `/api/events`, `/api/history`, `/history/choices`, `/api/summary`, `/api/digest`, `/api/progress`,
-   `/api/first-run`, `/api/report`, `/api/me`, `/api/range`, `/api/alerts`, `/api/alerts/history` and the account's own sign-in. Everything else is refused: sensors and their timeline, the list of problems, changing or sending alerts, radio, `/api/privacy`, tokens, and all that operators and admins have.
+   `/api/first-run`, `/api/report`, `/api/me`, `/api/range`, `/api/alerts`, `/api/alerts/history` and the account's own sign-in. Everything else is refused: sensors and their timeline, the list of problems, changing or sending alerts, radio, `/api/privacy`, the list and making of tokens, and all that operators and admins have.
    - Totals are of the places. In the report the row `site` is that total, and `figures` says `places`. The page calls it "all your places".
    - Visits are missed only by a camera of which the account has a zone. One of which it has only a line counts for that line alone.
      This goes by time: while all that was given of a camera were lines, it can miss no visit and is not in the total, and while nothing given was a zone, the total is not known and never 0. So the total says at any time what follows from the zones alone, whatever period is asked for. In an hour of the digest of which only a part is known to be watched, the number stays and is marked `incomplete`, also when it is 0; it is left out only if nothing of the hour is known to be watched.
@@ -2406,7 +2413,7 @@ what was not given, 16 of 18 viewer requests gave different answers with only th
 | 4 | Limited people cannot sign in while an older version runs | yes; otherwise they would see everything |
 | 5 | No weather, radio or list of problems for them | yes: they are about the site, not about a place |
 | 6 | Start with the History only | done: Overview, Activity and the report followed |
-| 7 | Alerts and API tokens by place | the alerts in the dashboard are built, read only; tokens and sent alerts when somebody asks |
+| 7 | Alerts and API tokens by place | the alerts in the dashboard are built, read only, and tokens (ADR-0033 point 9); sent alerts when somebody asks |
 | 8 | "Site" | one server is one site. Two groups that must not know of each other get two servers |
 
 **Rejected.** *A new role word in `users`:* the older snapshot tool refuses such a file, so a rollback would put the older accounts back, without the limit. *Hiding in the page only. Rights to a whole
