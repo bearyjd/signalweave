@@ -1,12 +1,32 @@
+<p align="center"><img src="docs/assets/banner.svg" alt="SignalWeave: local-first sensing for your own property" width="100%"></p>
+
 # SignalWeave
 
 **Multimodal sensing, sensor fusion, and temporal pattern analysis.**
 
-Repository: https://github.com/bearyjd/signalweave (CI runs there; no hosted deployment).
+Repository: https://github.com/bearyjd/signalweave (CI runs there; no hosted deployment). You can run it from
+[your own git host](docs/HOSTING.md).
 
 A local-first, self-hosted platform for property activity observation, environmental sensing,
 longitudinal analytics and controlled RF privacy research. Licence: AGPL-3.0-or-later
 ([LICENSE](LICENSE), [ADR-0006](docs/ARCHITECTURE.md)).
+
+## How it fits together
+
+```mermaid
+flowchart LR
+  subgraph node["📡 Node (Raspberry Pi)"]
+    S["Radio (receive-only)<br>Camera<br>GPS<br>Your own devices"] --> E["Edge: privacy filter<br>and offline spool"]
+  end
+  subgraph server["🏠 Server (your computer)"]
+    B["MQTT broker"] --> C["Core: checks and stores"]
+    C --> D["API and dashboard"]
+  end
+  E -- "MQTT over TLS" --> B
+  B -. "signed settings, if turned on" .-> E
+  D --> U["🖥️ Your browser"]
+  C -. "alerts, if set up" .-> A["🔔 An address or mail server<br>on your network"]
+```
 
 ## Honest status
 
@@ -27,8 +47,11 @@ checks, trials and offline recovery.
 | SDR aggregate spectrum | **Experimental** on one xA9. The original mismatched stack produced held blocks and overflow flags. [Matched measurements](research/overnight/20261221-radio-comparison/README.md) |
 | GPS through `gpsd` | **Hardware-dependent**. Local gpsd reported no fix. Reference accuracy is unmeasured. |
 | Home Assistant discovery, Prometheus, separate server and edge stacks | Tested on one host with synthetic data |
-| Raspberry Pi 5 | A simulated edge (not in a container) delivered to a server over the LAN, through broker stops and an edge kill |
-| CI on GitHub: lint, tests, Docker stack smoke tests, amd64 and arm64 (QEMU) image builds | Passed once on 2026-12-16; nothing run from the arm64 image |
+| Raspberry Pi 5 | A node with a real radio, webcam and GPS receiver (indoors, no fix) ran 24 h, and over a 72 h span that was not one unbroken run; events were not reconciled one by one and camera accuracy was not measured. **Experimental** |
+| Alerts to an address or by mail on your network | **Experimental** ([Alerts](docs/ALERTS.md)) |
+| Anti-stalking tools: radio sweep, moving or standing, timeline, handover bundle | **Experimental**; the sweep was never tried with a tracker, movement not on the road ([what it does and does not](docs/ANTI-STALKING.md)) |
+| Second step at sign-in, accounts, backup and update from the dashboard | **Experimental** ([Operator handbook](docs/OPERATOR-HANDBOOK.md)) |
+| CI on GitHub: lint, tests, Docker stack smoke tests, amd64 and arm64 (QEMU) image builds | Runs on GitHub for each change and passed on main on 2026-12-28; nothing run from the arm64 image |
 | Container stacks across two physical hosts, Docker on a real host of your own | **Untried** |
 | Face and plate recognition research | **Not built**, awaiting legal review |
 
@@ -50,7 +73,7 @@ SW_DB_PATH=demo.db SW_AUTH_DB=demo-auth.db SW_COOKIE_INSECURE=1 .venv/bin/python
 simulated sensors. It also covers updates, backups, troubleshooting and removal.
 
 ## Documentation
-**[Install](docs/INSTALL.md)** · [Alerts to a phone](docs/ALERTS.md) · [Architecture](docs/ARCHITECTURE.md) · [Deployment](docs/DEPLOYMENT.md) · [Operator handbook](docs/OPERATOR-HANDBOOK.md) · [Hardware](docs/HARDWARE.md) ·
+**[Install](docs/INSTALL.md)** · [Your own git host](docs/HOSTING.md) · [Alerts to a phone](docs/ALERTS.md) · [Architecture](docs/ARCHITECTURE.md) · [Deployment](docs/DEPLOYMENT.md) · [Operator handbook](docs/OPERATOR-HANDBOOK.md) · [Hardware](docs/HARDWARE.md) ·
 [Event schema](docs/EVENT-SCHEMA.md) · [Plugin SDK](docs/PLUGIN-SDK.md) · [Privacy](docs/PRIVACY.md) ·
 [Threat model](docs/THREAT-MODEL.md) · [Anti-stalking tool suite](docs/ANTI-STALKING.md) · [Roadmap](ROADMAP.md) · [Backlog](BACKLOG.md) ·
 [Releasing](docs/RELEASING.md) ·

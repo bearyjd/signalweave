@@ -51,9 +51,18 @@ anybody who passes by. The rules are in [AGENTS.md](../AGENTS.md) and [PRIVACY.m
 | Moving or standing | A box in a car notices that it moves and changes what its radio does ([how](DEPLOYMENT.md#a-node-in-a-car-experimental)) | Experimental, hardware-dependent; not tried on the road |
 | Sweep | A signal strength meter to search your car and belongings for something that transmits ([how](DEPLOYMENT.md#sweep-search-your-car-and-belongings-experimental)) | Experimental, hardware-dependent; never tried with a tracker |
 | Timeline | Movement, radio levels, counts and your devices side by side ([how](DEPLOYMENT.md#timeline-experimental)) | Experimental; tried with made-up data only |
-| Records | CSV export, reports and a handover bundle with checksums and notes | Experimental |
+| Records | CSV export, reports, and a handover bundle (admin: **Admin**, **Export or delete**, **Handover bundle (zip)**; [details](DEPLOYMENT.md#event-history-times-and-exports)) | Experimental |
 
 "Planned" means that it is not there yet.
+
+**To get the Scan button** (experimental): install the node with `--remote-settings`, then give the radio a fixed gain:
+
+```sh
+python3 scripts/pi_deploy.py sensor use sdr sdr --set gain_db=30 --host user@<pi>
+```
+
+This writes the radio's settings anew: bands, a driver or a `driver_root` that you set yourself have to be given again. Then open
+**Radio**, choose your country and press **Scan**.
 
 ## What a sweep will and will not find
 
@@ -74,7 +83,7 @@ No radio sweep shows any of these:
 - **Shared accounts and location sharing:** your Apple or Google account, a family plan, shared photos or maps.
 - **The app of your car's maker**, if somebody else has access to it.
 - **SignalWeave itself.** It records who of the registered devices is home, what the cameras count and, if asked, where
-  the box is. Any account can see what the
+  the box is, and, if set up in a car, when the box travelled (a viewer can infer this from the radio readings). Any account can see what the
   cameras count; an operator or admin account, such as that of whoever set it up, also sees who is home and where the box
   is. Alerts, access tokens and a
   Home Assistant connection can pass things on to somebody who has no account.

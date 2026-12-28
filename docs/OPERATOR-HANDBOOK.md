@@ -10,15 +10,16 @@ Use this for a shift check, planned downtime or a data removal request. For inst
    Read the sentence beside a figure: it says when nobody was watching. "–" or "not known" is not zero.
 4. Open **Saved alerts** under Needs attention. Read the alert history for what matched since the last shift, and check that the
    rules you rely on are switched on, that their zones are still reported and when quiet hours apply. Banners show only
-   while a signed-in dashboard is open. **Send alerts** says whether rules are also sent elsewhere and whether the last message was
-   accepted. No message is no proof that all is well: a server that is off sends none.
+   while a signed-in dashboard is open. **Send alerts** (to one address on your network) and **Send alerts by mail** (experimental,
+   tried only with a stand-in, never a real mail server) say whether rules are also sent elsewhere and how the last message went. An admin
+   sets them up: [Alerts](ALERTS.md). No message is no proof that all is well: a server that is off sends none.
 5. Review **What this install stores**. For a shared console, sign out at handover and have the next operator sign in with their own role.
 
 ## Read the dashboard
 
 - **Names.** Events, radio bands, retention categories and audit actions are shown in plain words. History, Storage, Radio, the retention form and the audit log show the internal name small beside them: use that one for a type prefix, the API or a report. A name without plain words is shown as it is. In the audit log, **Show the records as they are stored** switches to the stored text.
 - **Finish setting up** (admins, Overview) lists each setup step as done or not done, computed from stored data, and gives the next command or a button to the right place. It pairs no node and changes no setting, and goes away once every step is done.
-- **Roles.** A viewer has no Admin view. An operator sees storage, nodes, sensors and retention there without the controls. Shell commands are shown to admins only.
+- **Roles.** A viewer has no Admin view. An operator sees storage, nodes, sensors and retention there without the controls. Shell commands are shown to admins only. A viewer also has no **Timeline** tab and no sweep on the Radio tab. An account limited to some places has only Overview, Activity and History.
 - **Radio.** "Busy" is the part of the band's frequencies that were above the noise in one reading. It is not a share of time.
 - **Was anybody watching?** (experimental) *Watched* means that no gap of over 15 minutes is known. It does not say that the picture was usable: a
   covered or frozen camera still reports. With the camera's view checks on, a note says when its view looked blocked (or was turned to
@@ -91,6 +92,20 @@ Anyone who can sign in can make one, and each download is in the audit log.
 
 A script can ask for `GET /api/report?by=day&since=2026-12-14&until=2026-12-21&source=real` (`until` is not in the file, at most 400 days).
 
+## Timeline, sweep and moving
+
+**Timeline** (experimental, tried with made-up data only; operators and admins) is a tab that shows 6 hours, 24 hours or 7 days side by
+side: whether a box with GPS moved, radio levels, camera counts and your registered devices. Two things at the same time are not thereby
+connected. An empty or hatched cell does not mean that nothing happened. [Details](DEPLOYMENT.md#timeline-experimental).
+
+**Sweep** (experimental, never tried with a tracker; on the **Radio** tab, operators and admins) is a signal strength meter for searching
+your own car and belongings. An admin chooses the country and presses **Scan**, and **Stop scan** ends it; both ask for the password.
+Press **This is quiet** away from what you search. Finding nothing does not mean there is nothing. Read
+[If you find a tracker](ANTI-STALKING.md#if-you-find-a-tracker) first. [How to search](DEPLOYMENT.md#sweep-search-your-car-and-belongings-experimental).
+
+**A box in a car** (experimental, not tried on the road) can notice from its GPS that it moves, and use other radio settings then. It is off
+unless set on the node. [Details](DEPLOYMENT.md#a-node-in-a-car-experimental).
+
 ## Respond to an alert
 
 | Observation | First action | Recovery check |
@@ -122,9 +137,17 @@ Use an admin account. Record the approved scope and UTC interval without copying
   before that date stays. A renamed camera is the old one removed and a new one. It is refused while the camera still reports, and a camera that reports
   again is expected again. To do it sooner: `POST /api/cameras/remove` ([deployment guide](DEPLOYMENT.md)).
 - **Forget** removes matching non-operational, non-audit events. Enter the narrowest applicable sensor, zone or time range, then **Count**. Either event time or receipt time can qualify. If the count changes, repeat the preview and review it again before confirming. A count alone cannot establish that the same rows still match.
-- **Delete** uses event time and a literal type prefix. The start is inclusive and the end exclusive. A blank prefix covers every type in range, including operational events. Check the interval and prefix before confirming. **Delete simulated events only** keeps every real event of the range. Without it, a range that includes today also removes what the sensors said about themselves: the sensor lists and zones are then empty until the nodes describe their sensors again, which takes up to an hour.
+- **Delete** (Admin, **Export or delete**) removes every event of every type in the chosen days, by event time. The first day is included and "Until" is not. It includes operational events. Check the days before you confirm. Deleting only one type is possible through the programming interface only (`POST /api/delete` with `prefix`). **Delete simulated events only** keeps every real event of the range. Without it, a range that includes today also removes what the sensors said about themselves: the sensor lists and zones are then empty until the nodes describe their sensors again, which takes up to an hour.
 
 During deletion, let active readers finish. SQLite journal cleanup can wait for readers. If a request times out, check the audit record and remaining count before retrying. Check the audit chain after the operation. A passing chain check alone cannot detect a missing tail. Escalate a failed check and preserve the database for review. Do not edit the audit table.
+
+### Hand records to somebody else
+
+Experimental, admins. On **Admin**, under **Export or delete**, choose From and Until (Until is not included) and press
+**Handover bundle (zip)**. It holds the events, the times nobody was watching, records of deletions and settings changes, an empty incident
+log, a README in plain words and checksums. It can show where the box was and when somebody was at home. The checksums show that a file was
+not changed afterwards, not that it is true. What you hand over is no longer covered by deletion or retention. To add your own photos or
+notes, use the command on the server: [details](DEPLOYMENT.md#event-history-times-and-exports).
 
 ## Sign in with a second step
 
@@ -136,7 +159,7 @@ seconds; none has been tried yet. The phone needs no network.
 3. Type the 6 digits that the app shows. Your other devices are signed out.
 4. **Write the eight recovery codes on paper.** They are not shown again. Each signs you in once without the phone.
 
-From then on, signing in asks for the password and then for the code. So do making a token and starting a real sensor from the dashboard. A code works once: right after signing in, wait for the next one.
+From then on, signing in asks for the password and then for the code. So do making a token, starting a real sensor, starting or stopping a radio scan, changing accounts, switching a node's version, and a backup or update of the server from the dashboard. A code works once: right after signing in, wait for the next one.
 
 - **No code fits?** A clock is wrong. The page says so if it can tell. Sign in with a recovery code and have the server's clock put right.
 - **New phone:** **Your sign-in**, **Change to another phone**. It takes a code from the old one, or a recovery code.

@@ -235,13 +235,15 @@ standard retention): without them a short fault cannot be told from a long one, 
 Ignored issues and planned maintenance raise no banner. An event that arrives more than 24
 hours late is in the history only. A reload shows the banners of the current cooldown again.
 
-With no page open, nobody is told, unless an admin set up [sending](ALERTS.md) to an address on the site's network. Check the time of the last check if the banner area
+With no page open, nobody is told, unless an admin set up [sending](ALERTS.md) to an address or by mail on the site's network. Check the time of the last check if the banner area
 says that alerts could not be checked. A rule about a zone that no sensor reports any more says so and cannot match until it is
 edited.
 
 ## Commission the inputs (experimental)
 
-Use the project environment on the Pi. Stop the user service before opening a camera or radio it owns.
+Run these from a checkout of SignalWeave on the Pi, in a Python that has the packages, after
+`export PYTHONPATH=packages/event-schema:packages/plugin-sdk:apps/edge:adapters/gps:adapters/sdr:adapters/vision`.
+The node's service is `signalweave-edge-<node>`. Stop the user service before opening a camera or radio it owns.
 These commands require explicit local execution.
 
 ```sh

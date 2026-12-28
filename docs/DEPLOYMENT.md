@@ -15,11 +15,11 @@ See [Pi operations](PI-OPERATIONS.md) for the experimental user service and vers
 | `compose.secure.yml` `monitoring` | Prometheus scraping `/metrics` | same: scrapes over TLS |
 | `compose.secure.yml` `lab` | isolated lab container | runs; loopback only |
 
-Docker and the arm64 image build are untried.
+Docker and the arm64 image build are tried only in CI, not on a real host.
 
 ## Quick start: `scripts/signalweave_init.py`
 
-One command sets up a server (rootless podman and openssl needed; nothing else is installed; the first run builds the image, which downloads the python base image and its pip packages, so it needs network access then):
+One command sets up a server (needs rootless podman, podman-compose and openssl, and git for an install from a bundle; the script installs none of them; the first run builds the image, which downloads the python base image and its pip packages, so it needs network access then):
 ```bash
 python3 scripts/signalweave_init.py --check          # first, if you like: reads and probes, changes nothing
 python3 scripts/signalweave_init.py --node porch     # secrets, certificates, settings, stack, first admin account
@@ -100,12 +100,18 @@ name to the certificates (repeatable; the LAN address is always included); `--bi
   starts with an apostrophe.
 - **Handover bundle** (experimental, admin): one zip of a period to give to somebody else, with the events (JSON lines and CSV), when nobody was
   watching, the audit records of the period, a README in plain words, an empty incident log and `MANIFEST.sha256`. From Admin (the same days as
-  an export, "Handover bundle"), or on the server's computer, which can also add your own files, byte for byte and never parsed:
-  `python -m signalweave_api.handover --core-db /data/core.db --since 2026-03-01 --until 2026-03-07 --attach note.txt --out bundle.zip`
+  an export, "Handover bundle"), or on the server's computer, which can also add your own files, byte for byte and never parsed. The server
+  runs in a container (`podman ps` shows its name), so copy the file in, build, copy the bundle out and delete it there:
+  ```sh
+  podman cp note.txt signalweave_api_1:/data/
+  podman exec signalweave_api_1 python -m signalweave_api.handover --since 2026-03-01 --until 2026-03-07 --attach /data/note.txt --out /data/bundle.zip
+  podman cp signalweave_api_1:/data/bundle.zip .
+  podman exec signalweave_api_1 rm /data/bundle.zip /data/note.txt
+  ```
+  Here `--until` is the last day and is included; in the dashboard "Until" is not.
   The audit records in it are those about the data and the sensors, without sign-ins, account names or addresses. It can show where a node
-  was, if one sends its position, and when somebody was at home. In a container `--attach` and `--out` are paths inside it: copy attachments
-  into `/data` first (readable by uid 10001), write `--out /data/bundle.zip`, copy that out and delete it there, since no deletion or retention
-  reaches it. A bundle is refused while the disk is nearly full (under 256 MB free, plus room for attached files). The checksums show that a file was not changed after the bundle was made, not that it is true. One is built at a time.
+  was, if one sends its position, and when somebody was at home. An attached file has to be readable by uid 10001 in the container. No deletion or retention reaches a bundle or a copy that you leave in
+  `/data`. A bundle is refused while the disk is nearly full (under 256 MB free, plus room for attached files). The checksums show that a file was not changed after the bundle was made, not that it is true. One is built at a time.
 - An export made from the dashboard begins with rows that say when nobody was watching, unless you untick the box beside the buttons. They are
   no events: their type begins with `coverage.` and their `data` column says `coverage`. Leave them out before you count rows. `coverage.summary` has
   the period, the filters and the seconds watched, not watched and not known; there is one `coverage.gap` for each gap and sensor, and one
@@ -211,7 +217,7 @@ Open `https://localhost:8443` and trust `secrets/ca.crt`. Ports bind 127.0.0.1 u
    SW_API_BIND=<LAN IP> SW_HOSTNAME=server.lan ... --profile server up -d`.
 2. Pi, in a container (as a service, use [the guide](INSTALL.md) instead): copy `secrets/ca.crt` and `secrets/porch.password` (only these) into `./secrets/`, then
    `SW_NODE_ID=porch SW_MQTT_HOST=server.lan ... --profile edge up -d`. To let the dashboard change this node's
-   settings, also copy `secrets/commands/porch.key` and add `SW_COMMAND_KEY=./secrets/porch.command.key`
+   settings, also copy `secrets/commands/porch.key` to `./secrets/porch.command.key` and add `SW_COMMAND_KEY=./secrets/porch.command.key`
    (see "Settings pushed from the dashboard").
 
 Add a node later with `init_secrets.py secrets --node <id>`. Revoke one with `--revoke <id>`. Rotate a
@@ -321,7 +327,7 @@ one tab stop; arrow keys, Home and End move between cells. "Last 24 hours" is `G
 (any signed-in role): the last 24 complete local hours (24 real hours, so 23 or 25 local labels on a clock-change day),
 arrivals, typical stay, the unusual hours with an expected range, the hours not judged, and the sensors with gaps, in fixed
 sentences. It is computed on each request and stored nowhere; **it is not sent** (no email, push, webhook or MQTT). Saved
-alerts can be sent to one address on the site's own network, if an admin sets that up: [guide](ALERTS.md).
+alerts can be sent to an address, or mailed through a mail server, on the site's own network, if an admin sets that up: [guide](ALERTS.md).
 A motion-only camera (its own `sensor.adapter` description says `vehicle_events` false) counts no arrivals, so a zero from it is
 not data. For a source whose cameras are all like that, `/api/digest` returns `needs_detector: true`, `arrivals` and
 `dwell_median_s` null, every hour `not_measured` and one sentence that says "not measured" with the command to switch
@@ -561,8 +567,7 @@ the numbers say how many stand.
 watched. `signalweave_events` counts stored rows: it falls when data expires or is deleted, and says nothing about activity.
 Storage: `signalweave_database_used_bytes` (what `SW_DB_WARN_MB` is about), `signalweave_database_bytes` (the file, which
 never shrinks), `signalweave_storage_writable` (0 while `server_storage` stands), `signalweave_storage_free_warn_bytes`
-and, with SQLite only, `signalweave_database_reusable_bytes` and `signalweave_storage_free_bytes`. There is no digest metric: a digest needs notification delivery,
-which is still an owner decision. Reading `/metrics` evaluates the needs-attention list like the dashboard does.
+and, with SQLite only, `signalweave_database_reusable_bytes` and `signalweave_storage_free_bytes`. There is no digest metric, and the digest is not sent. Reading `/metrics` evaluates the needs-attention list like the dashboard does.
 
 ## A second step at sign-in (experimental)
 After the password the page asks for a code from an authenticator app on the phone (ADR-0034). How to use it is in the
@@ -1023,9 +1028,9 @@ variable through: to change it, add it to the edge service's `environment` in a 
 
 ## Real sensors
 Replace blocks in `infrastructure/docker/edge.toml`, grant the matching `devices:`, and build with
-`--build-arg FLAVOUR=vision` for camera or SDR. None of these blocks has
-been run with hardware in a container; outside one, the SDR `soapy` source was tried briefly on a Pi with one
-bladeRF (experimental, docs/HARDWARE.md).
+`--build-arg FLAVOUR=vision` for camera or SDR. No block has been run with hardware in a container; outside one, the radio, a USB webcam and
+gpsd were tried briefly on a Pi (experimental, docs/HARDWARE.md). On a Pi set up with [the guide](INSTALL.md), edit
+`~/.local/share/signalweave/<node>/edge.toml` instead and run `systemctl --user restart signalweave-edge-<node>`.
 
 ```toml
 [[adapter]]
@@ -1101,8 +1106,8 @@ go into the "louder than usual" comparison as if they were from home.** Marked r
 counts are not changed. Only the built-in GPS and radio sensors take part, not plugin sensors.
 
 ### Sweep: search your car and belongings (experimental)
-A signal strength meter per band (ADR-0047). It says how strong a band is, not what is sent or who sends it. Tried with
-made-up data only, and never with a tracker.
+A signal strength meter per band (ADR-0047). It says how strong a band is, not what is sent or who sends it. Timed on one Pi 5
+with a bladeRF (levels not checked). Not tried against any known transmitter or tracker.
 
 **What it can miss.** The radio listens to one slice of one band at a time, for a few thousandths of a second, then
 moves on. A pass over a country's bands takes about 10 seconds on a Pi 5 with a bladeRF, and each slice is heard for a
@@ -1110,7 +1115,7 @@ few thousandths of a second of it. Short bursts are nearly always missed, and lo
 records does not show at all. **Finding nothing does not mean there is nothing.** If you find a device, follow
 [If you find a tracker](ANTI-STALKING.md#if-you-find-a-tracker): do not drive home or anywhere secret with it.
 
-**What you need.** A radio node installed with remote settings ("Settings from the server"), and a fixed `gain_db` on
+**What you need.** A radio node installed with remote settings ([Settings pushed from the dashboard](#settings-pushed-from-the-dashboard)), and a fixed `gain_db` on
 the radio: with automatic gain the level would not rise as you come closer. A radio with a fixed gain offers the scan
 by itself; nothing else has to be prepared. Update the server before the node: an older server refuses `rf.sweep`.
 
@@ -1160,6 +1165,8 @@ name, and end it by choosing `installed`.
 
 The scan ends by itself after `for_s` seconds (30 minutes, at most 2 hours). Press **Stop scan**, then **Scan** for
 another. A node that restarts with a scan chosen scans again. The usual bands go on being measured during the sweep.
+
+### Live cameras (experimental)
 
 A live camera (device index, `/dev/` path or `rtsp://` URL) is detected and tracked on a thread of its own, at the
 camera's rate and at most `max_fps` times a second (default 8; costs in docs/HARDWARE.md); each tick only collects the finished events, stamped

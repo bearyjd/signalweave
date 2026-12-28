@@ -75,11 +75,13 @@ preview frame may be written, if enabled).
 | 0009 | Heartbeats distinguish quiet from blind | accepted |
 | 0010 | The server pushes settings to nodes | accepted |
 | 0011 | Third-party adapters run in a confined process | accepted; the feature is experimental |
-| 0012 | The edge publishes a window of events without waiting for each one | proposed (code not merged) |
-| 0013 | Package hashes, image signing and pinned CI actions | partly implemented (actions pinned; hashes written, image build not run; signing not done) |
-| 0014 | A container per plugin where the kernel has no Landlock | proposed; not implemented |
+| 0012 | The edge publishes a window of events without waiting for each one | accepted |
+| 0013 | Package hashes, image signing and pinned CI actions | partly implemented (hashes and pinned actions done; signing not done) |
+| 0014 | A container per plugin where the kernel has no Landlock | accepted; experimental |
 | 0015 | Rain is rolled up per 15 minutes, and triggers keep the rollup in step with deletion | accepted |
 | 0016 | Node instance numbers and duplicate node id detection | accepted |
+
+Later records (0017 on) give their status under their own heading.
 
 ### ADR-0001: Python for the MVP
 Accepted. Revisit hot paths (IQ, inference) only if hardware benchmarks require it.
@@ -206,6 +208,8 @@ widen collection beyond what the node's owner set up on the node:
 
 **Widened by ADR-0031** (experimental, only for a node whose installer asked for it): a command may also choose, by name,
 between settings that were prepared on the node.
+
+**Widened by ADR-0038:** a command may also replace a camera's lines.
 
 **Widened by ADR-0037** (experimental, only for a node installed with `--remote-updates`): a command may also name the version of the
 software that the node changes to, out of those that are already on it.
@@ -375,7 +379,7 @@ now requires 0.6 of the nominal rate, up from 0.2.
 the wire format, the spool and core are untouched, so the previous transport can be restored without a migration.
 
 ### ADR-0013: Package hashes, image signing and pinned CI actions
-**Status: partly implemented (2026-12-16).** Item 1 (hashes) is written but the image build with it has not been run; item 2 (signing) is a documented procedure only (docs/RELEASING.md), untested, no image is published; item 3 (actions) is done as of 2026-12-16: all eight `uses:` in `ci.yml` are pinned by commit id (looked up and verified with the GitHub API), `check_hashes.py` fails on a tag, and Dependabot is the one update tool (Renovate is not used). The pinned workflow has been checked only by that script and its tests; it was not re-run on GitHub. Implemented: `requirements-base.txt` and `requirements-vision.txt` generated with `uv pip compile --generate-hashes` (from the local uv cache, `--offline`), the Dockerfile `FLAVOUR` argument replacing `EXTRAS`, and `scripts/check_hashes.py` with `tests/test_supply_chain.py`. `constraints.txt` is kept as the input to the compile. Not yet checked: that hashes cover the aarch64 wheels (the lists are universal, but no arm64 build was run), and whether Dependabot regenerates them.
+**Status: partly implemented (2026-12-16).** Item 1 (hashes) is done for the base image, which CI's `image` job builds for amd64 and arm64; the build with `requirements-vision.txt` has not been run there; item 2 (signing) is a documented procedure only (docs/RELEASING.md), untested, no image is published; item 3 (actions) is done as of 2026-12-16: every `uses:` in `ci.yml` is pinned by commit id (looked up and verified with the GitHub API), `check_hashes.py` fails on a tag, and Dependabot is the one update tool (Renovate is not used). The pinned workflow runs on GitHub. Implemented: `requirements-base.txt` and `requirements-vision.txt` generated with `uv pip compile --generate-hashes` (from the local uv cache, `--offline`), the Dockerfile `FLAVOUR` argument replacing `EXTRAS`, and `scripts/check_hashes.py` with `tests/test_supply_chain.py`. `constraints.txt` is kept as the input to the compile. Not yet checked: that the vision hashes cover the aarch64 wheels, and whether Dependabot regenerates the hashes.
 
 **Context.** Base and broker images are pinned by index digest and Python packages by version
 (`constraints.txt`), so the same version number is trusted to mean the same file. Nothing lets a node check
@@ -420,7 +424,7 @@ access from every node, or a mirror).
 Accepted as **experimental** (proposed 2026-12-14, implemented 2026-12-16 as `backend = "container"` of
 `type = "isolated"`). Verified only on one amd64 host with rootless podman 5.7.0 (kernel with Landlock ABI 8):
 `tests/test_container_plugins.py` (stand-in engine, no container) and `tests/container_backend_smoke.sh` (real
-podman). **Not verified**: an arm64 image (never built), a Raspberry Pi, a host whose kernel has no Landlock (on the
+podman). **Not verified**: an arm64 image (built only in CI under QEMU, never run), a Raspberry Pi, a host whose kernel has no Landlock (on the
 test host Landlock also took effect inside the container, so the container-only path was not exercised for real),
 `--device` passing, Docker, cgroup limits on a host where podman lacks the controllers (only reported, see below).
 
@@ -640,7 +644,7 @@ and audit logs (including the hash chain, as time is passed in), the same after 
 delete-all, rain flags of every JSON type and bodies that are not JSON, consent withdrawal, the command queue,
 node-conflict detection, concurrent audit writers, a dropped connection, two cores opening one database, and the same column
 names. They need `SW_TEST_PG_DSN` and are skipped without it (`tests/postgres_run.sh` starts a server from a local podman
-image with `--pull=never`). The default CI run therefore does **not** exercise this backend. Run only on amd64, PostgreSQL 16.16,
+image with `--pull=never`). CI's `postgres` job starts a PostgreSQL 16 server and runs `test_postgres.py` and the whole suite on it. Run only on amd64, PostgreSQL 16.16,
 psycopg 3.3, with one client.
 
 *Whole suite (2026-12-16, round 3).* `SW_TEST_DB=postgresql://...` makes `tests/conftest.py` give every `CoreService` that a
@@ -681,11 +685,6 @@ SQLite files directly); the dashboard was not run against it in a browser (`test
 JSON queries of this backend fail where SQLite's do not (such a body cannot pass validation).
 
 **Cost of reversing.** Low: a second module and a handful of fragments. SQLite never depends on it.
-
-## Open questions
-- Zone polygons are in image space; world-space mapping would be needed for speed or distance.
-- Clock reconciliation across nodes with `timestamp_uncertainty_ms`.
-- Whether to move detection to a server and ship frames over the LAN (privacy cost) or keep it on the Pi.
 
 ### ADR-0018: The needs-attention list is derived by core and its state is stored in core's database
 Status: accepted (W1 of research/MARKET-AND-UX.md).
@@ -745,6 +744,75 @@ list wrong afterwards (a failure that began during the work and went on after it
 
 **Consequences.** Reversible: drop the table and the view code. Nothing is added to the event schema or the privacy
 rules; the audit has two new record kinds.
+
+### ADR-0020: A revert is a new command; what stops an old command being replayed
+Accepted (2026-12-18, W9). Builds on ADR-0010 and changes none of its controls.
+
+**Per-node results.** The result of a push for a node is what that node answered, shown in fixed words from a
+closed list (`PUSH_RESULTS` in `signalweave_events/commands.py`): applied, refused by the node (with the node's
+own closed reason: invalid_setting, unsupported, expired, failed, or core's: no_key, too_large), no answer yet (pending), timed
+out (expired before any answer), replaced (a later "off" went first, ADR-0010). No new event key: it is the existing `node.command` answer. A node that
+did not apply shows through the existing `push_refused` item of the needs-attention list and nothing new: a
+refused command raises it, an expired one raises it only while the node reports settings pushes off. A node that
+is merely offline shows "no answer yet", then "timed out", and raises nothing.
+
+**Why an old command cannot be replayed.** Three independent things, none of which this ADR relaxes: (1) the node
+keeps the highest sequence number it applied and refuses any command whose number is not higher (a repeat of the
+newest one gets the stored answer, no second application); (2) every command expires (default 1 h, at most 24 h,
+judged on the node's wall clock), and the expiry is under the HMAC, so a captured command stops working when
+it expires and cannot be given a later expiry; (3) the MAC covers the node, so another node refuses it. Sequence
+numbers rise with every command and with the clock (`max(last + 1, now)`), so wiping core's database cannot
+make the node refuse later commands, nor make an old number valid again. A queue holds at most 5 unanswered
+commands per node, so the window in which a command can be republished is not lengthened.
+
+**Why a revert is a new command.** Replaying the command that came before would be refused by (1) and, if it
+were allowed, would open the very hole above. A revert is therefore queued like any push: a fresh sequence number,
+a fresh expiry, a fresh signature, an audit record `node.command.queued` naming the sequence number it undoes
+(`reverts`) and its own `node.command.result`. Its settings are the values the node had before the push: its last
+report, overlaid with its own applied commands that the report may not show yet (lines: not if the command had run out before that report,
+ADR-0038 item 10). A command still waiting is
+never overlaid: it may be refused or expire, so a push queued while an earlier one on the same sensors waits has no
+`previous` and cannot be reverted (`previous`, captured when the push is queued and kept with the command: adapter on/off, or the camera's property
+zones as last reported; never a mask). Revert goes through the same validation, the same admin-only route and the
+same per-node results, so a node that was offline when the revert was sent shows "no answer yet" and then "timed out".
+**Stale reverts are refused** (409, fixed texts in `REVERT_REFUSALS`): only a push the node applied can be
+reverted, only once, only while no newer pending or applied command touches the same sensors (otherwise the revert would
+silently undo a later change), and only if the previous value was known (a sensor the node never reported, or a camera
+with no zones, has none). Revert is not automatic: no rule reverts a push because a node looks unhealthy; an admin chooses.
+
+**Cost of reversing.** Low: one table (`node_command_meta`, created if missing; no migration) and two routes
+(`POST /api/nodes/{node}/settings/revert`, `GET /api/pushes`). The wire protocol is unchanged.
+
+### ADR-0021: The zone editor's detection overlay and suggested zones read a sidecar of the preview frame, not the event store
+Accepted (2026-12-18, W10, experimental). Builds on the preview frame (docs/PRIVACY.md) and changes no control of ADR-0010.
+
+**Why not the stored events.** Stored `vision.*` events carry a zone, a random per-visit track id, a direction and a dwell
+time. They hold no position, box or path, so neither "boxes for the latest detections" nor "where tracks start and stop"
+can be read from them. Adding positions to events would put movement paths into the store (retention 90 days, export,
+Home Assistant): not done. Instead the camera adapter, when `preview_path` is set, writes one more small file beside the
+frame, `<preview_path>.tracks.json`, replaced atomically with each frame, mode 0640, removed when the camera closes or is
+switched off (the same opt-in and lifetime as the frame). It holds only numbers and a class from a closed list:
+(1) the boxes of the latest frame's detections (`person|vehicle|animal|package|motion`, four numbers in 0..1; a box that
+touches a privacy mask is left out; at most 50); (2) three 16x12 grids of counts for tracks that were confirmed:
+where they started, where they stopped, and seconds spent standing still. No id, category, colour, time of day, path or
+image. Counts are kept in hourly buckets in the adapter's memory for at most 72 hours and are lost on restart; cells under a
+mask count nothing. Ages use the clock passed to the adapter (`seconds_since`): a step back starts a new bucket, a long
+gap drops the old ones.
+
+**What the server does.** Both routes (`GET /api/preview/detections`, `GET /api/zones/suggestions`, operators) sit
+behind the same guard as `/api/preview`: no fresh frame, no answer. The file is untrusted input: size limit, strict
+shape, unknown classes and out-of-range numbers dropped, extra fields never passed on. The suggestion is a heuristic
+(`signalweave_core/suggest.py`): score cells, keep the hot ones, join neighbours, take a bounding rectangle, skip big ones
+and ones on an existing zone; at most 3, fixed reason text, no accuracy claim. Nothing is stored in core: no table,
+no cache, no audit record. The dashboard draws boxes and dashed outlines with `textContent` and SVG attributes
+only; an operator accepts a suggestion into the editor (still sent as an ordinary zone push) or discards it.
+
+**Limits (not measured).** The cell size, thresholds and 72 hours are guesses checked only against synthetic tracks. A real
+camera, a moving camera, one person standing in a doorway all day, a car parked for days: untried. It works for one camera
+(`/api/preview` is one frame). Counts do not survive a restart, so a fresh adapter suggests nothing for a while. The
+sidecar sits on disk next to the frame; it is as sensitive as the frame's counts of where people stand.
+
+**Cost of reversing.** Low: delete the sidecar write in `camera.py` and the two routes; nothing is in a database.
 
 ### ADR-0022: The privacy surface: levels, expiring consent and forget, all kept in core
 Status: accepted (W7 of research/MARKET-AND-UX.md; privacy-consent-2, -3, -4, -6). Experimental.
@@ -828,111 +896,6 @@ to it (a crash there leaves a queued stop that the next sweep retries).
 **Amendment (review fixes).** The consent view derives `expired` from the clock, so an API-only core (no sweep) never shows
 an ended consent as active; the stop is then reported as not yet sent. The forget dry run and result list `not_removed`
 (`privacy_surface.NOT_REMOVED`): the camera preview frame and boxes, database backups, operating records and the audit log.
-
-
-### ADR-0020: A revert is a new command; what stops an old command being replayed
-Accepted (2026-12-18, W9). Builds on ADR-0010 and changes none of its controls.
-
-**Per-node results.** The result of a push for a node is what that node answered, shown in fixed words from a
-closed list (`PUSH_RESULTS` in `signalweave_events/commands.py`): applied, refused by the node (with the node's
-own closed reason: invalid_setting, unsupported, expired, failed, or core's: no_key, too_large), no answer yet (pending), timed
-out (expired before any answer), replaced (a later "off" went first, ADR-0010). No new event key: it is the existing `node.command` answer. A node that
-did not apply shows through the existing `push_refused` item of the needs-attention list and nothing new: a
-refused command raises it, an expired one raises it only while the node reports settings pushes off. A node that
-is merely offline shows "no answer yet", then "timed out", and raises nothing.
-
-**Why an old command cannot be replayed.** Three independent things, none of which this ADR relaxes: (1) the node
-keeps the highest sequence number it applied and refuses any command whose number is not higher (a repeat of the
-newest one gets the stored answer, no second application); (2) every command expires (default 1 h, at most 24 h,
-judged on the node's wall clock), and the expiry is under the HMAC, so a captured command stops working when
-it expires and cannot be given a later expiry; (3) the MAC covers the node, so another node refuses it. Sequence
-numbers rise with every command and with the clock (`max(last + 1, now)`), so wiping core's database cannot
-make the node refuse later commands, nor make an old number valid again. A queue holds at most 5 unanswered
-commands per node, so the window in which a command can be republished is not lengthened.
-
-**Why a revert is a new command.** Replaying the command that came before would be refused by (1) and, if it
-were allowed, would open the very hole above. A revert is therefore queued like any push: a fresh sequence number,
-a fresh expiry, a fresh signature, an audit record `node.command.queued` naming the sequence number it undoes
-(`reverts`) and its own `node.command.result`. Its settings are the values the node had before the push: its last
-report, overlaid with its own applied commands that the report may not show yet (lines: not if the command had run out before that report,
-ADR-0038 item 10). A command still waiting is
-never overlaid: it may be refused or expire, so a push queued while an earlier one on the same sensors waits has no
-`previous` and cannot be reverted (`previous`, captured when the push is queued and kept with the command: adapter on/off, or the camera's property
-zones as last reported; never a mask). Revert goes through the same validation, the same admin-only route and the
-same per-node results, so a node that was offline when the revert was sent shows "no answer yet" and then "timed out".
-**Stale reverts are refused** (409, fixed texts in `REVERT_REFUSALS`): only a push the node applied can be
-reverted, only once, only while no newer pending or applied command touches the same sensors (otherwise the revert would
-silently undo a later change), and only if the previous value was known (a sensor the node never reported, or a camera
-with no zones, has none). Revert is not automatic: no rule reverts a push because a node looks unhealthy; an admin chooses.
-
-**Cost of reversing.** Low: one table (`node_command_meta`, created if missing; no migration) and two routes
-(`POST /api/nodes/{node}/settings/revert`, `GET /api/pushes`). The wire protocol is unchanged.
-
-### ADR-0022: Advisories stand beside the needs-attention list; the edge backs off its own crash loop
-Accepted (2026-12-18, W11). Builds on ADR-0018 and ADR-0019 and changes neither.
-
-**Advisories, not issues.** Two new things are worth a person's look but do not fit the list's state machine: an
-edge process that keeps crashing, and a baseline whose recent weeks differ from its history. An issue has a raise
-time, a clear hold, a witness, an ignore and a place in the time table of `attention.py`, and every one of those is a
-way to be wrong about a clock. An advisory has none of them: `GET /api/attention` computes it again on each request
-from stored data (the node's own latest `node.status`; the daily arrival counts) and it is gone when the data stops
-saying it. The closed cause list is `ADVISORY_CAUSES`, apart from `ATTENTION_CAUSES`, so the fuzz model, the
-mutants and the time table are untouched. The price: no ignore, no history ("since when"), and an advisory
-reflects only the latest report, so a node that goes silent has it hidden (its `node_offline` item speaks) and a node
-in maintenance too. The cost of reversing is low: a field of one route and a list of two causes.
-
-**One answer to "is anything standing?".** The dashboard, Home Assistant and Prometheus must not disagree. Rule: an
-advisory is not a problem, but no summary signal may say "clear" while one stands. The dashboard says "No problem is
-flagged, but there are advisories below" (not the green "Nothing is currently flagged"); `needs_attention` in Home
-Assistant is on for any problem, warning or advisory, with an `advisories` number to tell them apart; Prometheus
-`signalweave_attention_status` has a state `advisory` that replaces `clear` and `ignored` (never `checking` or
-`attention`) while one stands. Home Assistant computes the drift advisory itself with the same function and the same
-5-minute keep as the dashboard (a failing check counts as none).
-
-**The loop guard.** Restarting a crashed edge is the service manager's job (systemd `Restart=on-failure`, compose
-`restart: unless-stopped`); the edge adds a memory of its own starts (a small file beside the spool; wall-clock UTC
-stamps, ages by `seconds_since`, a stamp ahead of now is dropped so a stepped clock fails open) and, from the third
-unclean start in 30 minutes, waits 10 s, doubling to 300 s, before it uses the broker or a device. It reports the count
-and the wait in `node.status`, which is the whole of its connection to core. A SIGTERM stop is clean and counts for
-nothing. A configuration that cannot be used exits 78, which the shipped systemd unit does not restart
-(`RestartPreventExitStatus=78`). A plugin that failed a sandbox check is never started again by the isolated adapter
-until the edge itself restarts (before this change it was spawned again every `restart_after_s`); the guard never
-restarts anything.
-
-**Experimental, judgement.** The drift thresholds (14 days against at least 28 earlier, half, 20 arrivals) and the RF
-baseline (7 days per hour cell, 4 spreads, 6 dB) are choices, not tuned values, and neither has been run on real data;
-the RF baseline reads stored `rf.band_power` summaries only, in UTC hours, and claims nothing about a radio.
-
-### ADR-0021: The zone editor's detection overlay and suggested zones read a sidecar of the preview frame, not the event store
-Accepted (2026-12-18, W10, experimental). Builds on the preview frame (docs/PRIVACY.md) and changes no control of ADR-0010.
-
-**Why not the stored events.** Stored `vision.*` events carry a zone, a random per-visit track id, a direction and a dwell
-time. They hold no position, box or path, so neither "boxes for the latest detections" nor "where tracks start and stop"
-can be read from them. Adding positions to events would put movement paths into the store (retention 90 days, export,
-Home Assistant): not done. Instead the camera adapter, when `preview_path` is set, writes one more small file beside the
-frame, `<preview_path>.tracks.json`, replaced atomically with each frame, mode 0640, removed when the camera closes or is
-switched off (the same opt-in and lifetime as the frame). It holds only numbers and a class from a closed list:
-(1) the boxes of the latest frame's detections (`person|vehicle|animal|package|motion`, four numbers in 0..1; a box that
-touches a privacy mask is left out; at most 50); (2) three 16x12 grids of counts for tracks that were confirmed:
-where they started, where they stopped, and seconds spent standing still. No id, category, colour, time of day, path or
-image. Counts are kept in hourly buckets in the adapter's memory for at most 72 hours and are lost on restart; cells under a
-mask count nothing. Ages use the clock passed to the adapter (`seconds_since`): a step back starts a new bucket, a long
-gap drops the old ones.
-
-**What the server does.** Both routes (`GET /api/preview/detections`, `GET /api/zones/suggestions`, operators) sit
-behind the same guard as `/api/preview`: no fresh frame, no answer. The file is untrusted input: size limit, strict
-shape, unknown classes and out-of-range numbers dropped, extra fields never passed on. The suggestion is a heuristic
-(`signalweave_core/suggest.py`): score cells, keep the hot ones, join neighbours, take a bounding rectangle, skip big ones
-and ones on an existing zone; at most 3, fixed reason text, no accuracy claim. Nothing is stored in core: no table,
-no cache, no audit record. The dashboard draws boxes and dashed outlines with `textContent` and SVG attributes
-only; an operator accepts a suggestion into the editor (still sent as an ordinary zone push) or discards it.
-
-**Limits (not measured).** The cell size, thresholds and 72 hours are guesses checked only against synthetic tracks. A real
-camera, a moving camera, one person standing in a doorway all day, a car parked for days: untried. It works for one camera
-(`/api/preview` is one frame). Counts do not survive a restart, so a fresh adapter suggests nothing for a while. The
-sidecar sits on disk next to the frame; it is as sensitive as the frame's counts of where people stand.
-
-**Cost of reversing.** Low: delete the sidecar write in `camera.py` and the two routes; nothing is in a database.
 
 ### ADR-0023 — Explicit Pi enrollment and release selection
 
@@ -2674,6 +2637,8 @@ so. A server older than this refuses `rf.sweep`.
 
 **Cost of reversing.** Low: drop the table, the event type, the route and the card. Schema stays 1.
 
+ADR-0048 is kept for a change that is not merged.
+
 ### ADR-0049: The timeline sets known things side by side and judges none
 
 **Status:** accepted 2026-12-27, experimental. **Context.** To see whether something recurs, a person needs movement,
@@ -2691,6 +2656,8 @@ radio levels, counts and their own devices over the same time.
 
 ### ADR-0050: Handover bundle
 
+**Status:** accepted 2026-12-27, experimental.
+
 **Context.** A person who believes they are followed may need to give what was recorded to somebody else, with what it
 can and cannot show. An export has the events only.
 
@@ -2703,3 +2670,43 @@ service, no network call.
 whoever runs the server can change them beforehand. Building needs free disk beside the database for the period.
 
 **Cost of reversing.** Low: one module, one route, one button.
+
+### ADR-0051: Advisories stand beside the needs-attention list; the edge backs off its own crash loop
+Accepted (2026-12-18, W11). Builds on ADR-0018 and ADR-0019 and changes neither.
+
+**Advisories, not issues.** Two new things are worth a person's look but do not fit the list's state machine: an
+edge process that keeps crashing, and a baseline whose recent weeks differ from its history. An issue has a raise
+time, a clear hold, a witness, an ignore and a place in the time table of `attention.py`, and every one of those is a
+way to be wrong about a clock. An advisory has none of them: `GET /api/attention` computes it again on each request
+from stored data (the node's own latest `node.status`; the daily arrival counts) and it is gone when the data stops
+saying it. The closed cause list is `ADVISORY_CAUSES`, apart from `ATTENTION_CAUSES`, so the fuzz model, the
+mutants and the time table are untouched. The price: no ignore, no history ("since when"), and an advisory
+reflects only the latest report, so a node that goes silent has it hidden (its `node_offline` item speaks) and a node
+in maintenance too. The cost of reversing is low: a field of one route and a list of two causes.
+
+**One answer to "is anything standing?".** The dashboard, Home Assistant and Prometheus must not disagree. Rule: an
+advisory is not a problem, but no summary signal may say "clear" while one stands. The dashboard says "No problem is
+flagged, but there are advisories below" (not the green "Nothing is currently flagged"); `needs_attention` in Home
+Assistant is on for any problem, warning or advisory, with an `advisories` number to tell them apart; Prometheus
+`signalweave_attention_status` has a state `advisory` that replaces `clear` and `ignored` (never `checking` or
+`attention`) while one stands. Home Assistant computes the drift advisory itself with the same function and the same
+5-minute keep as the dashboard (a failing check counts as none).
+
+**The loop guard.** Restarting a crashed edge is the service manager's job (systemd `Restart=on-failure`, compose
+`restart: unless-stopped`); the edge adds a memory of its own starts (a small file beside the spool; wall-clock UTC
+stamps, ages by `seconds_since`, a stamp ahead of now is dropped so a stepped clock fails open) and, from the third
+unclean start in 30 minutes, waits 10 s, doubling to 300 s, before it uses the broker or a device. It reports the count
+and the wait in `node.status`, which is the whole of its connection to core. A SIGTERM stop is clean and counts for
+nothing. A configuration that cannot be used exits 78, which the shipped systemd unit does not restart
+(`RestartPreventExitStatus=78`). A plugin that failed a sandbox check is never started again by the isolated adapter
+until the edge itself restarts (before this change it was spawned again every `restart_after_s`); the guard never
+restarts anything.
+
+**Experimental, judgement.** The drift thresholds (14 days against at least 28 earlier, half, 20 arrivals) and the RF
+baseline (7 days per hour cell, 4 spreads, 6 dB) are choices, not tuned values, and neither has been run on real data;
+the RF baseline reads stored `rf.band_power` summaries only, in UTC hours, and claims nothing about a radio.
+
+## Open questions
+- Zone polygons are in image space; world-space mapping would be needed for speed or distance.
+- Clock reconciliation across nodes with `timestamp_uncertainty_ms`.
+- Whether to move detection to a server and ship frames over the LAN (privacy cost) or keep it on the Pi.

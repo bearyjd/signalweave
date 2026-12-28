@@ -134,7 +134,8 @@ before the capability is enabled.
 - The browser's address bar holds the day and filters of the history. Signing out clears it, and entries of an earlier
   sign-in are not followed; the browser's own history list may still name them, as for any site.
 - Settings pushed from the dashboard are limited to switching adapters the node already has, replacing
-  the zones and lines of cameras and, on a node where someone prepared choices (`--offer`, experimental, ADR-0031), naming one of them. The names and types of
+  the zones and lines of cameras and, on a node where someone prepared choices (`--offer`, experimental, ADR-0031), naming one of them; a radio with a fixed gain also offers a scan for each
+  region without anything prepared, unless its block says `scan = false` (experimental, ADR-0047). The names and types of
   the choices are reported, never their settings. Each choice of a camera has the masks of all of them. Starting a real
   sensor this way needs the admin's password again. On a node installed with `--remote-updates` (experimental, ADR-0037) a command can also
   start another version that a person has put there, with the password too; the versions are named by a checksum, and nothing is downloaded. The node checks each command (key, node, expiry, order) and refuses the rest; masks,
