@@ -3081,7 +3081,7 @@ def first_run(page, tab, role: str) -> None:
     fr, sensors, summary = get("/api/first-run"), get("/api/sensors"), get("/api/summary?days=90")
     simulated = fr["state"] in ("simulated", "mixed")
     banner = page.locator("#simbanner")
-    for name in (n for n in TABS if role == "admin" or n not in ("Admin", *(("Timeline",) if role == "viewer" else ()))):
+    for name in (n for n in TABS if role == "admin" or n not in ("Admin", *(["Timeline"] if role == "viewer" else []))):
         tab(name)
         shown = banner.is_visible()
         check(f"{role} first run: the banner is {'shown' if simulated else 'not shown'} on {name}", shown == simulated,
