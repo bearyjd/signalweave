@@ -735,6 +735,7 @@ An admin makes one on the Admin view, under **API tokens**, and enters the passw
 | Choice | Default | Meaning |
 |---|---|---|
 | Sees | a viewer's view | or an operator's. Never an admin's. Masked zones and protected places are left out as for a person with that role |
+| Only some places | not ticked | zones and lines that the tool is limited to, [see below](#a-token-for-some-places-only); a viewer's view only |
 | Single events | no | without it a token reads only figures and states: totals, and how the sensors, nodes and the server are. No event of what happened there, nor its time |
 | Ends after | 90 days | 7, 30, 90 or 365 days |
 
@@ -751,6 +752,21 @@ kind. **The totals still tell something of when.** `/api/summary` says how many 
 hour of a past arrival. After a single visit `dwell_median_s` is how long that one stayed. A tool that asks every few seconds sees a total rise, and so
 about when; and it sees about when the view of a camera began or ceased to be dark or blocked, though those notes are given by whole hours. Hours and days are those of the site's time zone: such a token gets 403 for another `tz`, because hours that begin elsewhere would narrow it
 down, and its last 35 days (or any number) begin on the hour. A chart of the radio (Grafana, Home Assistant) needs **single events**: each of its points is one measurement.
+
+### A token for some places only
+Tick **Only some places** and choose zones and lines, for a tool that is to know of the gate and nothing else (experimental, ADR-0033; tested with made-up data).
+It reads what an [account limited to these places](#accounts-that-see-only-some-places-experimental) reads, of these routes: `/api/summary`,
+`/api/digest`, `/api/progress`, `/api/report`, `/api/range`, and with single events `/api/events`, `/api/history`, `/api/history/choices` and
+`/api/alerts/history`. Sensors, the list of what needs attention and everything else of the tables above answer 403.
+
+- The places are those that viewers are shown when the token is made, and they cannot be changed: make another token. A zone that is drawn later is hidden
+  from it. One that is masked or gone is not shown while it is so, and the answers say what they cannot know.
+- A zone that is drawn again under a given name is shown to it. The editor of zones warns of accounts that have the name, **not of tokens**: look at the list of
+  tokens before you use a name again.
+- It hangs on the admin who made it, as every token does, not on an account that is limited to the same places.
+- Through the API: `"places": [{"node_id": "...", "sensor_id": "...", "places": ["Gate"]}]` in `POST /api/tokens`. The answer lists what was given. A
+  version from before this ignores `places` and makes a token for all that a viewer sees: check that the answer has them.
+- A version from before this refuses such a token, and it works again after the next upgrade. Its list shows the token as an ordinary viewer's.
 
 Keep the token in a file, not on the command line: other users of the machine can see that, and the shell keeps it. In bash:
 
@@ -804,7 +820,7 @@ rest:
   before this one refuses them, and they work again after the next upgrade.
 - If nobody can sign in, on the server: `podman exec signalweave_api_1 python -m signalweave_api.users tokens` lists them, and the same with
   `revoke-token <id>` revokes one (the container's name may differ: `podman ps`). That is not in the audit log.
-- A token is not limited to places: it reads what every viewer sees, or an operator.
+- A token that is not limited to places reads what every viewer sees, or an operator, whichever account is meant to use the tool.
 
 These tokens do not open `/metrics`, and the metrics token opens nothing else.
 

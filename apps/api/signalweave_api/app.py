@@ -94,7 +94,7 @@ from signalweave_core.walktest import WALK_SECONDS, WalkTests
 from signalweave_core.workfiles import WorkFolder
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.commands import ABSENT, SAME_NAME, starts_real, validate_settings
-from signalweave_events.privacy import EVENT_TYPES, NAME
+from signalweave_events.privacy import EVENT_TYPES, NAME, redact
 from signalweave_events.regions import COUNTRIES
 from signalweave_events.zone_presets import ZONE_PRESETS
 from starlette.datastructures import Headers, MutableHeaders
@@ -106,7 +106,7 @@ from .accounts import Accounts
 from .auth import CODE_ASKED, EVERYWHERE, NEW_PASSWORD_ASKED, ROLES, SESSION_S, AuthStore, password_trouble
 from .cursors import BadCursor, Cursors
 from .exporting import FORMATS, ClosingFile, ClosingStream, as_csv, coverage_rows, jsonl, report_csv
-from .places import Limits, Place
+from .places import Limits, NotShown, Place
 from .secondstep import SecondStep, Wrong, is_app_code
 from .tokens import DAYS as TOKEN_DAYS
 from .tokens import MAX_LIVE, VIEWS, Refused, Tokens, carried
@@ -325,7 +325,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def reads(role: str, events: bool = False, unrecorded: bool = False, limited: bool = False):
         """As `require`, for the few routes that an API token may read as well (ADR-0033); `events`: single events. A
         request with a token is judged by that alone, whatever cookie it has, and `signed_in` stays unset.
-        `unrecorded`: also while its first use of the day cannot be recorded. `limited`: as in `require`."""
+        `unrecorded`: also while its first use of the day cannot be recorded. `limited`: as in `require`, and so for a
+        token that is limited to places."""
         person = require(role, limited)
 
         def check(request: Request):
@@ -353,8 +354,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 raise HTTPException(403, f"requires a token with the {role}'s view")
             if events and not token["events"]:
                 raise HTTPException(403, "requires a token that may read single events")
-            return {"name": f"token:{token['name']}", "role": token["view"], "places": EVERYWHERE, "token": token["id"],
-                    "events": token["events"]}
+            if token["places"] is not EVERYWHERE and not limited:
+                raise HTTPException(403, "this token reads only the places it was given, and this is not part of them")
+            return {"name": f"token:{token['name']}", "role": token["view"], "places": token["places"],
+                    "token": token["id"], "events": token["events"]}
         return check
 
     viewer_or_token, operator_or_token = reads("viewer"), reads("operator")
@@ -871,19 +874,25 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return {"signed_out": True}
 
     # -- API tokens (ADR-0033) ---------------------------------------------
+    def places_said(places) -> list[dict]:
+        return [{"node_id": node, "sensor_id": sensor, "place": place} for node, sensor, place in sorted(places)]
+
     @app.get("/api/tokens")
     def tokens(who=Depends(admin)):
-        """The tokens, also those that ended in the last 30 days. Never the secret of one."""
+        """The tokens, also those that ended in the last 30 days. Never the secret of one. `places`: only of a token
+        that is limited to them."""
         def when(at: float | None) -> str | None:
             return at and format_ts(datetime.fromtimestamp(at, timezone.utc))
         return {"days": TOKEN_DAYS, "max": MAX_LIVE, "tokens": [
             {"id": t["id"], "name": t["name"], "view": t["view"], "events": bool(t["events"]), "by": t["maker"],
              "made": when(t["made"]), "ends": when(t["expires"]), "revoked": when(t["revoked"]), "state": t["state"],
-             "used": when(t["used_at"]), "used_from": t["used_from"]} for t in api_tokens.listed()]}
+             "used": when(t["used_at"]), "used_from": t["used_from"],
+             **({"places": places_said(t["places"])} if t["places"] else {})} for t in api_tokens.listed()]}
 
     @app.post("/api/tokens")
     def token_make(request: Request, body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
-        """`{name, view, events, days, password}`. The answer is the only one that ever has the token."""
+        """`{name, view, events, days, password}`, and `places` (see `places_in`) for a token that reads only those:
+        a viewer's, with places that viewers are shown now. The answer is the only one that ever has the token."""
         name, view, days = body.get("name"), body.get("view", "viewer"), body.get("days", 90)
         events = body.get("events", False)
         if not isinstance(name, str) or not TOKEN_NAME.fullmatch(name):
@@ -892,14 +901,23 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if view not in VIEWS or type(events) is not bool or type(days) is not int or days not in TOKEN_DAYS:
             raise HTTPException(422, "view must be viewer or operator, events true or false, and days one of "
                                      + ", ".join(map(str, TOKEN_DAYS)))
+        places = None
+        if "places" in body:  # whatever is sent here, it never makes a token that is not limited
+            places = places_in(body, "places")
+            if view != "viewer" or not places:
+                raise HTTPException(422, "a token that is limited to places has a viewer's view and one place at least")
         maker = api_tokens.maker(who["name"])
         try:
             api_tokens.room(name)  # a code is good once: not for something that is refused then
+            if places and (unknown := places - AlertRules(c).zones_shown(reference(c))):
+                raise NotShown(unknown)
             confirm_person(request, who, body.get("password"), c, "to make a token", code_in(body))
-            return api_tokens.make(name, view, events, days, maker, lambda token_id: c.audit(
+            where = {"places": ["/".join(map(redact, p)) for p in sorted(places)]} if places else {}
+            made = api_tokens.make(name, view, events, days, maker, lambda token_id: c.audit(
                 now(), "token.created", {"by": who["name"], "id": token_id, "name": name, "view": view,
-                                         "events": events, "days": days}))
-        except Refused as exc:
+                                         "events": events, "days": days, **where}), places=places)
+            return {**made, **({"places": places_said(places)} if places else {})}
+        except (Refused, NotShown) as exc:
             raise HTTPException(409, str(exc)) from None
 
     @app.post("/api/tokens/{token_id}/revoke")

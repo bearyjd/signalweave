@@ -54,7 +54,8 @@ STEP_TABLES = {"second_step": ["name", "secret", "since"], "used_codes": ["name"
 LIMIT_TABLES = {"limited": ["name", "salt"], "places": ["name", "node", "sensor", "place"]}
 # Passwords that an admin gave and nobody replaced yet (ADR-0042). An older version has no such table
 GIVEN_TABLES = {"given_passwords": ["name", "salt"]}
-NOT_COPIED = ("sessions", "failures", "tokens", "token_days", "code_tries", "stepped", "second_step_started")
+NOT_COPIED = ("sessions", "failures", "tokens", "token_places", "token_days", "code_tries", "stepped",
+              "second_step_started")
 SIDECARS = ("-wal", "-shm", "-journal")
 SCHEMA_VERSION = getattr(storage, "SCHEMA_VERSION", 1)  # code from before the marker is version 1 (ADR-0026)
 STAGING = ".sw-copy-"  # a killed run leaves one of these, with a copy of the data in it, for the next run to delete

@@ -18,9 +18,11 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("fastapi")
-from signalweave_api import places, users
+from fastapi.testclient import TestClient
+from signalweave_api import places, tokens, users
 from signalweave_api.auth import EVERYWHERE, AuthStore
 from signalweave_api.secondstep import SecondStep
+from signalweave_api.tokens import Tokens
 from signalweave_core import cameras
 from signalweave_core.alertrules import AlertRules
 from signalweave_core.attention import Attention
@@ -28,7 +30,7 @@ from signalweave_core.coverage import COUNTED, Scope, _Reader, coverage
 from signalweave_core.privacy_surface import forget, forget_count
 from signalweave_core.service import Places, _in_zones
 from signalweave_events import format_ts
-from test_api_tokens import RELEASED, released, snapshot_tool  # noqa: F401 - fixtures
+from test_api_tokens import PLACE_READS, RELEASED, TOKEN_READS, released, snapshot_tool  # noqa: F401 - fixtures
 from test_route_roles import LIMITED, URLS
 from test_second_step import Site as Accounts
 from test_second_step import clock, master, works  # noqa: F401 - fixtures
@@ -64,6 +66,14 @@ def accounts(tmp_path, master, clock):  # noqa: F811
 
 def limit(site, *places, name="viewer"):
     return Limits(AuthStore(site.auth)).change(name, places)
+
+
+def token_client(site, *places, events=True):
+    """A tool with a token that is limited to these places (ADR-0033). No account of the site is limited by that."""
+    of = Tokens(AuthStore(site.auth))
+    made = of.make(f"tool {len(of.listed())}", "viewer", events, 7, of.maker("admin"), lambda _: None, places=places)
+    return TestClient(site.app, base_url="http://localhost", raise_server_exceptions=False,
+                      headers={"authorization": f"Bearer {made['token']}"})
 
 
 def query(site, **kw):
@@ -327,9 +337,11 @@ def cursor(page):
 
 @pytest.mark.parametrize("seed", range(8))
 def test_no_answer_changes_with_what_was_not_given(tmp_path, monkeypatch, seed):
-    """Two installs that differ only in that, and every route that a limited account has for data."""
+    """Two installs that differ only in that, and every route that a limited account has for data. A token that is
+    limited to the same places is asked what it can read of them, and is told what the account is told."""
     now = datetime.now(UTC).replace(microsecond=0)
     stop_clock(monkeypatch, now + timedelta(seconds=10))
+    monkeypatch.setattr(tokens, "PER_MINUTE", 10_000)
     given = GIVEN[seed % 4]
 
     def answers(others):
@@ -345,9 +357,17 @@ def test_no_answer_changes_with_what_was_not_given(tmp_path, monkeypatch, seed):
             out, texts = {}, []
             # one after the other, so that an answer that is kept for the next one would show
             clients = [(role, s.client(role)) for role in ("zoe", "yan", "viewer", "operator")]
+            clients.append(("token", token_client(s, *given - {GONE})))  # a place that is not shown cannot be given
+            if GONE in given:  # as a place that was shown when the token was made, and is not any more
+                with sqlite3.connect(s.auth) as db:
+                    db.execute("DELETE FROM token_places")
+                    db.execute("DELETE FROM tokens")
+                clients[-1] = ("token", token_client(s, *given))
             for path in ASKED:
                 for url, filters in ASKED[path]:
                     for role, c in clients:
+                        if role == "token" and path not in TOKEN_READS:
+                            continue
                         r = c.get(address(s, url, filters))
                         assert r.status_code == 200, (url, r.text)
                         out[role, url, json.dumps(filters)] = said(r)
@@ -355,7 +375,7 @@ def test_no_answer_changes_with_what_was_not_given(tmp_path, monkeypatch, seed):
                             one, two = cursor(r.json()), cursor(c.get(address(s, url, filters)).json())
                             assert len(one) == len(two) == 16 + 51 + 32 and len(r.json()["next"]) == 132
                             assert sum(a == b for a, b in zip(one, two, strict=True)) < 20, "not in the clear"
-                        if role in ("viewer", "yan"):
+                        if role in ("viewer", "yan", "token"):
                             texts.append((url, filters, str(said(r))))
             for role, c in clients[1:3]:  # yan and viewer: a banner names only events that they can list
                 listed = {e["event_id"] for e in c.get(f"/api/history?{query(s)}").json()["events"]}
@@ -365,7 +385,10 @@ def test_no_answer_changes_with_what_was_not_given(tmp_path, monkeypatch, seed):
         finally:
             s.core.close()
     (with_, texts), (without, _) = answers(True), answers(False)
-    assert [k for k in with_ if k[0] in ("viewer", "yan") and with_[k] != without[k]] == []
+    assert [k for k in with_ if k[0] in ("viewer", "yan", "token") and with_[k] != without[k]] == []
+    asked = [k for k in with_ if k[0] == "token"]
+    assert {url.split("?")[0] for _, url, _ in asked} == set(ASKED) & TOKEN_READS
+    assert [k for k in asked if with_[k][1] != with_["viewer", k[1], k[2]][1]] == []
     assert [(url, filters) for url, filters, text in texts if "zz" in text] == []
     # and it is not empty, nor would another account have been told the same
     page = with_["viewer", "/api/history", "{}"][1]
@@ -427,7 +450,8 @@ def weeks_of(s, seed, others):
 
 
 def test_what_is_usual_goes_by_the_given_places_alone(tmp_path, monkeypatch):
-    """Weeks of data, so that days, hours and weeks are compared with earlier ones."""
+    """Weeks of data, so that days, hours and weeks are compared with earlier ones. Also for a token without single
+    events, which is told the figures."""
     now = datetime.now(UTC).replace(microsecond=0)
     stop_clock(monkeypatch, now + timedelta(seconds=10))
     asked = ["/api/summary?days=90", "/api/summary?days=35&source=real", "/api/summary?days=12", "/api/digest",
@@ -440,11 +464,17 @@ def test_what_is_usual_goes_by_the_given_places_alone(tmp_path, monkeypatch):
         try:
             weeks_of(s, 1, others)
             limit(s, GATE)
-            return {(role, url): said(s.client(role).get(url)) for role in ("viewer", "operator") for url in asked}
+            out = {(role, url): said(s.client(role).get(url)) for role in ("viewer", "operator") for url in asked}
+            tool = token_client(s, GATE, events=False)
+            for url in asked:  # in the site's time zone, which is the only one such a token gets
+                if "tz=" not in url:
+                    out["token", url] = said(tool.get(url))
+            return out
         finally:
             s.core.close()
     with_, without = answers(True), answers(False)
-    assert [k for k in with_ if k[0] == "viewer" and with_[k] != without[k]] == []
+    assert [k for k in with_ if k[0] in ("viewer", "token") and with_[k] != without[k]] == []
+    assert any(role == "token" for role, _ in with_)
     assert [url for role, url in with_ if role == "operator" and with_[role, url] == without[role, url]] == []
     summary, progress = (without["viewer", f"/api/{name}?days=90"][1] for name in ("summary", "progress"))
     verdicts = {a["status"] for a in summary["anomalies"]}
@@ -456,24 +486,28 @@ def test_what_is_usual_goes_by_the_given_places_alone(tmp_path, monkeypatch):
 def test_the_comparison_has_every_route_that_shows_data():
     """A route opened to limited accounts later is not compared until somebody adds it here."""
     assert {path for (_, path), kind in LIMITED.items() if kind == "filtered"} == set(ASKED)
+    # what a limited token reads is what a token reads and a limited account has, and each of these is compared
+    assert PLACE_READS == TOKEN_READS & {path for _, path in LIMITED}
+    assert PLACE_READS - {"/api/range"} == TOKEN_READS & set(ASKED), "range says nothing of the data"
 
 
-def test_no_answer_has_a_name_that_was_not_given(site):
+def test_no_answer_has_a_name_that_was_not_given(site, monkeypatch):
     """Of any GET route, open or refused."""
+    monkeypatch.setattr(tokens, "PER_MINUTE", 10_000)
     fill(site, 1, True)
     limit(site, GATE)
-    c = site.client("viewer")
-    for r in site.app.routes:
-        if "GET" not in getattr(r, "methods", ()) or not r.path.startswith("/api/"):
-            continue
-        for url, filters in ASKED.get(r.path, [(URLS.get(r.path, r.path), None)]):
-            if "Kerb" in str(filters) or "Porch" in str(filters):
+    for c, refused in ((site.client("viewer"), {403}), (token_client(site, GATE), {401, 403})):
+        for r in site.app.routes:
+            if "GET" not in getattr(r, "methods", ()) or not r.path.startswith("/api/"):
                 continue
-            got = c.get(address(site, url, filters))
-            text = str(said(got))
-            assert got.status_code in (200, 403), (url, text)
-            for name in ("zz", "b-cam", "Kerb", "Porch", "door"):
-                assert name not in text, (url, name)
+            for url, filters in ASKED.get(r.path, [(URLS.get(r.path, r.path), None)]):
+                if "Kerb" in str(filters) or "Porch" in str(filters):
+                    continue
+                got = c.get(address(site, url, filters))
+                text = str(said(got))
+                assert got.status_code in {200, *refused}, (url, text)
+                for name in ("zz", "b-cam", "Kerb", "Porch", "door"):
+                    assert name not in text, (url, name)
 
 
 def alerts_of(c):

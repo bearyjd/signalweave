@@ -207,7 +207,8 @@ def run() -> None:
         return
     if a.action == "tokens":
         for t in Tokens(store).listed():
-            print(f"{t['id']}  {t['state']:13}  {t['view']}{', single events' if t['events'] else ''}  {t['name']}  "
+            print(f"{t['id']}  {t['state']:13}  {t['view']}{', single events' if t['events'] else ''}"
+                  f"{', places: ' + str(len(t['places'])) if t['places'] else ''}  {t['name']}  "
                   f"by {t['maker']}, ends {datetime.fromtimestamp(t['expires'], timezone.utc):%Y-%m-%d}")
         return
     if a.action == "revoke-token":
