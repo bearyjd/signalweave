@@ -27,10 +27,11 @@ Production accepts only these, with only these metadata keys
 a finite number, a boolean, a member of a fixed list (state, direction, category, colour) or a short
 label of a fixed shape. Zone, sensor and node names have their own fixed shapes.
 
-Required keys, without which an event is refused: `fix` (gps.fix); `band`, `power_dbm`,
-`noise_floor_dbm`, `occupancy` (rf.band_power); `band`, `bins_dbm` (rf.spectrum); `temp_c`
-(weather); `band`, `power_dbm` (rf.sweep); `name`, `open` (contact); `enrollment_ref`, `present` (presence); `state` (sensor.health);
-`track_id` (vision, except motion and the crossings of a line).
+Required keys, without which an event is refused: `fix` (gps.fix); `band`, `power_dbm`, `noise_floor_dbm`, `occupancy` (rf.band_power);
+`band`, `bins_dbm` (rf.spectrum); `band`, `power_dbm` (rf.sweep); `temp_c` (weather); `name`, `open` (contact); `enrollment_ref`,
+`present` (presence); `state` (sensor.health); `adapter`, `synthetic` (sensor.adapter); `polygon` (sensor.zones); `view` (sensor.view);
+`option`, `synthetic`, `chosen` (sensor.option); `seq`, `result` (node.command); `remote_settings`, `commands_refused` (node.status);
+`switchable`, `last_switch` (node.software); `track_id` (vision, except motion and the crossings of a line).
 
 | Type | Metadata |
 |---|---|
@@ -55,6 +56,11 @@ Required keys, without which an event is refused: `fix` (gps.fix); `band`, `powe
 | `sensor.option` | option, synthetic, chosen (all required), adapter, fallback. One per choice that can be made for a sensor in the dashboard (ADR-0031, experimental), sent with the sensor's description and hourly, by a node that has options and a command key. `option` is a label without 12 hex digits in a row, `installed` or `absent`; `adapter` is one of camera, gpsd, sdr, sim-vision, sim-gps, sim-sdr, sim-weather, or null for `absent`; `chosen` marks the one in use; `fallback` the one that the node gave up because it kept crashing. Never a setting. Kept as long as `sensor.adapter`; operators only |
 | `node.software` | active, previous, staged, switchable, last_switch, last_to, reason, boot, seq. The versions of the software on a node installed with `--remote-updates` (ADR-0037, experimental), sent by the edge supervisor at start, on a change and hourly; no other node sends it. Each version is `src-` and 12 hex digits, from a checksum of its files when `pi_deploy.py` chooses the name, or null: `active` runs, `previous` and `staged` can be switched to (null also if they cannot). `last_switch` is none, trying, done or went_back, `last_to` where it led, and `reason` (not_delivered, not_started, interrupted, refused) why it went back. `boot` and `seq` order the reports as for `node.status`. Never a path, an address or a name. Kept as long as `sensor.option`; read by operators, admins, and an API token with an operator's view and single events |
 | `audit.privacy_drop` | reason, dropped_event_type, dropped_event_id |
+
+Fixed lists: `fix`: none, 2d, 3d. `direction`: left, right, up, down, stationary, inbound, outbound, unknown. Vehicle `category`: bicycle,
+car, motorcycle, bus, truck, sedan, suv, pickup, van. Animal `category`: bird, cat, dog. `color`: white, black, gray, silver, red, orange,
+yellow, green, blue, purple, unknown. `reason` of `audit.privacy_drop`: identifier_blocked, unregistered_event_type, unregistered_metadata,
+invalid_label.
 
 `*_dbm` values are only absolute if the SDR is calibrated; otherwise they are dBFS and carry the
 `uncalibrated` quality flag. To add a type, add it to `EVENT_TYPES` with a test.
@@ -163,8 +169,9 @@ preview frame instead; it is not an event and is never sent to core.
 4. Upgrade core before edges that send new types: older cores reject them.
 
 ## What core overrides
-- `retention_category` is capped per type (`rf.spectrum`, presence and `node.status`: short; most others: standard;
-  health: long), whatever the sender asks for.
+- `retention_category` is capped per type, whatever the sender asks for (a shorter one is kept): `rf.spectrum`, `rf.sweep`,
+  `sensor.zones`, `sensor.lines`, `sensor.adapter`, `sensor.option`, `node.status`, `node.software` and presence: short;
+  `sensor.health`: long; `audit.privacy_drop`: audit; all others: standard.
 - Timestamps more than `SW_MAX_FUTURE_S` (default 1 h) ahead are not stored and **not acknowledged**: the
   edge keeps the event and offers it again, so a wrong clock delays data instead of losing it.
 - After a presence withdrawal, older presence events for that ref are refused.

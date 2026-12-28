@@ -14,7 +14,7 @@ events are kept by default, no video, and everything works on the site's own net
 |---|---|---|
 | Edge | Supervisor, spool that survives a full or damaged disk (experimental), acknowledgements, TLS, one command to install, update, check and remove a node ([guide](docs/INSTALL.md)), rehearsed on the Pi with simulated sensors | GPS with a fix, cable pull and power cycle, long runs |
 | Camera | Pipeline, masks, zones, tracking, zone editor, walk test, count check (experimental) | Accuracy. One person was counted live, in one trial; the detection rate and false counts are unmeasured |
-| Dashboard | Setup checklist, phone layout, event history and export, needs-attention list, saved alerts, sending them to an address on the site's network ([guide](docs/ALERTS.md)) (experimental) | Sending to a real Home Assistant; a real mail server |
+| Dashboard | Setup checklist, phone layout, event history and export, needs-attention list, saved alerts, sending them to an address on the site's network ([guide](docs/ALERTS.md)) (experimental) | An alert on a real phone through Home Assistant; a real mail server |
 | Analytics | Typical hours, anomalies, incomplete periods, weekly totals, rain comparison | Weeks of real data; tested on synthetic data only |
 | Server | One-command backup, restore, upgrade and rollback (experimental, SQLite only); separate server and edge; a helper for the start after a reboot and for updates from the dashboard (experimental; tried on real podman in a container, never with a real reboot) | Upgrade with a real edge in the same stack, a host reboot, the helper on a real machine, arm64 |
 | Radio | Aggregate spectrum, waterfall (experimental, receive-only) | Calibration; 30 MSPS overflowed in the strict check |
@@ -54,14 +54,14 @@ change each:
    ADR-0046).
 3. Sweep: a signal strength meter per band, to search one's own car and belongings. Experimental, receive-only (built,
    ADR-0047; not tried with a tracker).
-4. "An unrecognized device is on the network", as yes or no, the latest only.
-5. A timeline of movement, radio activity, counts and registered devices.
-6. A handover file with checksums and notes in plain words.
+4. "An unrecognized device is on the network", as yes or no, the latest only. Not built.
+5. A timeline of movement, radio activity, counts and registered devices (built, experimental, ADR-0049; tried with made-up data only).
+6. A handover file with checksums and notes in plain words (built, experimental, ADR-0050).
 
 ## Alongside: proof on real hardware
 Software cannot replace these. Until they are measured, the claims stay `experimental` or `hardware-dependent`.
 1. Camera accuracy on a real scene, by day and in poor light, with timed passes (item 4 makes this a dashboard task).
-2. A 24-hour and then a 72-hour run on the Pi with camera and radio, with every event reconciled.
+2. A 24-hour and then a 72-hour run on the Pi with camera and radio, with every event reconciled. A 24-hour run and a 72-hour span (not unbroken) with real sensors are recorded; an unbroken 72 hours with events reconciled is still open.
 3. A cold boot, cable pull and power cycle of the Pi, and a reboot of the server.
 4. GPS with a sky view.
 5. The possible event loss after an edge restart: not reproduced in 72 restarts, cause unknown.

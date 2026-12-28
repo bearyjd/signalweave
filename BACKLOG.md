@@ -63,8 +63,8 @@
   running; `gpspipe -r` showed NMEA flowing (`RMC` status V, `GSA` mode 1: no fix) and `gpspipe -w` TPV mode 1 with 1 to 2 satellites seen and none used;
   the repo's `GpsdGps` adapter (current main, run on the workstation through an SSH tunnel to the Pi's gpsd port) connected and emitted `gps.fix` with
   `fix: none`, quality flag `no_fix`, score 0.2, `satellites: 0`, `provenance.synthetic = false`, 12 events in 25 s at `period_s` 2. Not done: any
-  event with a fix (the receiver had no sky view; the owner expected none), PPS, `clock_offset_ms`, chrony offset and jitter (B7), the adapter running
-  on the Pi itself under the edge supervisor.
+  event with a fix (the receiver had no sky view; the owner expected none), PPS, `clock_offset_ms`, chrony offset and jitter (B7). The adapter has since run on
+  the Pi under the supervisor (2026-12-24, no fix).
 - [ ] Camera: detector accuracy and false positives on the actual scene; zone and mask setup.
 - [x] Camera: a real person walking past the live camera was counted once, as the owner confirmed (2026-12-15, one
   trial, experimental).
@@ -134,7 +134,14 @@
 - [ ] Legal review (docs/PRIVACY.md), which gates face/plate recognition research.
 - [ ] Whether to run Frigate instead of the built-in camera pipeline.
 
+## Anti-stalking suite (2026-12-27, experimental, ADR-0045)
+- [x] Name and scope (docs/ANTI-STALKING.md); a moving node changes its radio settings (ADR-0046); sweep (ADR-0047); timeline (ADR-0049);
+  handover bundle (ADR-0050).
+- [ ] "An unrecognized device is on the network" (ROADMAP.md, anti-stalking item 4): not merged.
+- [ ] Try the moving node on the road, and the sweep with a real tracker.
+
 ## Software
+
 - [x] Speed: `sensor_status` (behind `/api/sensors`, `/api/adapters`, `/api/first-run`) read every event of a node
   several times (2026-12-20, perf-1). It now lists sensors by hopping along `ix_events_sensor` and seeks per sensor
   (`ix_events_sensor_ts`); `/api/first-run` asks once instead of twice. Output unchanged:
@@ -151,9 +158,9 @@
 - [x] Run CI: the workflow ran on GitHub (2026-12-16); the first run on `main` passed dependencies, test, stack (Docker) and image.
 - [ ] arm64 image: builds in CI under QEMU; never run, never built on a Pi or here (docs/RELEASING.md).
 - [ ] Package hashes, image signing and pinned CI actions (ADR-0013, partly implemented):
-  - [x] Hash-pinned `requirements-base.txt` / `requirements-vision.txt`, Dockerfile `--require-hashes` with a `FLAVOUR` argument; `scripts/check_hashes.py` (offline, also in ci_local.sh and ci.yml) and `tests/test_supply_chain.py`. Verified by the check and tests only: the image build with these files has not been run.
+  - [x] Hash-pinned `requirements-base.txt` / `requirements-vision.txt`, Dockerfile `--require-hashes` with a `FLAVOUR` argument; `scripts/check_hashes.py` (offline, also in ci_local.sh and ci.yml) and `tests/test_supply_chain.py`. CI's `image` job builds with these files for amd64 and arm64.
   - [ ] Image signing: procedure written in docs/RELEASING.md, never executed; no image is published.
-  - [x] Pin actions by commit id (2026-12-16): all 8 `uses:` in ci.yml pinned with the tag in a comment, ids resolved and verified read-only with `gh api` (tag ref, dereferenced if annotated, then `commits/<sha>`); `check_hashes.py` now fails on any non-40-hex reference, tests in `tests/test_supply_chain.py`; Dependabot is the one tool (no Renovate config existed), with ignores for python major and minor bumps (3.12 to 3.13 is a minor change) and prometheus `latest`. Not verified: a run of the pinned workflow on GitHub, or Dependabot opening PRs.
+  - [x] Pin actions by commit id (2026-12-16): all 8 `uses:` in ci.yml pinned with the tag in a comment, ids resolved and verified read-only with `gh api` (tag ref, dereferenced if annotated, then `commits/<sha>`); `check_hashes.py` now fails on any non-40-hex reference, tests in `tests/test_supply_chain.py`; Dependabot is the one tool (no Renovate config existed), with ignores for python major and minor bumps (3.12 to 3.13 is a minor change) and prometheus `latest`. The pinned workflow runs on GitHub and Dependabot has opened PRs (merged 2026-12-16).
 - [x] Read-only property zones map and adapters list in the dashboard (reported by the nodes; masks never shown).
 - [x] Settings pushed from the dashboard (ADR-0010): enable/disable adapters, zone editor on the map. The zone editor can draw over the privacy-masked camera preview frame (a checkbox, off by default, offered only when the node has one camera because /api/preview is a single frame; the same normalised coordinates, masks never shown; the frame is dropped when the preview goes away; checked by tests/dashboard_smoke.py in a browser, 55 passed on simulated data). Not yet: adding adapters or changing sources remotely (kept off on purpose).
 - [x] Server/edge split tested as two separate compose projects joined only through the LAN address and a published port (tests/two_host/*.sh: baseline, partition and heal, impaired link, identity and ACL, settings pushes). One machine, not two: this host's rootless networking lets containers on different networks reach each other, so those checks are counted as skips. Still not tested: two physical machines, a real router/NIC/MTU, tc-style loss.
@@ -222,7 +229,7 @@
     because core and the API are two processes on it. `scripts/sqlite_wal_race.py` damaged a database in 2 of 12 runs of 25 s on 3.46.1 and
     in none of 12 on 3.54.1 (2026-12-22, one amd64 machine under load). The image now installs Debian forky's 3.54.1-2, pinned by sha256
     (docs/RELEASING.md).
-  - [ ] SQLite pin: the arm64 package is hashed but not run; the build was not tried in GitHub CI or with Docker; the other two-host scenarios
+  - [ ] SQLite pin: the arm64 package is hashed and built in CI under QEMU but never run; the other two-host scenarios
     and the compose and plugin smoke tests were not run on the new image; no tool updates the pin; servers without containers use the host's
     SQLite and core does not warn about an affected version.
   - [x] The edge spool records what core answered for each event (`outcome`: accepted, duplicate, rejected, other).
@@ -233,7 +240,7 @@
     "in the future" no longer count towards the flag, and a step under a second does not record it again.
 - [x] Out-of-process plugins (ADR-0011, experimental; unavailable on stock Raspberry Pi OS: its kernel has no Landlock, so plugins refuse to start there): Landlock + seccomp + limits, every event checked. Verified inside the project image under rootless podman (tests/container_plugin_smoke.sh); CPU limit and `plugin.toml` manifest added, and a plugin in the full TLS compose stack passed once (tests/compose_plugin_smoke.sh, amd64). Not yet: Docker, a real third-party plugin, testing on arm64, plugin signing, confining the built-in adapters.
 - [x] Plugins where the kernel has no Landlock: `backend = "container"` (ADR-0014, experimental), one rootless podman container per plugin (no network, read-only root, all capabilities dropped, no-new-privileges, pids/memory/cpus limits, local image only, same validator on every event). Verified 2026-12-16 on amd64 with rootless podman 5.7.0: `tests/test_container_plugins.py` (stand-in engine) and `tests/container_backend_smoke.sh` (real podman: facts inside the container, events through the validator, refused events, a hang and a crash each leave no container, stop removes it). Cgroup controllers were delegated on that host, so the limits were reported as enforced but not exercised (no test hits the memory, pids or CPU limit).
-  - [ ] Not verified: an arm64 image (never built), a Raspberry Pi, a host whose kernel has no Landlock (here Landlock also applied inside the container), `--device` passing, Docker, a host without cgroup controllers, a full compose stack.
+  - [ ] Not verified: an arm64 image (built in CI only, never run), a Raspberry Pi, a host whose kernel has no Landlock (here Landlock also applied inside the container), `--device` passing, Docker, a host without cgroup controllers, a full compose stack.
 - [x] Summary reads only camera health and the rain flag instead of every heartbeat and observation: same answers, about 3.5x faster (synthetic, one host: 35 days 0.98 s to 0.32 s, 365 days 12.7 s to 3.6 s).
 - [x] Rollup for long-range queries: rain per 15 minutes, kept in step with deletion by triggers (ADR-0015).
 - [x] One-year summary under 1.5 s: 0.75 s (median of 5, 951,920 synthetic events, load about 2, 2026-12-14). Under heavy load (18) it was 1.25 to 1.78 s.
@@ -564,7 +571,7 @@
   Not done: reverting more than one change at once; automatic revert when a node looks unhealthy (an admin chooses); a revert of zones
   for a camera that had none; PostgreSQL run (the new table is in both schemas but only SQLite ran); the two-host scripts.
 
-- [x] W11 operations extras (research/MARKET-AND-UX.md analytics-alerts-7, -8, rf-and-fleet-5, health-ops-3; ADR-0022), 2026-12-18, on branch
+- [x] W11 operations extras (research/MARKET-AND-UX.md analytics-alerts-7, -8, rf-and-fleet-5, health-ops-3; ADR-0051), 2026-12-18, on branch
   `feature/w11-ops-extras`, synthetic or generated data only, no hardware, EXPERIMENTAL where marked. Built: (1) `/metrics` has fixed-name
   needs-attention, maintenance, learning-progress, advisory and (experimental) RF-unusual lines, labelled by node and cause only, closed lists;
   (2) the Home Assistant bundle adds four numbers and a `Needs attention` problem sensor (MQTT discovery on the local broker, no cloud);
@@ -591,7 +598,7 @@
   three "is anything standing" signals now agree: Home Assistant `Needs attention` is on for a problem, warning or advisory and has an
   `Advisories (worth a look)` number (HA now computes the drift advisory itself, same function, 5 min keep), Prometheus
   `signalweave_attention_status` has a state `advisory` that replaces `clear`/`ignored` while one stands (never `checking`/`attention`). Design
-  choice, in ADR-0022: an advisory is not a problem but no summary may say clear beside one. A restart loop on a node now turns the HA problem
+  choice, in ADR-0051: an advisory is not a problem but no summary may say clear beside one. A restart loop on a node now turns the HA problem
   sensor on, which it did not before. Checked: 1473 passed, 11 skipped in the full suite; smoke 205 passed, 0 failed, 3 not run (masked-zone) on a
   fresh 30-day simulated database; HA still checked against the discovery format only, not a running Home Assistant.
 - [x] W10 live detection overlay and suggested zones (research/MARKET-AND-UX.md section 4; camera-setup-5, camera-setup-3; ADR-0021), 2026-12-18,
@@ -904,12 +911,12 @@
   fixed bytes and its count are all zero, as SQLite leaves them before the first sync; a restore moves only the paths that the backup records.
 - [ ] The broker's configuration is not in a backup. A client account of the operator that still connects after an upgrade is not in the smoke test.
 - Limit: a needed broker rule that the operator took out comes back with an upgrade.
-- [ ] First run of the upkeep commands on real containers, in this order on a throwaway project: backup, restore beside it, upgrade to a sick image, rollback
+- [x] (CI job `upkeep`, synthetic data) First run of the upkeep commands on real containers, in this order on a throwaway project: backup, restore beside it, upgrade to a sick image, rollback
   across a schema change. Least trusted until then: the swap of the databases in the volume, and what podman-compose leaves when `up` half fails.
 - Limit: settings that use `${VAR}` or a trailing comment are taken as plain text; there is a very short window for an edit between the last comparison of a
   file and putting it back.
 - Limit: a secrets directory reached through a symbolic link is not recognised when a restore moves paths, only named.
-- [ ] Run `tests/server_upkeep_smoke.sh` with a rollback that needs the snapshot (hard link in the volume) and a restore (volume label).
+- [x] (CI job `upkeep`, synthetic data) Run `tests/server_upkeep_smoke.sh` with a rollback that needs the snapshot (hard link in the volume) and a restore (volume label).
 - [ ] A kill in the instant between moving the journal aside and replacing the database leaves the full copy only in `replaced-<time>` of the backup, which a
   repeated rollback does not use.
 - [ ] `--reissue-certs` deletes the old certificates before it makes new ones. If that fails, run it again.
@@ -942,9 +949,9 @@
 - Limit: backup and rollback use the snapshot tool inside the image. Images built before these fixes keep its old behaviour, also on the first rollback
   to one of them.
 - Limit: a `-wal` file cut to 0 bytes, or cut exactly between two transactions without a `-shm` file beside it, leaves no trace.
-- [ ] Run `tests/server_upkeep_smoke.sh` again: the fixes above were tested only with a faked podman.
+- [x] (CI job `upkeep`, synthetic data) Run `tests/server_upkeep_smoke.sh` again: the fixes above were tested only with a faked podman.
 - [ ] Run a backup, upgrade and restore on a real server with a real Pi edge and a large database, and time the stop. Docker and arm64 are untried too.
-- [ ] Run `tests/server_upkeep_smoke.sh` in CI (needs podman and podman-compose on the runner).
+- [x] Run `tests/server_upkeep_smoke.sh` in CI (CI job `upkeep`).
 - [x] Found and fixed in the closing review: when the snapshot takes the database's place, its older, shorter retention made core's first sweep delete
   events that had just been carried over. The longer of the two settings now applies per category; a shorter one is listed, not applied.
 - [x] Found and fixed in the closing review: a database made before the node list could forget a node (e209080) was refused, so such a server could not be
@@ -1137,7 +1144,8 @@
 - [ ] A command just below 16 KB can get too large through the list of its earlier numbers. It is then refused as too large.
 - [ ] A choice with a name that says too much ("anns-room") is reported as it is; nothing checks it but the person who writes it.
 - [ ] `pi_deploy.py add` works for a server with the usual project name only.
-- [ ] Not built: the server's own updates from the dashboard (ROADMAP.md, item 3). Versions of a node: see ADR-0037 below.
+- [ ] Not built: bringing a new version to the server from the dashboard (ROADMAP.md, item 3). Switching between prepared versions is built
+  (ADR-0043). Versions of a node: see ADR-0037 below.
 
 ### Read-only API tokens (2026-12-24, branch `feat/api-tokens`, experimental, ADR-0033)
 - [x] Tokens that only read, on 16 routes: `tokens.py`, `static/signin.js`, `/api/tokens`, two commands in `signalweave_api.users`. `tests/test_api_tokens.py`

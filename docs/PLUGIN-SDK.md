@@ -18,6 +18,9 @@ class SensorAdapter(abc.ABC):
     def poll(self, now) -> list[Event]          # may raise; supervisor isolates failures; the log repeats the
                                                 # text only of ConnectionError(Reason("...")), `Reason` is in the SDK
     fault_pending = False                       # True: this poll's events came with a fault the next one raises
+    ready = True                                # False: a quiet poll proves nothing yet (no "ok" or "recovered" for it)
+    moving: bool | None = None                  # set by a sensor that can tell that the node moves (ADR-0046)
+    def set_moving(self, moving)                # optional: told when the node moves or stands. In-process only
     health: AdapterHealth                       # state, last_error, consecutive_failures, events_emitted, resource
 ```
 
@@ -32,8 +35,9 @@ Rules for adapter authors:
 
 ## Settings from the server
 The dashboard can switch any configured adapter on or off, and replace the zones of an adapter that lists
-`"zones"` (or its lines: `"lines"`) in `remote_settings`. Nothing else can be pushed (the vocabulary is in
-`packages/event-schema/signalweave_events/commands.py`). To accept zones, implement `check_remote` and
+`"zones"` (or its lines: `"lines"`) in `remote_settings`. It can also choose by name between settings prepared on the node
+(ADR-0031), and switch the node to another version of its software that is already on it (ADR-0037). Nothing else can be
+pushed (the vocabulary is in `packages/event-schema/signalweave_events/commands.py`). To accept zones, implement `check_remote` and
 `apply_remote` as `CameraAdapter` does, and keep every zone named in `protected_zones` (the node's masked
 zones) when you replace the list. The node calls `check_remote` for every change in a command first, so a
 bad one leaves the node untouched. Disabled adapters get no `poll` and report `disabled`.

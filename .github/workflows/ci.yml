@@ -1,4 +1,4 @@
-# Authored but never executed on GitHub. Verify each job on first push.
+# Runs on GitHub for every push and pull request.
 # scripts/ci_local.sh runs the lint, test and image steps without a remote (docs/RELEASING.md).
 # Actions are pinned by full commit id with the tag in a trailing comment (ADR-0013); scripts/check_hashes.py fails on a tag.
 # Dependabot (github-actions) updates the ids and their comments.

@@ -11,7 +11,7 @@ the first run on `main` passed all four jobs (dependencies, test, stack, image; 
    `scripts/pi_install.py` (ADR-0037): the dashboard then does not switch between the two versions.
 2. `ruff check .` and `pytest tests`.
 3. `tests/compose_smoke.sh` (with `BROKER_RESTART=1`), `tests/compose_secure_smoke.sh`,
-   `tests/compose_profiles_smoke.sh`, `tests/server_upkeep_smoke.sh` (upgrade, failed upgrade, rollback, restore), `tests/offline_smoke.sh` (the same from bundles, without a network, with two versions of the broker), and `tests/dashboard_smoke.py` against a running API
+   `tests/compose_profiles_smoke.sh`, `tests/server_upkeep_smoke.sh` (upgrade, failed upgrade, rollback, restore), `tests/server_helper_smoke.sh` (about 3 hours), `tests/offline_smoke.sh` (the same from bundles, without a network, with two versions of the broker), and `tests/dashboard_smoke.py` against a running API
    whose data includes vehicle arrivals (without any, it fails).
 4. Check for known vulnerabilities:
    `uvx pip-audit -r infrastructure/docker/constraints.txt --no-deps --disable-pip`.
@@ -146,8 +146,7 @@ uv pip compile pyproject.toml --extra mqtt --extra api --extra vision --universa
   --generate-hashes --no-header -c $D/constraints.txt -o $D/requirements-vision.txt
 python scripts/check_hashes.py     # offline: every entry hashed, versions equal constraints.txt, Dockerfile flags
 ```
-`scripts/check_hashes.py` also runs in `scripts/ci_local.sh` and the CI `test` job. The image build with these
-files has **not been run**. 
+`scripts/check_hashes.py` also runs in `scripts/ci_local.sh` and the CI `test` job. CI's `image` job builds the base flavour from these files (arm64 under QEMU only). 
 
 ### SQLite in the image
 Core and the API are two processes on one SQLite file in WAL mode. SQLite 3.7.0 to 3.51.2 has the "WAL-reset" bug

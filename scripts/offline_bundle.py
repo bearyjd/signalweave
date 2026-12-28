@@ -12,8 +12,8 @@
 an upgrade does and needs podman on an amd64 machine. Everything else here uses no network. The packages, the detector
 model and the broker have to be those that this folder's source names by hash. The server image is what the maker built:
 nothing here can prove from which source. The bundle is not signed: `check` finds damage, and who made the bundle is
-known only by comparing the fingerprint (docs/INSTALL.md, ADR-0039, ADR-0040). A server cannot be updated or restored
-from a bundle yet.
+known only by comparing the fingerprint (docs/INSTALL.md, ADR-0039, ADR-0040).
+To update or restore a server from a bundle, see docs/INSTALL.md, "Update from a bundle".
 
 Exit status: 0 done, 1 not done, or the bundle is damaged or does not fit.
 """

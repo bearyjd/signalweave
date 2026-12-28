@@ -71,6 +71,9 @@ dashboard, where the CA certificate is, and the **password of the first admin, o
 `python3 scripts/signalweave_init.py --reset-admin`. If you turned on a second step at sign-in and lost the phone and the recovery codes: the same with
 `--reset-second-step`.
 
+If you work on the server over SSH, or it has no desktop session of yours, also run `sudo loginctl enable-linger "$USER"`. Without it the
+server stops when you sign out. To start it after a reboot too, see [After a power cut](#after-a-power-cut).
+
 If the computer already has a server image from an earlier try, it is **kept**, even if this folder is newer. The check and
 the install then say `server_image` WARN. For a first install, add `--rebuild` to the command: the image is built anew. A
 server that has data, also a stopped one, gets the new version with the [update](#update), which makes a backup first.
@@ -172,6 +175,7 @@ python3 scripts/pi_deploy.py --host user@192.168.1.60 --node porch --remote-sett
 Nothing changes yet: the sensors stay simulated. In the dashboard, **Finish setting up** and Admin, **What a sensor is**, then have a
 button for each. The server never learns the settings, only the names; `wx=absent` stands for "there is no weather sensor".
 Starting a real sensor asks for your password again.
+A radio chosen this way offers no Scan. For that, switch it with `sensor use` and a fixed gain ([Search with the radio](#search-with-the-radio-experimental)).
 
 - A camera needs `--vision` and `cam=camera` as well. **Offer one only if an admin may start it at any time**: whoever has an
   admin's password can. Set its mask first, on the Pi's side:
@@ -232,10 +236,18 @@ The setting stays when you update the node or switch this sensor again. A GPS wh
 set up, and for a block written by hand. A version from
 before 2026-12-24 does not know the setting: after a `rollback` to one, coordinates are sent again.
 
+To record when the node travels (in a car; experimental, not tried on the road). It needs no position:
+
+```sh
+python3 scripts/pi_deploy.py sensor use gps gpsd --set motion=true --host user@192.168.1.60
+```
+
+Update the server before the node ([A node in a car](DEPLOYMENT.md#a-node-in-a-car-experimental)).
+
 ### Radio (bladeRF, receive only)
 
-On the Pi, install the driver, then check that the radio is listed. The board's FPGA image is described in
-[Hardware](HARDWARE.md):
+On the Pi, install the driver, then check that the radio is listed. How to get the board's FPGA image:
+[bladeRF FPGA image](PI-CHECKLIST.md#bladerf-fpga-image-needed-once-per-host).
 
 ```sh
 sudo apt install bladerf soapysdr-tools soapysdr-module-bladerf python3-soapysdr python3-numpy
@@ -273,6 +285,18 @@ python3 scripts/pi_deploy.py sensor use sdr sdr --set driver_root=/home/user/rad
 ```
 
 It measures one band at 915 MHz until you set others ([Real sensors in the reference](DEPLOYMENT.md#real-sensors)).
+
+### Search with the radio (experimental)
+
+A signal strength meter to look for something that transmits. Install the node with `--remote-settings`, and give the radio a fixed gain:
+
+```sh
+python3 scripts/pi_deploy.py sensor use sdr sdr --set gain_db=30 --host user@192.168.1.60
+```
+
+Then, on the dashboard, open **Radio**, choose your country and press **Scan** (admins). Switching this sensor writes its settings anew:
+give `gain_db` (and `driver_root` or bands of your own, if you use them) again each time, or the Scan is gone. Read
+[Sweep](DEPLOYMENT.md#sweep-search-your-car-and-belongings-experimental) for what it can miss.
 
 ### Camera
 
@@ -470,7 +494,7 @@ Start with `check` and `status`. They name most of these themselves.
 | `server_image` WARN, or `ATTENTION, the server may run other code` | The server image is from another version of this folder. First install: add `--rebuild`. Server in use: `python3 scripts/server_upkeep.py upgrade` |
 | a sensor is `degraded` or `failed` | `logs` names the reason, for example a missing driver, an unplugged device, or a setting in `edge.toml` that this sensor cannot use |
 | `Another server_upkeep.py, signalweave_init.py or init_secrets.py is working on this server` | Wait until the other one is done. Nothing was changed. If nothing runs, the command in the message shows what holds it |
-| `Line N of the settings file is not written plainly` | Open `signalweave.env` and write that line as `NAME=value`: no spaces around the `=`, no quotes, no `export`, a comment on a line of its own. Then run the command again. [Which commands stop for it](DEPLOYMENT.md) |
+| `Line N of the settings file is not written plainly` | Open `signalweave.env` and write that line as `NAME=value`: no spaces around the `=`, no quotes, no `export`, a comment on a line of its own. Then run the command again. [Which commands stop for it](DEPLOYMENT.md#quick-start-scriptssignalweave_initpy) |
 | `Another command is working on this node`, `The node is switching to another version` | Wait until that is done |
 | `the packages do not work on this machine` | The version was taken away again, and the running one was not touched. The end of the line is Python's own reason |
 | Nothing helps | [When a node does not report](DEPLOYMENT.md#when-a-node-does-not-report) goes through every link of the chain |
@@ -667,7 +691,7 @@ fetched from the internet instead. A version from a bundle is the same as one th
 between the two.
 
 - `add` runs the server's setup to make the account. So it stops, before the Pi is changed, if `signalweave.env` has a line
-  [that is not written plainly](DEPLOYMENT.md), or if the server's address is not private (add `--allow-public-bind` if that is meant).
+  [that is not written plainly](DEPLOYMENT.md#quick-start-scriptssignalweave_initpy), or if the server's address is not private (add `--allow-public-bind` if that is meant).
 - **After a cut** (power, network, a closed laptop) repeat the command. What was left is cleared before anything is sent. A connection that falls silent
   while the packages are sent is given up after a minute and keeps no other install waiting.
 - With `--bundle` or `--wheels` every setting of the Pi for another index or proxy is ignored, and pip looks nowhere else.
@@ -753,6 +777,8 @@ on the dashboard under Admin, Export or delete. **Forget** in the Nodes table ta
 
 **The server, with all its data. This cannot be undone:**
 
+If you installed the helper, first: `python3 scripts/server_helper.py remove`.
+
 ```sh
 podman-compose --env-file signalweave.env -p signalweave -f compose.secure.yml --profile full down -v
 ```
@@ -762,4 +788,6 @@ Then delete the folder, your backups, and the CA certificate from your browsers 
 ## Read on
 
 [Operator handbook](OPERATOR-HANDBOOK.md): daily use · [Deployment](DEPLOYMENT.md): every setting, Home Assistant, metrics ·
-[Pi operations](PI-OPERATIONS.md): recovery, long trials · [Privacy](PRIVACY.md) · [Hardware](HARDWARE.md)
+[Pi operations](PI-OPERATIONS.md): recovery, long trials · [Privacy](PRIVACY.md) · [Hardware](HARDWARE.md) ·
+[Alerts to a phone or by mail](ALERTS.md) · [Anti-stalking tools](ANTI-STALKING.md) · [Timeline](DEPLOYMENT.md#timeline-experimental) ·
+[Handover bundle](DEPLOYMENT.md#event-history-times-and-exports)

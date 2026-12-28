@@ -25,7 +25,7 @@
 ## Commands
 - Server setup: `python scripts/signalweave_init.py` (`--check` is a read-only preflight, `--json` for machines; docs/DEPLOYMENT.md).
 - Setup: `uv pip install -p .venv/bin/python -e ".[mqtt,api,vision,dev]"`
-- Tests: `.venv/bin/python -m pytest tests` (about 50 s). Real detector test: set `SW_TEST_MODEL`, `SW_TEST_IMAGE`.
+- Tests: `.venv/bin/python -m pytest tests` (slow: tens of minutes; CI runs it in four parts, `SW_TEST_PART=0/4`). Real detector test: set `SW_TEST_MODEL`, `SW_TEST_IMAGE`.
 - Whole suite on PostgreSQL (experimental): `SW_TEST_DB=postgresql://user:pw@host:port/postgres .venv/bin/python -m pytest tests` (account may
   create databases), or `SUITE=1 tests/postgres_run.sh`, which starts a server in podman; `scripts/soak_backends.py` with `SW_SOAK_PG` compares both backends over a year.
 - Lint: `.venv/bin/ruff check .`
@@ -37,7 +37,7 @@
   that it never shows; else not run). Needs one camera with zones, or the editor checks fail. Restart the API between batches of about 10 runs (login limit).
   `python tests/dashboard_states.py` (no server needed; `SW_CORE_PYTHON` if Playwright is in another environment) checks a new, a
   simulated and a real-marked install, one with gaps and one whose camera failed (names of kinds as arguments run only those). Plain names for new event types, bands and audit actions go in `static/names.js` (tested).
-- The CI workflow runs on GitHub (bearyjd/signalweave); the same steps run locally with `scripts/ci_local.sh` (`PLATFORMS=amd64` skips arm64, `PLATFORMS=""` skips
+- The CI workflow runs on GitHub (bearyjd/signalweave); its lint, test and image steps run locally with `scripts/ci_local.sh` (`PLATFORMS=amd64` skips arm64, `PLATFORMS=""` skips
   image builds, `AUDIT=1` needs network); see docs/RELEASING.md.
 - Mutation check of the W4-W11 modules: `.venv/bin/python scripts/mutants_new_modules.py [target ...]` (about 10 min for all on a busy
   machine; `--list`, `--show KEY`, `--original-tests`). Exit 1 if a mutant survives that the script does not explain; a new module goes in
@@ -61,7 +61,7 @@
 - Two-host split (server and edge as separate projects): `tests/two_host_run.sh` (all six) or
   `tests/two_host_run.sh tests/two_host/<scenario>.sh`. It builds `signalweave:local` from this tree first; the scripts in
   `tests/two_host/` never build, so run directly they test whatever image carries that tag. Files starting with `_` are
-  skipped. (podman, about 2 to 5 minutes each, use the ports 28101-28123; each cleans up its own `sw2h-` resources). Run them one at a time: five at once on one machine has tripped timing thresholds (a slow restart, a backlog of 8 against a limit of 5) that pass alone. Run after changing the broker config, transport, spool, core ingest or secrets.
+  skipped. (podman, about 2 to 5 minutes each, use the ports 28101-28123; each cleans up its own `sw2h-` resources). Run them one at a time: five of them at once on one machine has tripped timing thresholds (a slow restart, a backlog of 8 against a limit of 5) that pass alone. Run after changing the broker config, transport, spool, core ingest or secrets.
 - Restart reconciliation: `RESTARTS=20 tests/two_host/edge_restart.sh` (one of the six) restarts the edge that many times and accounts for
   every event by id: spooled, what core answered, stored, rejected. The edge spool keeps core's answer in its `outcome` column.
 - SQLite WAL-reset check of any image or Python: `python scripts/sqlite_wal_race.py [seconds]` (docs/RELEASING.md).
@@ -85,7 +85,7 @@
   (podman, ports 28401/28402). Run them after changing `signalweave_sdk/sandbox.py`, `child.py`, `isolated.py` or the image.
 
 ## Known limitations
-- Containers verified only with rootless podman on amd64. Delivery design is ADR-0002.
+- Containers verified only on amd64: rootless podman, and Docker in CI for the compose and plugin smoke tests. Delivery design is ADR-0002.
 - On Ubuntu, brokers cannot be stopped without the AppArmor override in docs/DEPLOYMENT.md.
 - research/EXISTING-PROJECTS.md: only licence and last activity are checked upstream.
 - The arm64 image has been built only in GitHub CI under QEMU (never run, never built here or on a Pi).

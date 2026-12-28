@@ -27,8 +27,11 @@ checks, trials and offline recovery.
 | SDR aggregate spectrum | **Experimental** on one xA9. The original mismatched stack produced held blocks and overflow flags. [Matched measurements](research/overnight/20261221-radio-comparison/README.md) |
 | GPS through `gpsd` | **Hardware-dependent**. Local gpsd reported no fix. Reference accuracy is unmeasured. |
 | Home Assistant discovery, Prometheus, separate server and edge stacks | Tested on one host with synthetic data |
-| Raspberry Pi 5 | A simulated edge (not in a container) delivered to a server over the LAN, through broker stops and an edge kill |
-| CI on GitHub: lint, tests, Docker stack smoke tests, amd64 and arm64 (QEMU) image builds | Passed once on 2026-12-16; nothing run from the arm64 image |
+| Raspberry Pi 5 | A node with a real radio, webcam and GPS receiver (indoors, no fix) ran 24 h, and over a 72 h span that was not one unbroken run; events were not reconciled one by one and camera accuracy was not measured. **Experimental** |
+| Alerts to an address or by mail on your network | **Experimental** ([Alerts](docs/ALERTS.md)) |
+| Anti-stalking tools: radio sweep, moving or standing, timeline, handover bundle | **Experimental**; the sweep was never tried with a tracker, movement not on the road ([what it does and does not](docs/ANTI-STALKING.md)) |
+| Second step at sign-in, accounts, backup and update from the dashboard | **Experimental** ([Operator handbook](docs/OPERATOR-HANDBOOK.md)) |
+| CI on GitHub: lint, tests, Docker stack smoke tests, amd64 and arm64 (QEMU) image builds | Runs on GitHub for each change and passed on main on 2026-12-28; nothing run from the arm64 image |
 | Container stacks across two physical hosts, Docker on a real host of your own | **Untried** |
 | Face and plate recognition research | **Not built**, awaiting legal review |
 
