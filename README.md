@@ -1,12 +1,31 @@
+<p align="center"><img src="docs/assets/banner.svg" alt="SignalWeave: local-first sensing for your own property" width="100%"></p>
+
 # SignalWeave
 
 **Multimodal sensing, sensor fusion, and temporal pattern analysis.**
 
-Repository: https://github.com/bearyjd/signalweave (CI runs there; no hosted deployment).
+Repository: https://github.com/bearyjd/signalweave (CI runs there; no hosted deployment). You can run it from
+[your own git host](docs/HOSTING.md).
 
 A local-first, self-hosted platform for property activity observation, environmental sensing,
 longitudinal analytics and controlled RF privacy research. Licence: AGPL-3.0-or-later
 ([LICENSE](LICENSE), [ADR-0006](docs/ARCHITECTURE.md)).
+
+## How it fits together
+
+```mermaid
+flowchart LR
+  subgraph node["📡 Node (Raspberry Pi)"]
+    S["Radio (receive-only)<br>Camera<br>GPS<br>Your own devices"] --> E["Edge: privacy filter<br>and offline spool"]
+  end
+  subgraph server["🏠 Server (your computer)"]
+    B["MQTT broker"] --> C["Core: checks and stores"]
+    C --> D["API and dashboard"]
+  end
+  E -- "MQTT over TLS" --> B
+  D --> U["🖥️ Your browser"]
+  C -. "alerts, if set up" .-> A["🔔 An address or mail server<br>on your network"]
+```
 
 ## Honest status
 
@@ -53,7 +72,7 @@ SW_DB_PATH=demo.db SW_AUTH_DB=demo-auth.db SW_COOKIE_INSECURE=1 .venv/bin/python
 simulated sensors. It also covers updates, backups, troubleshooting and removal.
 
 ## Documentation
-**[Install](docs/INSTALL.md)** · [Alerts to a phone](docs/ALERTS.md) · [Architecture](docs/ARCHITECTURE.md) · [Deployment](docs/DEPLOYMENT.md) · [Operator handbook](docs/OPERATOR-HANDBOOK.md) · [Hardware](docs/HARDWARE.md) ·
+**[Install](docs/INSTALL.md)** · [Your own git host](docs/HOSTING.md) · [Alerts to a phone](docs/ALERTS.md) · [Architecture](docs/ARCHITECTURE.md) · [Deployment](docs/DEPLOYMENT.md) · [Operator handbook](docs/OPERATOR-HANDBOOK.md) · [Hardware](docs/HARDWARE.md) ·
 [Event schema](docs/EVENT-SCHEMA.md) · [Plugin SDK](docs/PLUGIN-SDK.md) · [Privacy](docs/PRIVACY.md) ·
 [Threat model](docs/THREAT-MODEL.md) · [Anti-stalking tool suite](docs/ANTI-STALKING.md) · [Roadmap](ROADMAP.md) · [Backlog](BACKLOG.md) ·
 [Releasing](docs/RELEASING.md) ·

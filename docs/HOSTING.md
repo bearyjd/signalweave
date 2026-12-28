@@ -1,0 +1,73 @@
+# Your own git host
+
+SignalWeave runs from a copy of this folder. It does not need GitHub to run: no script reads the address of a git remote, and a server or a
+Pi can also be installed from a folder with no internet at all ([Without internet](INSTALL.md#8-without-internet)).
+
+## Make your copy
+
+Start from a new clone, so that only what is published goes to your copy:
+
+```sh
+git clone https://github.com/bearyjd/signalweave.git signalweave-copy
+cd signalweave-copy
+```
+
+Do not push a folder that you work in with `--mirror` or `--all`: that also sends local branches that you may never have meant to share.
+
+**A computer of yours with SSH** (the smallest way; no web pages). On that computer, which needs only git and SSH:
+
+```sh
+git init --bare --initial-branch=main ~/signalweave.git
+```
+
+Then, in the new clone:
+
+```sh
+git remote add mine you@your-host:signalweave.git
+git push mine main --tags
+```
+
+**Forgejo, Gitea, GitLab or another web host.** Make an empty repository there, without a README, then:
+
+```sh
+git remote add mine <the address that the host shows>
+git push mine main --tags
+```
+
+## Use your copy
+
+```sh
+git clone you@your-host:signalweave.git
+```
+
+For a server that is installed already, in its folder:
+
+```sh
+git remote set-url origin you@your-host:signalweave.git
+git pull
+```
+
+Then update as usual ([Update](INSTALL.md#update)).
+
+## Get new versions into your copy
+
+In the clone that you made above, where `origin` is still GitHub:
+
+```sh
+git pull origin main
+git push mine main --tags
+```
+
+## What does not come with it
+
+| Part | On another host |
+|---|---|
+| Checks on each change (`.github/workflows/ci.yml`) | Not tried anywhere but GitHub. Forgejo and Gitea can read this file, but their runners and where they fetch actions from differ. Lint, tests and image builds also run by hand: `scripts/ci_local.sh` |
+| Dependency update requests (`.github/dependabot.yml`) | GitHub only |
+| Issues and pull requests | Stay on GitHub; git does not carry them |
+
+## Downloads that remain
+
+Your copy holds the source, not what it is built from. An install with internet still fetches Python packages (PyPI), container images and,
+for a camera, the detector model (GitHub releases, `scripts/fetch_model.py`). To install with none of these, make a bundle on a computer
+that has internet: [Without internet](INSTALL.md#8-without-internet).

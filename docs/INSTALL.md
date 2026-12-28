@@ -53,6 +53,8 @@ firewall, open 8883 and 8443 for your own network only. Never forward them from 
 
 ## 2. The server
 
+If you keep [your own copy](HOSTING.md), clone that address instead.
+
 ```sh
 git clone https://github.com/bearyjd/signalweave.git
 cd signalweave
@@ -752,7 +754,7 @@ server was: then only the form of the database is compared, and a line with ATTE
 
 ```sh
 python3 scripts/signalweave_init.py --online           # downloads the broker's image first, then restarts the server for a moment
-git remote set-url origin https://github.com/bearyjd/signalweave.git && git fetch && git switch main
+git remote set-url origin https://github.com/bearyjd/signalweave.git && git fetch && git switch main   # or your own copy's address
 python3 scripts/server_upkeep.py upgrade
 ```
 
