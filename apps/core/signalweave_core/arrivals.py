@@ -14,6 +14,7 @@ from signalweave_analytics.metrics import CROSSERS, KINDS, crossing_of, crossing
 from signalweave_analytics.spans import GAP, Spans, Times, day_periods, hours_of_week, over, reasons_in
 from signalweave_events import format_ts, parse_ts
 
+from . import storagewatch
 from .coverage import COUNTED, Coverage, Scope, coverage
 from .service import CoreService, Places
 
@@ -216,6 +217,9 @@ def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, sy
             kind, since=format_ts(cov.counted_from), until=format_ts(until), limit=1, synthetic=synthetic,
             zones=viewer_zones))
         passages = crossings_by_day(_in_parts(core, cov.counted_from, until, synthetic, viewer_zones, crossed), tz)
+        # none for a viewer: their coverage names no loss
+        nodes = {x["node_id"] for x in cov.losses}
+        losses = [x for x in storagewatch.recent_losses(core, now) if x["node"] in nodes] if nodes else []
     spans = [(p.name, p.start, p.end) for p in asked]
     areas = []
     for zone in (None, *sorted({*cov.to_list, *(zone for _, zone, _ in visits if zone)})):
@@ -239,7 +243,11 @@ def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, sy
             # (`pending`: also where another reason stands before "not_heard", such as a fault or a deletion)
             "may_change": now - p.end < GAP or "not_heard" in why or pending.hits(p.start, p.end),
             "figures": "all" if viewer_zones is None else "places" if isinstance(viewer_zones, Places) else "limited",
-            "view_notes": sorted({n.what for n in notes if n.start < p.end and n.end > p.start})}
+            "view_notes": sorted({n.what for n in notes if n.start < p.end and n.end > p.start}),
+            # Lost events have no time of their own. Only of a period that began before core was told of them can
+            # it be that they are missing from it.
+            "node_losses": [f"{x['node']} {what}" for x in losses for what, at in (
+                (f"lost {x['lost']}", x["lost_at"]), ("store damaged", x["damaged_at"])) if at and p.start < at]}
 
     for p in asked:
         changes = [c for c in cov.changes if p.start <= parse_ts(c["at"]) < p.end]

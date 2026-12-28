@@ -10,7 +10,7 @@ from signalweave_api.app import create_app
 from signalweave_api.auth import AuthStore
 from signalweave_core import CoreService
 from signalweave_core.attention import TEXT
-from signalweave_core.walktest import KEEP_SECONDS, WALK_SECONDS, ZONE_EMPTY, WalkTests
+from signalweave_core.walktest import KEEP_SECONDS, MAYBE_PARTLY, WALK_SECONDS, ZONE_EMPTY, WalkTests
 from signalweave_events import make_event
 from signalweave_events.commands import _zone_ok, validate_settings
 from signalweave_events.zone_presets import ZONE_PRESETS
@@ -60,7 +60,8 @@ def test_zone_seen_only_when_the_camera_reports_an_event_in_it_during_the_test()
     seen(core, "edge-b", "edge-a-cam", "Driveway", now, now + timedelta(seconds=7))  # another node's camera
     r = w.results(now + timedelta(seconds=10), rep)[0]
     assert {z["zone"]: (z["seen"], z["count"], z["text"]) for z in r["zones"]} == {
-        "Driveway": (False, 0, "Not seen yet"), "Porch": (True, 2, "Seen")}
+        # this camera sends no health reports: its events show that it ran, not that it watched all the time
+        "Driveway": (False, 0, f"Not seen yet. {MAYBE_PARTLY}"), "Porch": (True, 2, "Seen")}
     assert r["simulated"] is True and r["experimental"] is True and "does not measure" in r["note"]
     assert set(r) == {"node_id", "sensor_id", "state", "started", "by", "seconds_left", "zones", "simulated", "view",
                       "note", "experimental"}

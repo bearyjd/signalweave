@@ -239,6 +239,10 @@ const CHANGES = {
   choice: (s, t) => `Another camera was chosen for ${s} on ${t}. Counts before and after are not comparable.`,
   software: (s, t) => `The software of ${s} changed on ${t}. Counts before and after may differ.`,
 };
+// Beside an alert banner: the kinds of change in the time it counts (the alert history names them)
+const sayChanged = (whats = []) => (!whats.length ? ""
+  : whats.every((w) => ["first_report", "returned", "removed"].includes(w)) ? "A camera was added or removed in this time"
+    : "Cameras, zones or settings changed in this time");
 // The newest changes to the cameras. A viewer's answer holds only when a camera came or went.
 function sayChanges(c, at, most = 5) {
   if (!c) return [];

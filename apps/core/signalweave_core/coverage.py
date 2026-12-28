@@ -511,6 +511,16 @@ def coverage(core: CoreService, since: datetime, until: datetime, now: datetime,
                           for one in (scope, *more)])
 
 
+def watching(core: CoreService, kind: str, sensors: Iterable[Key], now: datetime,
+             within: timedelta) -> dict[Key, str]:
+    """For each sensor that sends `kind`: whether it is reporting now, one of watched, not_watched and unknown.
+    `within`: how far back is looked, so that a silence that began a while ago is seen."""
+    asked = sorted(set(sensors))
+    found = coverage(core, now - within, now, now, Scope((kind,), sensors=tuple(asked))).sensors if asked else {}
+    said = {k: v[-1].state for k, v in found.items() if v and v[-1].end >= now}
+    return {(n, s): said.get(named(n, s), "unknown") for n, s in asked}
+
+
 def _hour_end(at: datetime, tz: tzinfo) -> datetime:
     start = hour_floor(at, tz)
     return at if start == at else start + timedelta(hours=1)

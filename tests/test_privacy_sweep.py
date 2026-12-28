@@ -328,7 +328,8 @@ def test_home_assistant_states_carry_counts_and_enrolment_labels_only():
     for topic, payload in msgs:
         assert topic.startswith(("homeassistant/", homeassistant.PREFIX))
         if topic.startswith(homeassistant.PREFIX) and "/presence/" not in topic:
-            words = {"arrivals_today": "None", "arrivals_coverage": "watched|partly|not_watched|unknown"}
+            words = {"arrivals_today": "None", "arrivals_coverage": "watched|partly|not_watched|unknown",
+                     "vehicles_present": "None"}  # unknown while no camera watches
             more = words.get(topic.rsplit("/", 1)[-1], "none")
             assert re.fullmatch(rf"\d+|ON|OFF|real|mixed|simulated only|none|{more}", payload), (topic, payload)
     assert not P.IDENTIFIER_RE.search(blob)

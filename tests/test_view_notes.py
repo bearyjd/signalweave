@@ -448,7 +448,9 @@ def test_the_report_has_a_last_column(site):
         ("02", None): ["dark"], ("02", "Drive"): [], ("02", "Garden"): ["dark"]}
     assert REPORT_COLUMNS[-1] == "view_notes"
     table = list(csv.reader(io.StringIO(report_csv(rows, "now"))))
-    assert table[1][-1] == "blocked;dark" and all(r["state"] == "watched" for r in rows if r["period"].endswith("01"))
+    # after it comes only the column of what nodes lost
+    assert table[0][-2:] == ["view_notes", "node_losses"] and table[1][-2] == "blocked;dark"
+    assert all(r["state"] == "watched" for r in rows if r["period"].endswith("01"))
 
 
 def test_the_export_has_rows_for_it(site):
