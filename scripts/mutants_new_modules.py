@@ -1173,8 +1173,6 @@ EQUIVALENT: dict[str, str] = {
     "offline_upgrade:Upkeep.left_broker:ret:return ''#1": "None is no name either: the callers ask with `if`",
     "offline_upgrade:Upkeep.left_broker:ret:return ''#2": "None is no name either: the callers ask with `if`",
     "offline_upgrade:Upkeep.same_broker:const:10#1": "a slightly longer wait for a broker that is healthy or not",
-    "offline_upgrade:Upkeep.from_the_bundle:swap:self.older_than_bundle(version, 'The server that runs')#1":
-        "two reasons to refuse, both before the first change",
 }
 
 # Survivors that are probably behaviour but that no test could be built for (said so, not hidden): they are reported
