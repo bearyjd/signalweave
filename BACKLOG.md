@@ -157,7 +157,13 @@
   case, a plan check on PostgreSQL. A sensor that sends no `sensor.health` makes the health lookup walk back through
   its events (as before, through `ix_events_type_ts`).
 - [x] Run CI: the workflow ran on GitHub (2026-12-16); the first run on `main` passed dependencies, test, stack (Docker) and image.
-- [ ] arm64 image: builds in CI under QEMU; never run, never built on a Pi or here (docs/RELEASING.md).
+- [ ] arm64 image: a CI job (`arm64`) builds it on a native arm64 runner and runs it with the three compose smoke tests.
+  Never built or run on a Pi; the vision flavour and the plugin sandbox are not run on arm64 (docs/RELEASING.md).
+- [ ] Tools for the proofs on an installed node (docs/PI-OPERATIONS.md, experimental):
+  - [x] `scripts/pi_reconcile.py`: every event of a window reconciled by id (`window`, `watch`, `restarts`).
+  - [ ] Run `watch` over an unbroken 72 hours, and `restarts` on a trial node.
+  - [x] `scripts/bench_spool.py`: spool write rate and WAL size (B8).
+  - [ ] Run it on the Pi's SD card, and on an SSD.
 - [ ] Package hashes, image signing and pinned CI actions (ADR-0013, partly implemented):
   - [x] Hash-pinned `requirements-base.txt` / `requirements-vision.txt`, Dockerfile `--require-hashes` with a `FLAVOUR` argument; `scripts/check_hashes.py` (offline, also in ci_local.sh and ci.yml) and `tests/test_supply_chain.py`. CI's `image` job builds the base flavour from these files for amd64 and arm64; the vision flavour has not been built in CI.
   - [ ] Image signing: procedure written in docs/RELEASING.md, never executed; no image is published.
@@ -230,7 +236,7 @@
     because core and the API are two processes on it. `scripts/sqlite_wal_race.py` damaged a database in 2 of 12 runs of 25 s on 3.46.1 and
     in none of 12 on 3.54.1 (2026-12-22, one amd64 machine under load). The image now installs Debian forky's 3.54.1-2, pinned by sha256
     (docs/RELEASING.md).
-  - [ ] SQLite pin: the arm64 package is hashed and built in CI under QEMU but never run; the other two-host scenarios
+  - [ ] SQLite pin: the arm64 package is hashed, built in CI and run there on a native runner, never on a Pi; the other two-host scenarios
     were not run on the new image (CI runs the compose smoke tests and the container plugin test); no tool updates the pin; servers without containers use the host's
     SQLite and core does not warn about an affected version.
   - [x] The edge spool records what core answered for each event (`outcome`: accepted, duplicate, rejected, other).
@@ -241,7 +247,7 @@
     "in the future" no longer count towards the flag, and a step under a second does not record it again.
 - [x] Out-of-process plugins (ADR-0011, experimental; unavailable on stock Raspberry Pi OS: its kernel has no Landlock, so plugins refuse to start there): Landlock + seccomp + limits, every event checked. Verified inside the project image under rootless podman (tests/container_plugin_smoke.sh); CPU limit and `plugin.toml` manifest added, and a plugin in the full TLS compose stack passed once (tests/compose_plugin_smoke.sh, amd64). Not yet: Docker on a real host (CI runs the container plugin test with Docker), a real third-party plugin, testing on arm64, plugin signing, confining the built-in adapters.
 - [x] Plugins where the kernel has no Landlock: `backend = "container"` (ADR-0014, experimental), one rootless podman container per plugin (no network, read-only root, all capabilities dropped, no-new-privileges, pids/memory/cpus limits, local image only, same validator on every event). Verified 2026-12-16 on amd64 with rootless podman 5.7.0: `tests/test_container_plugins.py` (stand-in engine) and `tests/container_backend_smoke.sh` (real podman: facts inside the container, events through the validator, refused events, a hang and a crash each leave no container, stop removes it). Cgroup controllers were delegated on that host, so the limits were reported as enforced but not exercised (no test hits the memory, pids or CPU limit).
-  - [ ] Not verified: an arm64 image (built in CI only, never run), a Raspberry Pi, a host whose kernel has no Landlock (here Landlock also applied inside the container), `--device` passing, Docker, a host without cgroup controllers, a full compose stack.
+  - [ ] Not verified: the plugin sandbox in an arm64 image (CI runs the image, not the plugins), a Raspberry Pi, a host whose kernel has no Landlock (here Landlock also applied inside the container), `--device` passing, Docker, a host without cgroup controllers, a full compose stack.
 - [x] Summary reads only camera health and the rain flag instead of every heartbeat and observation: same answers, about 3.5x faster (synthetic, one host: 35 days 0.98 s to 0.32 s, 365 days 12.7 s to 3.6 s).
 - [x] Rollup for long-range queries: rain per 15 minutes, kept in step with deletion by triggers (ADR-0015).
 - [x] One-year summary under 1.5 s: 0.75 s (median of 5, 951,920 synthetic events, load about 2, 2026-12-14). Under heavy load (18) it was 1.25 to 1.78 s.
