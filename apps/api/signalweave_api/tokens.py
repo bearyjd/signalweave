@@ -251,6 +251,11 @@ class Tokens:
                 db.execute("INSERT INTO token_days VALUES (?,?,?)", (UNTOLD + token_id, _day(time.time()), by))
         return row and (row[0] if done else "")
 
+    def untold(self, token_id: str) -> bool:
+        """Whether the audit log does not have the revocation of this token yet."""
+        with self._db() as db:
+            return db.execute("SELECT 1 FROM token_days WHERE what=?", (UNTOLD + token_id,)).fetchone() is not None
+
     def tell(self, record: Callable[[dict], None]) -> None:
         """Calls `record` for each revocation that the audit log does not have yet. What fails is still there the next
         time; a crash in between gives a second record, never none. The token itself may be gone with its maker."""

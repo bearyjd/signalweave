@@ -248,6 +248,29 @@ function drawLine(s, names, top, line, i, W, H) {
   return { line, name, words, forms: nameForms(line.line, line.uncertain), place };
 }
 
+// Where the pen for zone corners is (lines.js). It takes no clicks, and is seen while it has the focus.
+function drawPen(W, H) {
+  const pen = svg("g", { class: "pen", tabindex: 0, role: "slider", "aria-valuemin": 0, "aria-valuemax": 100,
+    "aria-label": `Pen for the corners of a zone, ${zoneDraft.points.length} placed. Arrow keys move it, Enter places a corner, Backspace takes the last one away` });
+  const mark = svg("path", {});
+  pen.append(mark);
+  const place = () => {
+    const [x, y] = zoneDraft.pen;
+    mark.setAttribute("d", `M${x * W - 12},${y * H}h24M${x * W},${y * H - 12}v24`);
+    pen.setAttribute("aria-valuenow", Math.round(x * 100)); pen.setAttribute("aria-valuetext", sayPlace(zoneDraft.pen));
+  };
+  pen.onkeydown = (ev) => {
+    if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
+    const got = penKey(zoneDraft.pen, zoneDraft.points, ev.key, ev.shiftKey);
+    if (!got) return;
+    ev.preventDefault();
+    if (got.points === zoneDraft.points) { zoneDraft.pen = got.pen; place(); }
+    else if (!ev.repeat) { zoneDraft.points = got.points; showDraft(); }  // a key that is held down places one corner
+  };
+  place();
+  return pen;
+}
+
 const cameraOf = (x) => `${x.node_id}/${x.sensor_id}`;
 // The map is the picture of one camera: two have no place in common.
 // The picture and the boxes of what was detected on it, each in a group of its own that takes no clicks: they can change while
@@ -273,6 +296,7 @@ function drawZones() {
   const camera = zoneDraft ? cameraOf({ node_id: zoneDraft.node, sensor_id: zoneDraft.sensor }) : $("#zonecam").value;
   const [zones, lines] = zoneDraft ? [zoneDraft.zones, zoneDraft.lines] : [mapZones, mapLines].map((all) => all.filter((x) => cameraOf(x) === camera));
   const held = document.activeElement?.closest?.(".lineend")?.dataset.end;
+  const penHeld = !!document.activeElement?.classList?.contains("pen");
   $("#zonecard").hidden = !camera;
   $("#zonesnone").hidden = zones.length > 0;
   $("#zonesnone").textContent = zoneDraft ? "No zones are drawn yet." : "No zones of this camera are known now.";
@@ -314,11 +338,14 @@ function drawZones() {
     };
   }
   const [names, top] = ["linenames", "linetop"].map((c) => svg("g", { class: c }));
+  const pen = zoneDraft && drawPen(W, H);
+  if (pen) s.append(pen);  // before the ends of the lines, also for Tab
   mapDrawn = { W, H, labels, lines: lines.map((line, i) => drawLine(s, names, top, line, i, W, H)) };
   s.append(names, top);
   box.replaceChildren(s);
   layMap();
   if (held) s.querySelector(`[data-end="${held}"]`)?.focus({ preventScroll: true });
+  if (penHeld) pen?.focus({ preventScroll: true });
 }
 const mapShape = () => ($("#zones-map svg")?.getAttribute("viewBox") ?? "0 0 640 360").split(" ").slice(2).map(Number);
 function listLines() {
@@ -524,7 +551,7 @@ $("#zoneedit").onclick = () => {
     zonePresets = presets; fillPresets();
     const here = (l) => l.node_id === node && l.sensor_id === sensor, closed = whyClosed(now.unknown, camera);
     if (closed) { $("#zonemsg").textContent = closed; return; }  // what is sent replaces every zone, so it must start from what is there
-    zoneDraft = { node, sensor, seers, points: [], zones: now.zones.map((z) => ({ zone: z.name, polygon: z.polygon })),
+    zoneDraft = { node, sensor, seers, points: [], pen: [0.5, 0.5], zones: now.zones.map((z) => ({ zone: z.name, polygon: z.polygon })),
       lines: now.lines.map((l) => ({ line: l.name, points: l.points })), stamps: now.stamps,
       others: allLines.filter((l) => !here(l)).map((l) => l.line),
       can: now.stamps.lines ? "yes" : able.find((c) => here(c) && c.can !== "yes")?.can ?? "older" };

@@ -1676,7 +1676,9 @@ past arrivals, and after a single visit how long it stayed; they are live, so a 
 began to be dark or blocked. Only the site's
 time zone is given without single events, and the last days begin on its hour: hours that begin at other minutes, or a period that moves by
 the second, would narrow that down. If less is kept than the days asked for (90 as delivered), the figures begin where the data does, and
-that moves by the second. The address in the log can be a gateway's. Revoking on the command line is not audited.
+that moves by the second. The address in the log can be a gateway's. Revoking on the command line is audited as done by a command on the server; a
+record that could not be written is made by the API at a later look. The fixed metrics token is no token of this kind: it does not end and is not revoked
+here, only its first use from an address each day is recorded (`metrics.used`, at most 5 addresses), beside the answer.
 
 **Cost of reversing.** Low: drop the module, the card and the two tables. Tools that use tokens then stop.
 

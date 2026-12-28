@@ -1818,8 +1818,8 @@ def test_the_report_names_its_total(three):
     c = three.client("viewer")
     rows = report_of(c, three)
     assert {r["figures"] for r in rows} == {"places"} and {r["zone"] for r in rows} == {"", "Gate", "Kerb"}
-    [mine] = [r for r in rows if r["area"] == "site" and r["ended"] == "no"]
-    assert mine["people"] == "1"
+    # of all days: what was stored a few minutes ago is of yesterday just after midnight
+    assert sum(int(r["people"] or 0) for r in rows if r["area"] == "site") == 1
     assert {r["figures"] for r in report_of(three.client("operator"), three)} == {"all"}
     Limits(AuthStore(three.auth)).lift("viewer")
     assert {r["figures"] for r in report_of(three.client("viewer"), three)} == {"limited"}

@@ -390,11 +390,12 @@ def test_the_detector_is_not_loaded_while_opencv_is_still_importing():
 
 @pytest.mark.parametrize("stuck", [False, True])
 def test_a_model_still_loading_is_not_a_detection_under_way(monkeypatch, stuck):
-    loaded, made = threading.Event(), []
+    loaded, made, returned = threading.Event(), [], threading.Event()
 
     def slow_load():
         made.append(1)
         loaded.wait(10)
+        returned.set()
         return MarkerDetector()
 
     cam = live(monkeypatch)
@@ -409,9 +410,16 @@ def test_a_model_still_loading_is_not_a_detection_under_way(monkeypatch, stuck):
             with pytest.raises(TimeoutError, match="still loading"):
                 cam.poll(t)
             monkeypatch.setattr(camera, "STUCK_S", 30.0)
-        cam._close()  # as after a camera fault while loading: reopening is not held up
-        began = time.monotonic()
-        assert cam.poll(t + timedelta(seconds=1)) == [] and time.monotonic() - began < 0.1
+        took = []
+        for i in range(1, 6):  # as after a camera fault while loading: reopening is not held up
+            cam._close()
+            began = time.monotonic()
+            assert cam.poll(t + timedelta(seconds=i)) == []
+            took.append(time.monotonic() - began)
+            wait_for(lambda: cam._worker.loading_since)
+        # the shortest of them: a busy machine may stall one of them, one that waits would hold up every one
+        # and none of them may wait long: only the first reopen leaves a worker that is really loading
+        assert min(took) < 0.1 and max(took) < 2 and not returned.is_set(), took
         loaded.set()
         wait_for(lambda: cam._worker.processed)
         assert made == [1]  # and the model is not loaded a second time

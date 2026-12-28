@@ -151,6 +151,13 @@ class Transition:
     view: Detection | None = None  # what the track looked like then: by now it may be further on
 
 
+def _dwell(entered: datetime | None, left: datetime) -> float | None:
+    """Seconds in the zone, or None if not known: the clock was set back in between (a step of up to a second, as of
+    a clock that is kept right, counts as no time)."""
+    seconds = seconds_since(left, entered)
+    return None if seconds == float("inf") else seconds
+
+
 def direction(origin, now) -> str:
     first, last = (1.0 if y >= LOWEST else y for y in (origin[1], now[1]))  # `foot` stops just above the edge
     dx, dy = now[0] - origin[0], last - first
@@ -349,12 +356,12 @@ class Tracker:
             zone = None
         else:  # only frames that actually show the object count towards a zone change
             zone = self._settled_zone(t, now) if t.last_seen == now else t.zone
-        if self._confirmed(t) and zone != t.zone:
+        # `confirmed` stays: a clock set back can make a track look younger than it is, and its exit must not be lost
+        if (t.confirmed or self._confirmed(t)) and zone != t.zone:
             if t.zone:
                 left_at = t.last_seen if expired else now
                 out.append(Transition("exited", t, t.zone, left_at,
-                                      max(0.0, (left_at - t.entered).total_seconds()),
-                                      direction(t.origin, t.foot), view))
+                                      _dwell(t.entered, left_at), direction(t.origin, t.foot), view))
             if zone:
                 t.entered = now
                 out.append(Transition("entered", t, zone, now, None, direction(t.origin, t.foot), view))
@@ -387,12 +394,13 @@ class Tracker:
             self.tracks, self._looked = [], None
             if self.faults >= limit:
                 raise RuntimeError(Reason(f"the tracker fails again and again ({type(exc).__name__})")) from None
-            return [Transition("exited", t, zone, at, max(0.0, (at - entered).total_seconds()),
+            return [Transition("exited", t, zone, at, _dwell(entered, at),
                                direction(t.origin, foot), view) for t, zone, entered, at, foot, view in told]
 
     def _update(self, detections: list[Detection], now: datetime) -> list[Transition]:
-        for t in self.tracks:  # a clock set back, also with the object in view: no visit began after now
-            t.entered = min(t.entered, now) if t.entered else None
+        if self._looked and seconds_since(now, self._looked) == float("inf"):  # the clock was set back: nobody can
+            for t in self.tracks:  # say how long somebody who is in a zone now has been there
+                t.entered = None if t.zone else t.entered
         before = [] if self.guess else self._settle(None)  # guesses of the time before it was switched off
         pairs = self._pairs(detections, now)
         after = {j: (self.tracks[i], guess == "still") for i, j, guess in pairs if guess}

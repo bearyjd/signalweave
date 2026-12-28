@@ -2503,6 +2503,13 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         given = request.headers.get("authorization", "").encode()
         if not metrics_token or not hmac.compare_digest(given, f"Bearer {metrics_token}".encode()):
             raise HTTPException(404)
+        # the fixed token: from where it was used, once a day for each of a few addresses, beside the answer
+        ip = address(request)
+        try:
+            api_tokens.try_once_a_day("used:metrics", ip, lambda: record("metrics.used", {"from": ip}))
+        except sqlite3.Error as exc:  # no scrape fails because the accounts file cannot be read
+            logging.getLogger("signalweave.api").warning("use of the metrics token was not noted (%s)",
+                                                         type(exc).__name__)
         s = c.storage_stats()
         lines = [f'signalweave_build_info{{version="{VERSION}"}} 1',  # server_upkeep.py asks this after an upgrade
                  f"signalweave_database_bytes {s['database_bytes']}",

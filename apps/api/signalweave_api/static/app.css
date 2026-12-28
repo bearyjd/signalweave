@@ -45,6 +45,7 @@ canvas, #preview { width:100%; display:block; border-radius:6px; } canvas { heig
 .zonemap .linename { fill: #3a3a44; font-weight: 400; font-style: italic; }
 .zonemap .lineend { cursor: move; outline: none; } .zonemap .lineend, .zonemap .lineend circle { touch-action: none; } .zonemap .lineend .dot { fill: #b5006b; stroke: #fff; stroke-width: 1.5; }
 .zonemap .lineend .grip { fill: #fff; fill-opacity: .35; stroke: #b5006b; stroke-width: 1.5; } .zonemap .lineend:focus-visible .grip { stroke-width: 5; fill-opacity: .7; }
+.zonemap .pen { pointer-events: none; opacity: 0; } .zonemap .pen:focus { opacity: 1; outline: none; } .zonemap .pen path { fill: none; stroke: #b5006b; stroke-width: 3; }
 #linesaid { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
 #linelist { padding-left: 1.2rem; margin: .3rem 0; }
 #zonelist { padding-left: 1.2rem; margin: .3rem 0; }

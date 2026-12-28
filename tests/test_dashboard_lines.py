@@ -281,6 +281,33 @@ def test_no_two_scripts_of_the_page_give_the_same_name():
     assert len(names) > 300 and [n for n, times in Counter(names).items() if times > 1] == []
 
 
+def test_the_corners_of_a_zone_can_be_placed_by_keyboard():
+    assert "ok" in node("""
+let pen = [0.5, 0.5], points = [];
+const press = (key, shift) => { const got = penKey(pen, points, key, shift); ({ pen, points } = got); };
+press("Enter"); press("ArrowRight", true); press("ArrowDown"); press(" "); press("ArrowUp", true); press("Enter");
+assert.deepEqual(points, [[0.5, 0.5], [0.55, 0.51], [0.55, 0.46]]);
+press("Backspace");
+assert.equal(points.length, 2);
+const same = points; press("ArrowLeft"); assert.equal(points, same);  // only the pen moved
+for (let i = 0; i < 30; i++) { press("ArrowLeft", true); press("ArrowUp", true); }
+assert.deepEqual(pen, [0, 0]);
+for (const key of ["Tab", "Escape", "a"]) assert.equal(penKey(pen, points, key, false), null);
+console.log("ok");
+""")
+
+
+def test_what_an_event_about_lines_and_zones_says():
+    assert "ok" in node("""
+const said = (metadata) => SAY["sensor.lines"](metadata);
+assert.equal(said({ count: 1 }), "counts at 1 line");
+assert.equal(said({ zones: 1 }), "has 1 zone");
+assert.equal(said({ zones: 0 }), "has 0 zones");
+assert.equal(said({ points: [0, 0, 1, 1] }), "where a line is");
+console.log("ok");
+""")
+
+
 def test_the_passages_by_week():
     node("""
 const n = {people_in: 3, people_out: 2, vehicles_in: 0, vehicles_out: 0, animals_in: null, animals_out: null};

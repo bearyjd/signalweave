@@ -341,10 +341,14 @@ def with_check(path: str, db: str, clients) -> str:
     """For a count check: the camera reports the zone, and CHECK in the path is a check that was just started."""
     if "/api/countchecks" not in path:
         return path
-    e = make_event(sensor_id="node-a-cam", node_id="node-a", event_type="sensor.zones", adapter="t", synthetic=True,
-                   when=datetime.now(timezone.utc), zone="driveway", metadata={"polygon": SQUARE})
+    when = datetime.now(timezone.utc)
     core = CoreService(db)
-    assert core.ingest(json.dumps(e.to_dict()), datetime.now(timezone.utc)) == "accepted"
+    # as a node reports it, the number of zones first: the lab node before it said one, so without it the report
+    # would count as one that broke off, and no count check starts on zones that are not certain
+    for kind, zone, meta in (("sensor.lines", None, {"zones": 1}), ("sensor.zones", "driveway", {"polygon": SQUARE})):
+        e = make_event(sensor_id="node-a-cam", node_id="node-a", event_type=kind, adapter="t", synthetic=True,
+                       when=when, zone=zone, metadata=meta)
+        assert core.ingest(json.dumps(e.to_dict()), when) == "accepted"
     core.close()
     if "CHECK" not in path:
         return path
