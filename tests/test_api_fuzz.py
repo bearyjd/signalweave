@@ -90,7 +90,7 @@ def body_of(rng: random.Random, keys: tuple[str, ...]) -> object:
 RULE_KEYS = ("kind", "type", "zone", "days", "start", "end", "source", "cooldown", "enabled", "level")
 # route -> (method, path template, query names, body keys, path params, role)
 ROUTES = [
-    ("GET", "/api/events", ("type", "prefix", "limit"), (), (), "viewer"),
+    ("GET", "/api/events", ("type", "prefix", "limit", "coverage"), (), (), "viewer"),
     ("GET", "/api/summary", ("days", "tz", "source"), (), (), "viewer"),
     ("GET", "/api/digest", ("tz", "hours", "source"), (), (), "viewer"),
     ("GET", "/api/progress", ("days", "tz", "source"), (), (), "viewer"),
@@ -99,7 +99,7 @@ ROUTES = [
     ("GET", "/api/audit", ("limit", "before", "about"), (), (), "admin"),
     ("GET", "/api/history", ("day", "since", "until", "tz", "type", "node", "sensor", "zone", "source", "order",
                              "limit", "cursor"), (), (), "viewer"),
-    ("GET", "/api/history/choices", ("day", "since", "until", "tz"), (), (), "viewer"),
+    ("GET", "/api/history/choices", ("day", "since", "until", "tz", "coverage"), (), (), "viewer"),
     ("GET", "/api/range", ("since", "until", "tz"), (), (), "viewer"),
     ("GET", "/api/alerts/history", ("days",), (), (), "viewer"),
     ("POST", "/api/alerts/rules", (), RULE_KEYS, (), "operator"),

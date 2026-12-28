@@ -82,7 +82,7 @@ from signalweave_core.countcheck import LINE_KINDS as COUNT_LINE_KINDS
 from signalweave_core.countcheck import NOTE as COUNT_NOTE
 from signalweave_core.countcheck import WAYS as COUNT_WAYS
 from signalweave_core.countcheck import Busy, CountChecks, NotYours
-from signalweave_core.coverage import CROSSED, Coverage, Scope, coverage, watching
+from signalweave_core.coverage import CROSSED, EVERYTHING, Coverage, Scope, coverage, watching
 from signalweave_core.serverhelper import NotNow, ServerHelper
 from signalweave_core.service import Places, StillWaiting, TooLarge, TooManyCommands, Unrevertable
 from signalweave_core.storage import sqlite_fault_kind, sqlite_is_fault
@@ -968,15 +968,38 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """What says that a role is given only part of the events. Not whether there are others: that would tell."""
         return {"limited": True} if who["role"] == "viewer" else {}
 
+    def brief(seen: Coverage) -> dict:
+        """The state and seconds of a coverage, for an answer that has no room for the whole of it."""
+        times = seen.times
+        return {"state": times.state, **{k: times.seconds()[k] for k in ("watched_s", "length_s")}}
+
     @app.get("/api/events")
-    def events(type: str | None = None, prefix: str | None = None, limit: int = Query(100, ge=1, le=1000),
+    def events(response: Response, type: str | None = None, prefix: str | None = None,
+               limit: int = Query(100, ge=1, le=1000),
                skip_states: str | None = Query(None, pattern=r"^[a-z_]{1,20}(,[a-z_]{1,20}){0,7}$"),
                keep: int | None = Query(None, ge=1, le=1000),
+               said: str | None = Query(None, alias="coverage", pattern="^header$"),
                who=Depends(history_reader), c: CoreService = Depends(core)):
         """`skip_states` (labels, comma separated) and `keep` apply to the rows `limit` selected, in that order:
         leave out the events whose metadata state is listed, then keep the newest `keep`. The Overview feed shows
-        only the newest 50 non-ok health events of the last 300, and need not carry the rest to the browser."""
-        rows = c.events(type, prefix=prefix, limit=limit, **allowed(c, who))
+        only the newest 50 non-ok health events of the last 300, and need not carry the rest to the browser.
+
+        `coverage=header`: the header `X-SignalWeave-Coverage` says what was watched from `since`, the oldest event that
+        `limit` selected (with none, 24 hours ago), up to now (ADR-0029). No header for a `type` or `prefix` that is not
+        of a kind that coverage is told of, or if that oldest event is stamped ahead of the clock here."""
+        asked = type or prefix
+        with c.snapshot() if said else nullcontext():
+            may = allowed(c, who)
+            rows = c.events(type, prefix=prefix, limit=limit, **may)
+            if said and (not asked or asked.startswith(EVERYTHING)):
+                ref = reference(c)
+                since = parse_ts(rows[0]["timestamp"]) if rows else ref - timedelta(hours=24)
+                if since < ref:  # else a node's clock runs fast, and there is no time to speak of
+                    seen = brief(coverage(c, since, ref, ref, Scope(
+                        (asked,) if asked else EVERYTHING, others=True, viewer_zones=may["zones"],
+                        hours=by_hour(who))))
+                    response.headers["X-SignalWeave-Coverage"] = "; ".join(
+                        [seen.pop("state"), f"since={format_ts(since)}", *(f"{k}={v}" for k, v in seen.items())])
         if skip_states:
             skip = skip_states.split(",")
             rows = [e for e in rows if e["metadata"].get("state") not in skip]
@@ -1042,9 +1065,14 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 **limited(who)}
 
     @app.get("/api/history/choices")
-    def history_choices(when=Depends(period), who=Depends(history_reader), c: CoreService = Depends(core)):
-        """What a day or range can be filtered by. A viewer's lists leave out what only operators may see."""
-        return {**history.choices(c, history.Selection(when[0], when[1], **allowed(c, who))), **limited(who)}
+    def history_choices(when=Depends(period), said: str | None = Query(None, alias="coverage", pattern="^state$"),
+                        who=Depends(history_reader), c: CoreService = Depends(core)):
+        """What a day or range can be filtered by. A viewer's lists leave out what only operators may see.
+        `coverage=state`: beside the counts, what was watched of that time (ADR-0029)."""
+        with c.snapshot() if said else nullcontext():
+            sel = history.Selection(when[0], when[1], **allowed(c, who))
+            seen = {"coverage": brief(history.watched(c, sel, reference(c), by_hour(who)))} if said else {}
+            return {**history.choices(c, sel), **seen, **limited(who)}
 
     def said_to(role: str, text: str) -> str:
         """A fixed sentence without the command only an admin could run."""
@@ -1229,28 +1257,36 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 "provenance": {**counts, "mixed": bool(total["real"] and total["simulated"])}, **out}
 
     @app.get("/api/first-run")
-    def first_run(who=Depends(anybody), c: CoreService = Depends(core)):
+    def first_run(said: str | None = Query(None, alias="coverage", pattern="^state$"), who=Depends(anybody),
+                  c: CoreService = Depends(core)):
         """Whether the sensors now reporting are simulated, real or both, and the next step. The dashboard turns
         `state` and `next_step` into fixed texts; a silent sensor is not counted (it may have been replaced). For a
         limited account these are the sensors of its places, and there is no step: `unknown` if some of it cannot be
-        shown, and None for a 0 then."""
-        may = allowed(c, who)
-        status = c.sensor_status(reference(c), **may)  # once: a second call could differ only by a clock tick
-        live = [v for v in status.values() if not v["stale"]]
-        simulated = sum(v["synthetic"] for v in live)
-        known = bool(status)  # sensors that have reported before, all silent now
-        state = (("silent" if known else "empty") if not live else "simulated" if simulated == len(live)
-                 else "real" if not simulated else "mixed")
-        step = {"empty": "start_edge", "silent": "check_edge", "simulated": "enable_real",
-                "mixed": "finish_switching", "real": "none"}[state]
-        counts = c.synthetic_counts(window(c, 24), "", **may)
-        sensors = {"simulated": simulated, "real": len(live) - simulated}
-        if isinstance(may["zones"], Places):
-            step = "none"
-            if may["zones"].missing:
-                state = state if state in ("simulated", "mixed") else "unknown"
-                sensors, counts = ({k: n or None for k, n in of.items()} for of in (sensors, counts))
-        return {"state": state, "next_step": step, "sensors": sensors, "events_24h": counts}
+        shown, and None for a 0 then. `coverage=state`: also `coverage_24h`, what was watched of the time of
+        `events_24h` (ADR-0029)."""
+        with c.snapshot() if said else nullcontext():  # the counts and what was watched of their time
+            may = allowed(c, who)
+            status = c.sensor_status(reference(c), **may)  # once: a second call could differ only by a clock tick
+            live = [v for v in status.values() if not v["stale"]]
+            simulated = sum(v["synthetic"] for v in live)
+            known = bool(status)  # sensors that have reported before, all silent now
+            state = (("silent" if known else "empty") if not live else "simulated" if simulated == len(live)
+                     else "real" if not simulated else "mixed")
+            step = {"empty": "start_edge", "silent": "check_edge", "simulated": "enable_real",
+                    "mixed": "finish_switching", "real": "none"}[state]
+            counts = c.synthetic_counts(window(c, 24), "", **may)
+            sensors = {"simulated": simulated, "real": len(live) - simulated}
+            if isinstance(may["zones"], Places):
+                step = "none"
+                if may["zones"].missing:
+                    state = state if state in ("simulated", "mixed") else "unknown"
+                    sensors, counts = ({k: n or None for k, n in of.items()} for of in (sensors, counts))
+            seen = {}
+            if said:
+                ref = reference(c)
+                seen = {"coverage_24h": brief(coverage(c, parse_ts(window_for(who, c, 1)), ref, ref, Scope(
+                    EVERYTHING, others=True, viewer_zones=may["zones"], hours=by_hour(who))))}
+            return {"state": state, "next_step": step, "sensors": sensors, "events_24h": counts, **seen}
 
     @app.get("/api/setup")
     def setup(tz_override: str | None = Query(None, alias="tz"), who=Depends(admin), c: CoreService = Depends(core)):
@@ -2524,11 +2560,23 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         stale = sum(v["stale"] for v in c.sensor_status(reference(c)).values() if not v["synthetic"])
         lines.append(f"signalweave_sensors_stale {stale}")
         ref = reference(c)
-        times = coverage(c, ref - timedelta(hours=24), ref, ref, Scope(COUNTED, synthetic=False)).times.seconds()
+        cameras_seen = coverage(c, ref - timedelta(hours=24), ref, ref, Scope(COUNTED, synthetic=False))
+        times = cameras_seen.times.seconds()
         lines += ["# HELP signalweave_coverage_seconds Seconds of the last 24 hours in which the real cameras were all "
                   "watched, one was not, or that is not known."]
         lines += [f'signalweave_coverage_seconds{{state="{state}"}} {times[f"{state}_s"]}'
                   for state in ("watched", "not_watched", "unknown")]
+        lines += ["# HELP signalweave_camera_setup_changes Changes of the last 24 hours to the real cameras, "
+                  "their zones and lines, that are on record. Counts before and after one may not compare.",
+                  f"signalweave_camera_setup_changes {len(cameras_seen.changes)}"]
+        of_radios = Scope(RADIO, others=True, known=True, synthetic=False)
+        radios = coverage(c, ref - timedelta(hours=24), ref, ref, of_radios)
+        if radios.sensors:  # absent without a real radio: 24 hours "unknown" would say that one is expected
+            heard = radios.times.seconds()
+            lines += ["# HELP signalweave_radio_coverage_seconds Seconds of the last 24 hours in which the real radios "
+                      "were all listening, one was not, or that is not known."]
+            lines += [f'signalweave_radio_coverage_seconds{{state="{state}"}} {heard[f"{state}_s"]}'
+                      for state in ("watched", "not_watched", "unknown")]
         report = attention_report(c)
         for name, value in (("signalweave_database_reusable_bytes", s["reusable_bytes"]),
                             ("signalweave_storage_free_bytes", s["free_disk_bytes"]),

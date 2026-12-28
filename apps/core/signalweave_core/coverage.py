@@ -112,6 +112,7 @@ class Scope:
     viewer_zones: tuple[tuple[str, str, str], ...] | Places | None = None
     hours: tzinfo | None = None  # what is said of a camera's view only by whole hours of this zone (a viewer: always)
     any_kind: bool = False  # a camera that can tell people, animals or packages watches, also if it can tell no vehicle
+    known: bool = False  # with `others`: not the sensors of which nothing tells whether they send what is counted
 
 
 class Note(NamedTuple):
@@ -956,7 +957,7 @@ class _Reader:
                 continue
             if not families & {"sensor", "audit", "node"} and key not in self.log.refused:  # else it does
                 sends = self._sends(key)
-                if sends is None and families - {"vision"}:  # those that may be a camera are on the list
+                if sends is None and families - {"vision"} and not self.scope.known:  # may be a camera: on the list
                     self.unsure.add(key)
                 elif not sends or not sends & families:
                     continue

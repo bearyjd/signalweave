@@ -570,7 +570,10 @@ the numbers say how many stand.
 (real data, 0 or 1), `signalweave_advisories{node,cause}`, and, only when a baseline exists,
 `signalweave_rf_unusual_bands{node}` (experimental).
 `signalweave_coverage_seconds{state}` (`watched`, `not_watched`, `unknown`; experimental) divides the last 24 hours by whether all real cameras were
-watched. `signalweave_events` counts stored rows: it falls when data expires or is deleted, and says nothing about activity.
+watched. `signalweave_radio_coverage_seconds{state}` (experimental) does the same for the real radios, and is absent while there is none. A radio here is a sensor that sent a radio reading
+or described itself as one: one that only reports its health is left out, though the Radio page lists it.
+`signalweave_camera_setup_changes` (experimental) is how many changes to the real cameras, their zones and lines are on record in those 24 hours, a
+camera's first report, removal and return, and new detector settings among them; changes of radio settings are not in it. `signalweave_events` counts stored rows: it falls when data expires or is deleted, and says nothing about activity.
 Storage: `signalweave_database_used_bytes` (what `SW_DB_WARN_MB` is about), `signalweave_database_bytes` (the file, which
 never shrinks), `signalweave_storage_writable` (0 while `server_storage` stands), `signalweave_storage_free_warn_bytes`
 and, with SQLite only, `signalweave_database_reusable_bytes` and `signalweave_storage_free_bytes`. There is no digest metric, and the digest is not sent. Reading `/metrics` evaluates the needs-attention list like the dashboard does.
