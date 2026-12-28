@@ -799,13 +799,13 @@
 - [ ] The same with real password managers: **none was tried**. The fields say what they are (one's own name, new and present password; "off" for a password that is for somebody else). A manager that ignores "off" could offer to save somebody else's new password as the admin's own.
 - [ ] An account that was given a password and never used can wait for ever. Decide whether a given password ends after some days.
 - [ ] *Sign out everywhere* by an admin needs the audit log. If the disk is full, only `users add NAME` ends the sessions of somebody else.
-- [ ] Accounts limited to places (ADR-0041): alerts and tokens by place when somebody asks. The dialog for the admin and the
-  warning in the zone editor before a given name is used again are built. PostgreSQL: tests exist, see the pull request for what was run.
+- [ ] Accounts limited to places (ADR-0041): tokens and sent alerts by place when somebody asks. The saved alerts in the dashboard
+  (experimental, read only), the dialog for the admin and the warning in the zone editor before a given name is used again are
+  built. PostgreSQL: tests exist, see the pull request for what was run.
 - [ ] Dialog for these accounts: a change that the server finishes later than the page's second look (45 s) shows only when the list is loaded
   again. In the zone editor no detection boxes show if the answer with them always takes longer than the next picture (10 s).
-- [ ] `needs_detector` in `/api/summary` looks at all cameras, also those that show a viewer no zone. To see it: one camera whose `sensor.adapter`
-  says `vehicle_events: false` gives true; add a second one that can tell vehicles and whose zones are masked, and a viewer gets false.
-  An account limited to places is told of its own cameras only.
+- [x] `needs_detector` of a viewer goes by the cameras that show them a zone (`tests/test_place_limits.py`). If none shows one,
+  by all cameras, as before: the server cannot tell a camera without zones from one with every zone masked.
 - [ ] `/api/privacy` names a sensor and its node to a viewer once a consent has an end, also if no zone of it is shown. To see it:
   `POST /api/privacy/consent` for a sensor as admin, then `GET /api/privacy` as viewer. Decide whether that is meant.
 - [x] Losses at a node are shown to operators and admins as the advisory `events_lost` (and `spool_damaged`), with the number, until 7 days after the

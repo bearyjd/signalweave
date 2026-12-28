@@ -6,6 +6,11 @@ them](#send-alerts-by-mail) through a mail server on your network.
 
 **Status: experimental.** What was tried, and what was not, is at the [end](#what-was-tried).
 
+**Sent alerts are for the whole site.** A message or mail holds what a viewer may see of everything the chosen rule matches,
+also if whoever receives it has an account that is [limited to places](DEPLOYMENT.md#accounts-that-see-only-some-places-experimental).
+Such a limit is about what an account sees in the dashboard (experimental): there it gets the saved alerts of its places only,
+read-only. Who receives a sent alert is decided by the address and the recipients that an admin sets.
+
 ## What you need
 - A receiver on your network that takes an HTTP POST: Home Assistant, a self-hosted [ntfy](https://docs.ntfy.sh/install/), Node-RED or
   something of your own.

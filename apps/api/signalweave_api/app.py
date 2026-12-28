@@ -12,7 +12,7 @@ import re
 import sqlite3
 import threading
 import time
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from datetime import date, datetime, timedelta, timezone
 from itertools import chain, repeat
 from pathlib import Path
@@ -1062,17 +1062,20 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """True when every camera of the chosen source is known (by its own description) to emit no vehicle events,
         as with the motion detector: its quiet days are then not data. A node that does not say is not judged. For a
         limited account only the cameras of its zones are asked, and with one that is not shown it is not known.
-        `seen`: the coverage of its visits up to now."""
-        forgotten, own = c.forgotten_nodes(), None
-        if isinstance(zones, Places):
-            if seen is None or seen.unseen(now=True):
-                return False
+        `seen`: the coverage of its visits up to now. A viewer's are those that show them a zone: what a camera
+        with every zone masked can tell is no part of their figures. If none does, all are asked, since a camera
+        without zones and one with every zone masked look the same."""
+        if isinstance(zones, Places) and (seen is None or seen.unseen(now=True)):
+            return False
+        forgotten = c.forgotten_nodes()
+        cams = {key: e["metadata"] for key, e in c.latest_sensor_adapters(synthetic).items()
+                if key[0] not in forgotten and e["metadata"].get("vision_events") is True}
+        if zones is not None:
             lines = line_names(c)
             own = {place[:2] for place in zones if place not in lines}
-        cams = [e["metadata"] for key, e in c.latest_sensor_adapters(synthetic).items()
-                if key[0] not in forgotten and (own is None or key in own)
-                and e["metadata"].get("vision_events") is True]
-        return bool(cams) and not any(m.get("vehicle_events") is not False for m in cams)
+            if isinstance(zones, Places) or own & cams.keys():
+                cams = {key: cams[key] for key in own & cams.keys()}
+        return bool(cams) and not any(m.get("vehicle_events") is not False for m in cams.values())
 
     @app.get("/api/summary")
     def summary(days: int = Query(35, ge=1, le=400), tz_override: str | None = Query(None, alias="tz"),
@@ -1603,9 +1606,19 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     WORD_S = 30.0  # every open page asks for the alerts every 10 seconds, and this reads the audit log
     words: dict = {}  # what the rules need to be watched -> (when, the word)
 
+    def alert_places(c: CoreService, who: dict) -> Places | None:
+        """The places of a limited account that it is shown now; None for any other (ADR-0041)."""
+        return None if who["places"] is EVERYWHERE else allowed(c, who)["zones"]
+
+    def one_state(c: CoreService, who: dict):
+        """For a limited account, which places are shown and what is in them are of one state. Not for the others: the
+        list of problems, which only they may get, can write."""
+        return nullcontext() if who["places"] is EVERYWHERE else c.snapshot()
+
     @app.get("/api/alerts")
-    def alerts(who=Depends(viewer), c: CoreService = Depends(core)):
-        """The saved rules and what matches them now. The open dashboard asks every 10 seconds, on every view."""
+    def alerts(who=Depends(anybody), c: CoreService = Depends(core)):
+        """The saved rules and what matches them now. The open dashboard asks every 10 seconds, on every view. A
+        limited account gets the rules of its places and what was seen there."""
         rules, ref = AlertRules(c), reference(c)
 
         def cameras_now(*scopes: Scope) -> str | None:
@@ -1614,14 +1627,17 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             if held is None:
                 held = words[scopes] = time.monotonic(), rules.cameras_now(ref, *scopes)
             return held[1]
-        return rules.current(ref, tz, **alert_view(who), cameras_now=cameras_now)
+        with one_state(c, who):
+            return rules.current(ref, tz, **alert_view(who), places=alert_places(c, who), cameras_now=cameras_now)
 
     @app.get("/api/alerts/history")
-    def alerts_history(days: int = Query(7, ge=1, le=90), who=Depends(event_reader), c: CoreService = Depends(core)):
+    def alerts_history(days: int = Query(7, ge=1, le=90), who=Depends(history_reader),
+                       c: CoreService = Depends(core)):
         """What the rules match in the stored data of the last `days` days of the site, today included."""
         ref = reference(c)
         since = local_midnight(ref.astimezone(tz).date() - timedelta(days - 1), tz)
-        return AlertRules(c).past(since, ref, tz, **alert_view(who))
+        with one_state(c, who):
+            return AlertRules(c).past(since, ref, tz, **alert_view(who), places=alert_places(c, who))
 
     @app.get("/api/alerts/choices")
     def alerts_choices(who=Depends(operator), c: CoreService = Depends(core)):

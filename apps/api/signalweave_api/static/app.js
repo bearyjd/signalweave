@@ -865,8 +865,11 @@ async function refreshPlaces() {
     const now = await api("/api/me");
     if (mine !== session || n !== frGen) return;
     if (now.name !== me.name || !now.places) return location.reload();  // somebody signed in in another tab
+    const had = JSON.stringify(me.places);
     me.places = now.places;
     drawPlaces();
+    // a zone may be masked now: what the alert history says of it goes as well
+    if (had !== JSON.stringify(me.places) && $("#alertbox").open) loadAlertPast().catch(unlessSignedOut);
     const fr = await api("/api/first-run");
     if (mine !== session || n !== frGen) return;
     drawFirstRun(fr);
@@ -2071,11 +2074,14 @@ function signedIn(user) {
   document.querySelectorAll("#tabs button").forEach((b) => { b.hidden = !views().includes(b.textContent); });
   document.querySelectorAll(".viewersread").forEach((n) => { n.hidden = user.role !== "viewer"; n.textContent = user.places ? PLACES_READ : VIEWERS_READ; });
   document.querySelectorAll(".wholesite").forEach((n) => { n.hidden = !!user.places; });
+  document.querySelectorAll(".placesonly").forEach((n) => { n.hidden = !user.places; });
+  // the saved alerts are in the card of the list of problems, which an account limited to places does not have
+  $(user.places ? "#placealerts" : "#attentioncard").append($("#alertbox"));
   $("#reportof").textContent = user.places ? "all your places together" : "the whole site";
   startSignIn(user);
   codeFields(user.second_step);
   arrive();
-  if (!user.places) startAlerts();
+  startAlerts();
 }
 
 $("#tabs").append(...Object.keys(TABS).map((name) => { const b = el("button", name); b.type = "button"; b.onclick = () => go(name); return b; }));

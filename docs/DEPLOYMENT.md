@@ -685,7 +685,13 @@ Steps 3 to 5 need the dashboard. If somebody keeps you out with wrong tries, let
 
 ## Accounts that see only some places (experimental)
 A viewer can be limited to the zones and lines that you give it (ADR-0041). It then has Overview, Activity with the report, and History, all made only of what was seen in these places, and its own sign-in. It has
-nothing else: no alerts, list of problems, sensors, radio, weather, picture or export.
+nothing else: no list of problems, sensors, radio, weather, picture or export.
+
+It also has the [saved alerts](PI-OPERATIONS.md#saved-alerts) of its places, as banners and as alert history, and cannot change them (experimental). It is shown the rules
+about what a camera or a contact reports, anywhere or in one of its places, with the matches there alone, and the quiet hours.
+It is shown no rule about system problems or enrolled devices. Rules are made by operators for the whole site: the hours, days
+and kind of a rule "anywhere" are shown to it too. **Alerts that are sent to an address or by mail are not limited**
+([ALERTS.md](ALERTS.md)): do not give such an address or mailbox to somebody who is to see only some places.
 
 An admin does it in the dashboard: **Admin, Sign-in and accounts, Places...** beside a viewer. The window lists the zones and lines by camera, with those that the account has and that are not there now, and says how many were given to nobody. *Tick all of
 this camera* gives those of now: a zone drawn later is not among them. It asks for your password, and a code if you have a second step. If another admin changed the account since you opened the window, nothing is written and you are told to look again.

@@ -4362,6 +4362,15 @@ def limited_account(page, tab) -> None:
           and theirs.locator("#tabs button:visible").all_inner_texts() == ["Overview", "Activity", "History"]
           and theirs.request.get(URL + "/api/sensors").status == 403 and not errors, (zones, errors))
 
+    theirs.click("#tabs button:text-is('Overview')")
+    theirs.click("#placealerts #alertbox > summary")
+    expect(theirs.locator("#alertpastnote")).not_to_have_text("Loading…")
+    check("places: it has the saved alerts, and nothing to change or send them with",
+          theirs.locator("#alertbox").is_visible() and theirs.locator("#attentioncard").is_hidden()
+          and theirs.locator("#alertadd, #alertquiet, #delivery, #mail, #alertlist button").locator("visible=true")
+          .count() == 0 and "could not" not in theirs.inner_text("#alertbox") and not errors,
+          (theirs.inner_text("#alertbox"), errors))
+
     redrawn(page, tab, node, sensor, zone)
 
     open_window()
