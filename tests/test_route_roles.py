@@ -61,6 +61,7 @@ ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/sensors"): "viewer",
     ("GET", "/api/presence"): "operator",
     ("GET", "/api/timeline"): "operator",
+    ("GET", "/api/unrecognized"): "operator",
     ("GET", "/api/adapters"): "operator",
     ("GET", "/api/sensor-options"): "operator",
     ("GET", "/api/nodes"): "operator",
