@@ -628,6 +628,7 @@ class CoreService:
         self._heard_again(d["node_id"], now, settle=True)  # again: a forget may have landed since the first look
         if removed:
             self.audit(now, "presence.withdrawn", {"node": d["node_id"], "removed": removed})
+            workfiles.clear(workfiles.parent_of(self.db_path))
             self._truncate_wal()
         if d["event_type"] == "node.command":  # also on redelivery: closing is idempotent, and a crash between
             self._command_result(d, now)      # the insert above and this line must not leave it pending

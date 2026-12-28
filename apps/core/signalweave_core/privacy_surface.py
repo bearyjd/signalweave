@@ -15,7 +15,7 @@ from signalweave_events import format_ts, parse_ts
 from signalweave_events.privacy import NAME, ZONE, redact
 from signalweave_sdk import seconds_since
 
-from . import countcheck
+from . import countcheck, workfiles
 from .coverage import CROSSED
 from .service import DEFAULT_RETENTION, OPERATING_TYPES, REPLACED, STOP_ACTOR, TooManyCommands, sort_key
 
@@ -542,4 +542,5 @@ def forget(c, now: datetime, actor: str, *, expect: int, since: str | None = Non
                                                 **({"views_only": True} if views_only else {}),
                                                 **({"crossings_only": True} if crossings_only else {})})
     c._truncate_wal_after_delete()
+    workfiles.clear(workfiles.parent_of(c.db_path))  # copies of what may just have been forgotten
     return n

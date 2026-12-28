@@ -105,7 +105,7 @@ name to the certificates (repeatable; the LAN address is always included); `--bi
   The audit records in it are those about the data and the sensors, without sign-ins, account names or addresses. It can show where a node
   was, if one sends its position, and when somebody was at home. In a container `--attach` and `--out` are paths inside it: copy attachments
   into `/data` first (readable by uid 10001), write `--out /data/bundle.zip`, copy that out and delete it there, since no deletion or retention
-  reaches it. A bundle is refused if it would leave the disk under 256 MB free. The checksums show that a file was not changed after the bundle was made, not that it is true. One is built at a time.
+  reaches it. A bundle is refused while the disk is nearly full (under 256 MB free, plus room for attached files). The checksums show that a file was not changed after the bundle was made, not that it is true. One is built at a time.
 - An export made from the dashboard begins with rows that say when nobody was watching, unless you untick the box beside the buttons. They are
   no events: their type begins with `coverage.` and their `data` column says `coverage`. Leave them out before you count rows. `coverage.summary` has
   the period, the filters and the seconds watched, not watched and not known; there is one `coverage.gap` for each gap and sensor, and one

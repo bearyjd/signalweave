@@ -13,7 +13,7 @@ from signalweave_core.workfiles import WorkFolder
 from signalweave_events import format_ts, make_event
 from test_event_history import client
 
-NOW = datetime.now(timezone.utc).replace(microsecond=0)
+NOW = datetime(2026, 1, 5, 12, tzinfo=timezone.utc)  # fixed: nothing here depends on today
 DAY = (NOW - timedelta(days=2)).date().isoformat()
 AT = datetime.fromisoformat(f"{DAY}T12:00:00+00:00")
 

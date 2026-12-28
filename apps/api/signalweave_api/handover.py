@@ -31,8 +31,9 @@ from .exporting import as_csv, coverage_rows
 MIN_FREE = 256 * 1_000_000  # left on the disk of the database, so that core can go on storing
 # Audit records that say what became of the data and of the sensors. Sign-ins, accounts, tokens and alert receivers
 # are not about that, and hold names and addresses of people.
-AUDITED = ("data.", "retention.", "sensor.setup", "node.conflict", "node.forgotten", "node.restored",
-           "node.returned", "audit.pruned")
+AUDITED = ("data.", "retention.", "privacy.", "presence.withdrawn", "consent.", "restore.", "sensor.setup",
+           "camera.removed", "node.command", "node.conflict", "node.forgotten", "node.restored", "node.returned",
+           "audit.pruned")
 PERSONAL = ("by", "from", "host", "receiver")
 
 README = """\
@@ -126,6 +127,8 @@ def build(c: CoreService, folder: Path, since: str, until: str, *, tz: tzinfo, n
     """(the zip in `folder`, what to write in the audit log). `still_allowed` is called between batches and raises
     to stop. Raises `history.EventsDeleted` if events were deleted while they were read."""
     extra = _attachments(attach)
+    if shutil.disk_usage(folder).free < MIN_FREE + 2 * sum(path.stat().st_size for _, path in extra):
+        raise HandoverError("not enough free disk for the attached files")
     files = folder / "files"
     files.mkdir()
     sel = history.Selection(since, until)
