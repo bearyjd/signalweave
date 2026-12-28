@@ -209,7 +209,7 @@ def test_watch_tries_its_last_round_again_and_keeps_a_waiting_row(site):
     def sleep(seconds):
         now[0] += seconds
         waits.append(seconds)
-        site.down = len(waits) < 3 and seconds > 2
+        site.down = len(waits) < 4  # the closing round fails twice
 
     out = site.script.watch(site.link(), 10, interval_s=10, settle_s=0, gap_s=7200, sleep=sleep,
                             clock=lambda: now[0])
