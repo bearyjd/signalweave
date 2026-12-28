@@ -16,6 +16,7 @@ from signalweave_analytics import arrivals_by_day, baseline_drift, local_midnigh
 from signalweave_events import format_ts
 
 from .advisories import cert_items, disk_warn_bytes, drift_item, standing
+from .alertrules import NOW
 from .arrivals import COUNTED, arrivals
 from .attention import Attention
 from .attention import reference as attention_reference
@@ -83,11 +84,14 @@ def messages(core: CoreService, now: datetime, tz: ZoneInfo) -> list[tuple[str, 
         evs = core.events(prefix="vision.vehicle.", since=format_ts(now - timedelta(days=2)),
                           synthetic=False)  # simulated visits must not drive automations
         watched = coverage(core, local_midnight(today, tz), now, now, Scope(COUNTED, synthetic=False)).times
+        present = core.vehicles_present(now, synthetic=False)
+        watching = coverage(core, now - NOW, now, now, Scope(COUNTED, synthetic=False)).state_now
     arrived = arrivals_by_day([e for e in evs if local_time(e, tz).date() == today], tz).get(today.isoformat(), 0)
     values = {
         "arrivals_today": arrived if arrived or watched.some else NOT_KNOWN,  # nobody watched: a 0 would be a claim
         "arrivals_coverage": watched.state,
-        "vehicles_present": core.vehicles_present(now, synthetic=False),
+        # a camera that does not watch now is no reason to say 0 (a fault that is over does not count)
+        "vehicles_present": present if present or watching == "watched" else NOT_KNOWN,
         # simulated sensors are not real ones that went quiet
         "silent_sensors": sum(s["stale"] for s in core.sensor_status(now).values() if not s["synthetic"]),
         "data_source": data_source(core, now),

@@ -25,7 +25,7 @@ UTC = timezone.utc
 DAY = 24
 TIMES = ("state", "length_s", "watched_s", "not_watched_s", "unknown_s", "some_s")
 ROW_KEYS = {"period", "starts", "ends", "timezone", "ended", "area", "zone", "data", *COUNTS, *TIMES, "reasons",
-            "setup_changes", "may_change", "figures", "view_notes"}
+            "setup_changes", "may_change", "figures", "view_notes", "node_losses"}
 
 
 @pytest.fixture
@@ -724,11 +724,12 @@ def test_the_file_has_words_empty_cells_and_no_formula(site):
     site.look(2 * DAY)
     rows = ask(site, 0, 2, 2 * DAY + 1)
     text = report_csv(rows, "2026-12-03T01:00:00Z")
-    assert text.splitlines()[0] == ",".join(REPORT_COLUMNS)
+    assert text.splitlines()[0] == ",".join((*REPORT_COLUMNS, "node_losses"))
     first, *_, last = parsed(text)
     assert (first["vehicles"], first["reasons"], first["ended"], first["zone"]) == ("0", "failed;not_heard", "yes", "")
     assert (last["vehicles"], last["people"], last["zone"], last["may_change"]) == ("", "", "Drive", "yes")
-    assert first["made_utc"] == "2026-12-03T01:00:00Z" and set(ROW_KEYS) | {"made_utc"} == set(REPORT_COLUMNS)
+    assert first["made_utc"] == "2026-12-03T01:00:00Z"
+    assert set(ROW_KEYS) | {"made_utc"} == {*REPORT_COLUMNS, "node_losses"}
     bad = parsed(report_csv([{**rows[0], "zone": "=1+1", "timezone": "@x", "reasons": ["-a", "b"]}], "x"))[0]
     assert (bad["zone"], bad["timezone"], bad["reasons"]) == ("'=1+1", "'@x", "'-a;b")
 

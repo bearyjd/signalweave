@@ -265,7 +265,7 @@ def test_the_report_has_rows_for_lines_and_leaves_the_others_as_they_were(site):
     assert [{k: v for k, v in row.items() if k != "made_utc"} for row in rows if row["area"] != "line"] == old
     assert old and all(row[column] == "" for row in old for column in LINE_COLUMNS)
     line, = (row for row in rows if row["area"] == "line")
-    assert tuple(line) == REPORT_COLUMNS + LINE_COLUMNS and line["zone"] == "Gate"
+    assert tuple(line) == (*REPORT_COLUMNS, *LINE_COLUMNS, "node_losses") and line["zone"] == "Gate"
     assert [line[k] for k in ("vehicles", "people", "animals", "packages")] == [""] * 4
     assert [line[k] for k in LINE_COLUMNS] == ["2", "0", "0", "1", "0", "0"]
     assert float(line["some_s"]) > 0 and line["figures"] == "all"
@@ -280,7 +280,7 @@ def test_a_report_without_a_line_is_as_it_was(tmp_path):
         s.status(3)
         cameras.update(s.core, s.now)
         text = s.client("operator").get(f"/api/report?since={s.now:%Y-%m-%d}&until={s.ago(days=-1):%Y-%m-%d}").text
-        assert text.splitlines()[0].lstrip("\ufeff").split(",") == list(REPORT_COLUMNS)
+        assert text.splitlines()[0].lstrip("\ufeff").split(",") == [*REPORT_COLUMNS, "node_losses"]
     finally:
         s.core.close()
 
