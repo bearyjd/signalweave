@@ -110,7 +110,7 @@ function drawServer(s) {
     if (wait) p.append(el("span", wait, "muted")); else if (button && !busy) p.append(button);
     box.append(p);
   };
-  if (!h.offer) box.append(serverCommand("No other version is prepared. On the server, in its folder, after git pull:", `python3 scripts/server_upkeep.py prepare${serverFlags(h)}`));
+  if (!h.offer) box.append(serverCommand("No other version is prepared. On the server, in its folder, after git pull (a server from a bundle: move the folder as docs/INSTALL.md shows, then add --bundle and the bundle's folder):", `python3 scripts/server_upkeep.py prepare${serverFlags(h)}`));
   else if (h.offer.why) row(`Version ${h.offer.version} was prepared, but ${SERVER_WHY[h.offer.why]}.`);
   else row(`Version ${h.offer.version} is prepared.`, serverButton(`Switch to ${h.offer.version}`, "upgrade", h.offer.id, `Switch the server to ${h.offer.version}?`,
     `It runs ${s.version} now. A backup is made first. ${SERVER_STOPS} If the new version does not work, the server goes back by itself.`, "Switch"), later("change"));

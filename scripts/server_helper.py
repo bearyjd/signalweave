@@ -194,6 +194,11 @@ class Mending(up.Upkeep):
             self.refuse("data", "The version before cannot use the data as it is now.")
         return super().prepare(target, aside, old, name)
 
+    def have_prepared_broker(self, name, ident):
+        if self.image_id(name) != ident:
+            self.refuse("broker_gone", f"The broker {name} is not here, or is another one.")
+        super().have_prepared_broker(name, ident)
+
     def protected(self, question: str, old: str) -> None:
         """Whoever has a stolen password could want to go back to a version that asks for no code."""
         code, text = self.box(old, "python", "-c", question, mounts=[(self.volume, "/data", "ro")])
@@ -832,6 +837,8 @@ class Helper:
         why = "changed" if self.along_now() != ready.get("along") else \
             "other_version" if runs != {ready.get("from")} else \
             "image_gone" if self.eyes.image_id(str(ready.get("image"))) != ready.get("image_id") else \
+            "broker_gone" if ready.get("broker") and self.eyes.image_id(str(ready["broker"])) != ready.get(
+                "broker_id") else \
             self.idle(found) or ("full" if backups_of(self.to, self.project) >= MAX_BACKUPS else None)
         return ready | {"version": shown(ready.get("version")), "why": why}
 
@@ -914,6 +921,7 @@ class Helper:
             return
         if action == "upgrade":
             doing |= {k: ready[k] for k in ("image", "image_id", "from", "along")}
+            doing["after"] = ready.get("after") or ready["along"]  # a bundle's switch also changes the settings
         elif action == "back":
             doing |= {"backup": back["backup"], "from": back["image_id"], "image_id": back["from"],
                       "along": back["along"]}
@@ -965,7 +973,8 @@ class Helper:
         if result == "done" and action == "upgrade":
             if not (Path(backup) / up.MANIFEST).is_file():
                 backup = backup_of(self.to, self.project, doing)
-            self.mem["upgrade"] = {"id": doing["id"], "at": now, "backup": backup, "along": doing["along"],
+            self.mem["upgrade"] = {"id": doing["id"], "at": now, "backup": backup,
+                                   "along": doing.get("after") or doing["along"],
                                    "version": shown(self.eyes.image_version(doing["from"])),
                                    "from": doing["from"], "image_id": doing["image_id"]}
         elif result == "done" and action == "back":

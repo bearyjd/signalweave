@@ -8,14 +8,22 @@ import os
 import re
 import shutil
 import signal
+import sys
 import tarfile
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from test_offline_bundle import folder, git, listed_again, ob, sha  # noqa: F401 - a fixture
-from test_offline_server import BROKER, DIGEST, PINNED, archive, config, make, maker  # noqa: F401 - a fixture
-from test_server_upkeep import OLD, Podman, Quick, backups, cli, installed, ready, running, su  # noqa: F401
+
+sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).resolve().parents[1] / "scripts")]
+import server_helper as sh  # noqa: E402
+from signalweave_core import CoreService  # noqa: E402
+from test_offline_bundle import folder, git, listed_again, ob, sha  # noqa: E402, F401 - a fixture
+from test_offline_server import BROKER, DIGEST, PINNED, archive, config, make, maker  # noqa: E402, F401 - a fixture
+from test_server_helper import Machine, log, turns  # noqa: E402
+from test_server_helper import cli as helper_cli  # noqa: E402
+from test_server_requests import ONE, TWO, ask, last, said  # noqa: E402
+from test_server_upkeep import OLD, Podman, Quick, backups, cli, installed, ready, running, su  # noqa: E402, F401
 
 si = su.si
 pytestmark = pytest.mark.sqlite_only(reason="commands on files, images and SQLite backups; PostgreSQL is refused")
@@ -156,6 +164,10 @@ def is_at(h, state):
     ids = [h.images[n][0] for n in runs(h)]
     assert ids == [h.images[h.ident(state[k] or was)][0] for k, was in (("SW_IMAGE", OLD), ("SW_BROKER_IMAGE", PINNED))]
     return True
+
+
+def prepared(h):
+    return su.kept(su.state_dir(h, "signalweave") / su.PREPARED)
 
 
 def look(h):
@@ -1419,3 +1431,90 @@ def test_a_signal_at_any_step_of_a_restore_from_a_bundle(case, ready, tmp_path):
 def is_running_new(h, case):
     return settings(h, "new.env") == case.new and running(h) and [
         h.images[n][0] for n in runs(h)] == list(case.bundle.images)
+
+
+# ---------------------------------------------------------------- prepare --bundle, and the switch from the dashboard
+
+class LocalMachine(Local, Machine):
+    """The same server, with a helper on it."""
+
+
+def test_prepare_from_a_bundle_and_the_switch_with_upgrade_image(h, case):
+    before = look(h)
+    code, text = cli(h, "prepare", "--bundle", case.bundle.path)
+    assert code == 0 and look(h) == before and not {"build", "pull", "stop", "podman-compose"} & did(h), text
+    note = prepared(h)
+    assert note["image"] == case.new["SW_IMAGE"] and note["broker"] == case.new["SW_BROKER_IMAGE"]
+    assert note["broker_id"] == h.images[note["broker"]][0] and note["after"] != note["along"]
+    h.argv.clear()
+    code, text = cli(h, "upgrade", "--image", note["image"])
+    assert code == 0 and is_at(h, case.new) and not {"build", "pull", "load"} & did(h), text
+    [made] = backups(h)
+    code, text = cli(h, "rollback", made)
+    assert code == 0 and is_at(h, case.old), text
+
+
+@pytest.mark.parametrize("wrong", ["broker gone", "server image replaced", "settings changed"])
+def test_a_prepared_bundle_that_is_not_as_it_was_stops_nothing(h, case, wrong):
+    assert cli(h, "prepare", "--bundle", case.bundle.path)[0] == 0
+    if wrong == "broker gone":
+        del h.images[case.new["SW_BROKER_IMAGE"]]
+    elif wrong == "server image replaced":
+        h.images[case.new["SW_IMAGE"]] = ("9" * 64, *h.images[case.new["SW_IMAGE"]][1:])
+    else:
+        with open(h.tmp / "signalweave.env", "a") as f:
+            f.write("SW_EXTRA=1\n")
+    before = look(h)
+    code, text = cli(h, "upgrade", "--image", case.new["SW_IMAGE"])
+    assert code == 1 and "prepare --bundle" in text and look(h) == before and "Nothing was changed" in text, text
+
+
+def test_prepare_from_a_bundle_needs_no_room_for_a_backup(h, case):
+    """It makes none, and the disk of this folder need not be the one that the backups go to."""
+    h.free_bytes = lambda path: 0 if Path(path).is_relative_to(case.root) else 1 << 40
+    code, text = cli(h, "prepare", "--bundle", case.bundle.path)
+    assert code == 0 and prepared(h)["image"] == case.new["SW_IMAGE"], text
+
+
+@pytest.fixture
+def helped(case, tmp_path, installed, monkeypatch):  # noqa: F811
+    place = tmp_path / "here"
+    shutil.copytree(installed, place)
+    h = placed(LocalMachine(place), case, place, place / "secrets")
+    h.text = ""
+    monkeypatch.setitem(sh.Careful.__init__.__kwdefaults__, "root", case.root)
+    monkeypatch.setattr(sh, "ROOT", case.root)
+    monkeypatch.setattr(sh, "LOADED", sh.code_here())
+    CoreService(str(h.volume / "core.db")).close()
+    h.free_bytes = lambda path: 1 << 40
+    code, text = helper_cli(h, "install", "--updates", "--to", h.tmp / "backups")
+    assert code == 0, text
+    return h
+
+
+def test_the_dashboard_switches_to_what_was_prepared_from_a_bundle_and_back(helped, case):
+    h = helped
+    assert cli(h, "prepare", "--bundle", case.bundle.path)[0] == 0
+    note = prepared(h)
+    h.argv.clear()
+    ask(h, "upgrade", note["offer"])
+    one = turns(h, 3)
+    assert last(h) == ("done", None) and is_at(h, case.new), log(h)
+    assert not {"build", "pull", "load"} & did(h)
+    back = said(h)["helper"]["back"]
+    assert back["id"] == ONE and back["why"] is None, "the settings that the switch wrote are no change"
+    h.clock += 3600
+    ask(h, "back", ONE, TWO)
+    turns(h, 3, one)
+    assert last(h) == ("done", None) and is_at(h, case.old), log(h)
+    assert said(h)["helper"]["offer"] == {"id": note["offer"], "version": note["version"], "why": None}
+
+
+def test_the_dashboard_does_not_offer_a_bundle_whose_broker_is_gone(helped, case):
+    h = helped
+    assert cli(h, "prepare", "--bundle", case.bundle.path)[0] == 0
+    del h.images[case.new["SW_BROKER_IMAGE"]]
+    before = look(h)
+    ask(h, "upgrade", prepared(h)["offer"])
+    turns(h, 3)
+    assert last(h) == ("refused", "broker_gone") and look(h) == before, log(h)

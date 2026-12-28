@@ -947,7 +947,8 @@
   one, the way back, the power cut at steps of an upgrade, a restart of the unit while the server runs.
 - [ ] **Before anybody relies on the helper**: the same on a real computer, with a real reboot and a real power cut. A clock that is wrong at boot was tried with stand-ins only.
 - [ ] The helper does not wait for a podman-compose that goes on after its command was killed. With one that takes longer than the 30 seconds until the unit starts again, two could work at once.
-- [ ] The helper for a server from a bundle that runs without internet: `prepare --bundle`.
+- [x] The helper for a server from a bundle that runs without internet: `prepare --bundle` (experimental; `tests/test_offline_upgrade.py`, podman simulated).
+- [ ] The same with real podman: `tests/offline_smoke.sh` and `tests/server_helper_smoke.sh` do not take this way yet, and no power cut during such a switch was run.
 - [ ] Say in "Needs attention" when the helper waits for a person, or when 8 backups are there. Today only the card says it.
 - [x] Found and fixed in two outside reviews: `recover` passed a cut-off end of the `-wal` file as an ordinary unfinished write. Any frame after the last
   commit is `INCOMPLETE` now, unless the `-shm` file shows that it was never committed. That file also shows a transaction that is missing as a whole.
