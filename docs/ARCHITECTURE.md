@@ -2645,7 +2645,7 @@ so. A server older than this refuses `rf.sweep`.
 
 **Decision.**
 1. The presence sensor, when `report_unrecognized` is set, counts in each reading of its neighbour table what is not enrolled, and sends
-   `presence.unrecognized` with `present` and `count` of that reading, on a change and every 5 minutes; "none" only `away_after_s` after the
+   `presence.unrecognized` with `present` and `count` of that reading, at once when it rises and otherwise every 5 minutes; "none" only `away_after_s` after the
    last one was found.
    It holds no address and no hash of one between readings. It says "none" only after watching and only while something enrolled is seen.
 2. These are ordinary events with `standard` retention, read by operators and admins, deleted and exported like other events, and never

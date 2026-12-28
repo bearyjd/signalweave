@@ -1074,14 +1074,14 @@ shows where the node was then (ADR-0048). Tried with made-up tables only.
 2. Add `report_unrecognized = true` to the `[[adapter]]` block of the presence sensor and restart the node.
 3. For positions, the node's GPS has to send them (`position = true` in its block; off by default on new nodes) and have a fix. The store then
    holds where the node was.
-4. Operators and admins (and an access token with the operator's view, through the events) read it. It is on **Timeline**, under Unrecognized devices: a table of times, and a map of the node's positions with no streets
+4. Operators and admins (and an access token with the operator's view and single events, through the events) read it. It is on **Timeline**, under Unrecognized devices: a table of times, and a map of the node's positions with no streets
    (nothing is fetched from outside). The records are ordinary events: kept as long as standard data, deleted and exported with the rest, and
    in a handover bundle.
 
 **What it misses.** The node only knows devices that have exchanged something with it: one that joined the network and never talked to the node
 is not noticed, and the node does not go looking. A connected device that goes quiet (a sleeping phone) stops being counted within minutes, so
 one visit can show as several times: a gap or a "To" does not show that it left. "To" is the last time a number was sent, at most 5 minutes
-before the last sighting. Devices that are only nearby, or on another network, are not seen at all, so a node that is
+before the last sighting. A number that went down is also sent up to 5 minutes late. Devices that are only nearby, or on another network, are not seen at all, so a node that is
 away from a network with others on it records nothing. It does not tell devices apart: two times are not known to be the same device. Phones
 that use a new address count like any other.
 

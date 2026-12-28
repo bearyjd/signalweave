@@ -199,7 +199,9 @@ class PresenceAdapter(SensorAdapter):
             quiet = (seconds_since(now, self._started) > away_after
                      and (self._unknown_at is None or seconds_since(now, self._unknown_at) > away_after)
                      and any(seconds_since(now, seen) <= away_after for seen in self._seen.values()))
-            due = said is None or said[0] != n or not 0 <= (now - said[1]).total_seconds() < 300
+            # a rise and a change to "none" at once; a number that only went down waits for the next repeat
+            due = (said is None or n > said[0] or (n == 0 and said[0] > 0)
+                   or not 0 <= (now - said[1]).total_seconds() < 300)
             if (n or quiet) and due:
                 self._unknown_said = (n, now)
                 events.append(make_event(

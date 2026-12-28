@@ -17,14 +17,22 @@ NEAR = timedelta(minutes=2)     # a position measured farther from the time than
 STRETCHES, POINTS = 500, 2000   # the newest of each that are given
 
 
-def _fixes(core: CoreService, since: str) -> dict[tuple, list]:
-    """(node, simulated) -> its own positions of the period, in time order."""
+def _fixes(core: CoreService, times: list[datetime]) -> dict[tuple, list]:
+    """(node, simulated) -> its own positions near the given times, in time order. Only those are read: a month of a
+    GPS is far more than is needed, and most times there is nothing to place."""
+    windows: list[list[datetime]] = []
+    for at in sorted(times):
+        if windows and at - NEAR <= windows[-1][1]:
+            windows[-1][1] = at + NEAR
+        else:
+            windows.append([at - NEAR, at + NEAR])
     out: dict[tuple, list] = {}
-    for e in core.events("gps.fix", since=since):
-        m = e["metadata"]
-        if m.get("fix") in ("2d", "3d") and "lat" in m and "lon" in m:
-            key = (e["node_id"], bool(e["provenance"].get("synthetic")))
-            out.setdefault(key, []).append((parse_ts(e["timestamp"]), m["lat"], m["lon"]))
+    for start, end in windows:
+        for e in core.events("gps.fix", since=format_ts(start), until=format_ts(end + timedelta(seconds=1))):
+            m = e["metadata"]
+            if m.get("fix") in ("2d", "3d") and "lat" in m and "lon" in m:
+                key = (e["node_id"], bool(e["provenance"].get("synthetic")))
+                out.setdefault(key, []).append((parse_ts(e["timestamp"]), m["lat"], m["lon"]))
     for found in out.values():
         found.sort()
     return out
@@ -42,8 +50,8 @@ def sightings(core: CoreService, now: datetime, hours: int) -> dict:
     node's position is known for."""
     gone, stretches, points, open_ = core.forgotten_nodes(), [], [], {}
     with core.snapshot():
-        fixes = _fixes(core, format_ts(now - timedelta(hours=hours) - NEAR))
         said = core.events("presence.unrecognized", since=format_ts(now - timedelta(hours=hours)))  # all of the period
+        fixes = _fixes(core, [parse_ts(e["timestamp"]) for e in said if e["metadata"]["present"]])
         for e in sorted(said, key=lambda e: parse_ts(e["timestamp"])):
             node, at, m = e["node_id"], parse_ts(e["timestamp"]), e["metadata"]
             if node in gone:

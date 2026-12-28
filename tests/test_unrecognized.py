@@ -69,6 +69,15 @@ def test_strangers_are_counted_with_nothing_about_them_and_are_not_touched(node)
     assert answers(run(a, 600, 900))[0] == (False, 0)
 
 
+def test_a_number_that_goes_up_and_down_is_not_one_event_a_reading(node):
+    make, table, _ = node
+    a, events = make(), []
+    for n in range(0, 900, 30):
+        table.write_text(line(PHONE) + line(STRANGER) + (line(OTHER) if n % 60 else ""))
+        events += a.poll(T0 + timedelta(seconds=n))
+    assert len(answers(events)) <= 8 and (True, 2) in answers(events)
+
+
 def test_a_persons_ref_does_not_turn_into_own_equipment(tmp_path):
     store = Enrollments(str(tmp_path / "e.json"))
     store.add("phone", PHONE, "me")
