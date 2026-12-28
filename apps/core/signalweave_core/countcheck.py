@@ -2,7 +2,8 @@
 way, and core compares the taps with what the camera counted: hits, misses and false counts for that camera, that zone
 or line and that time.
 
-A check of a line has `way`, "in" or "out", and the name of the line stands where that of the zone would. Only the
+A check of a line has `line`, its name, and `way`, "in" or "out", and no `zone`: so a server from before this cannot
+read the record and deletes it, instead of taking the line's name for that of a zone. Only the
 passages that way are its counts: one the other way is neither a hit nor a false count, so a passage that the camera
 counted the wrong way round is a miss. Each passage counts, as in the site's totals: none carries a track number.
 
@@ -130,6 +131,11 @@ def _ended(check: dict[str, Any], now: datetime) -> datetime | None:
     return min(contact, started + timedelta(seconds=MAX_SECONDS))
 
 
+def _name(check: dict[str, Any]) -> str:
+    """The name of its line, or of its zone."""
+    return check["line"] if "way" in check else check["zone"]
+
+
 def _sound(check: Any) -> bool:
     """One record as this version writes it. Any other is as good as none, and goes at the next look, taps and all: it
     must not keep the others from their result or from their end."""
@@ -138,7 +144,8 @@ def _sound(check: Any) -> bool:
             parse_ts(check[key]) - TRACK_BACK, parse_ts(check[key]) + TRACK_BACK
         if check["ended"] is not None:
             parse_ts(check["ended"]) + TRACK_BACK
-        if not (all(isinstance(check[key], str) for key in ("id", "node", "sensor", "zone", "by"))
+        if not (all(isinstance(check[key], str) for key in (
+            "id", "node", "sensor", "line" if "way" in check else "zone", "by"))
                 and check["kind"] in (LINE_KINDS if "way" in check else KINDS)
                 and check.get("way", "in") in WAYS and isinstance(check["simulated"], bool)):
             return False
@@ -177,7 +184,7 @@ def drop(core: Any, *, since: str | None = None, until: str | None = None, senso
         first = parse_ts(c["started"]) - timedelta(seconds=BEFORE_S)
         last = parse_ts(c["ended"]) + timedelta(seconds=AFTER_S) if c["ended"] else None
         return (not (until and parse_ts(until) <= first) and not (since and last and last < parse_ts(since))
-                and sensor in (None, c["sensor"]) and zone in (None, c["zone"])
+                and sensor in (None, c["sensor"]) and zone in (None, _name(c))
                 and any(t.startswith(prefix) for t in _types(c)) and (c["simulated"] or not simulated_only))
 
     _keep(core, lambda c: not reached(c))
@@ -221,17 +228,19 @@ class CountChecks:
     # -- while it runs -----------------------------------------------------------------------------------
     def start(self, node: str, sensor: str, zone: str, kind: str, now: datetime, actor: str,
               way: str | None = None) -> dict[str, str]:
-        """With `way`, `zone` is the name of a line. `contact`: the last time the page and core agreed on. `seen`: the
+        """With `way`, `zone` is the name of a line, stored as `line`.
+        `contact`: the last time the page and core agreed on. `seen`: the
         latest time that core's clock is known to have shown. `taps`: number -> milliseconds since the start, or None
         once undone, so that a request that comes late cannot bring it back."""
-        check = {"id": secrets.token_hex(6), "node": node, "sensor": sensor, "zone": zone, "kind": kind, "by": actor,
-                 "simulated": _simulated(self.core, node, sensor), "started": format_ts(now), "contact": format_ts(now),
+        check = {"id": secrets.token_hex(6), "node": node, "sensor": sensor, "line" if way else "zone": zone,
+                 "kind": kind, "by": actor, "simulated": _simulated(self.core, node, sensor),
+                 "started": format_ts(now), "contact": format_ts(now),
                  "seen": format_ts(now), "ended": None, "taps": {}, **({"way": way} if way else {})}
 
         def add(checks: list[dict[str, Any]]) -> None:
             opened = [c for c in checks if "taps" in c]
             # the two ways of a line are two checks, so two people can count at one line
-            if any((c["node"], c["sensor"], c["zone"], c.get("way")) == (node, sensor, zone, way) and not _ended(c, now)
+            if any((c["node"], c["sensor"], _name(c), c.get("way")) == (node, sensor, zone, way) and not _ended(c, now)
                    for c in opened):
                 where = "at this line, this way," if way else "in this zone"
                 raise Busy(f"Somebody is counting {where} now. Wait until that check is over, or stop it.")
@@ -401,7 +410,7 @@ class CountChecks:
             return "other_camera", None
         # a little more than the check, as for the walk test; up to now, for a change that was reported after it
         seen = coverage(self.core, start - timedelta(minutes=1), now, now, Scope(
-            _types(check), sensors=((check["node"], check["sensor"]),), zone=check["zone"]))
+            _types(check), sensors=((check["node"], check["sensor"]),), zone=_name(check)))
         changed = {c["what"] for c in seen.changes  # only what a camera says of itself has an `after`
                    if c["after"] and parse_ts(c["at"]) > start and parse_ts(c["after"]) < end}
         for reason, what in (("redrawn", LINE_REDRAWN if "way" in check else REDRAWN), ("software", CAMERA)):
@@ -449,7 +458,7 @@ class CountChecks:
                 f"SELECT ts, COALESCE({self.core.storage.jtext('body', 'metadata.track_id')}, event_id) FROM events "
                 "WHERE node_id=? AND sensor_id=? AND synthetic=? AND zone=? AND ts>=? AND ts<=? "
                 f"AND event_type IN ({', '.join('?' * len(kinds))}) ORDER BY ts",
-                (check["node"], check["sensor"], int(check["simulated"]), check["zone"], _ts(start - TRACK_BACK),
+                (check["node"], check["sensor"], int(check["simulated"]), _name(check), _ts(start - TRACK_BACK),
                  _ts(end + timedelta(seconds=AFTER_S)), *kinds)):
             first.setdefault(visit, parse_ts(ts))
         return [at for at in first.values() if at >= start - timedelta(seconds=BEFORE_S)]
@@ -459,7 +468,7 @@ class CountChecks:
         """Newest first. `reported`: (node, sensor) -> the zones the camera reports now, `lines` the same for its lines:
         a check of another zone or line is not listed, because that may be masked by now."""
         checks = [c for c in _load(self.core)
-                  if c["zone"] in ((lines or {}) if "way" in c else reported).get((c["node"], c["sensor"]), ())]
+                  if _name(c) in ((lines or {}) if "way" in c else reported).get((c["node"], c["sensor"]), ())]
         records = cameras.setups(self.core, parse_ts(min(c["started"] for c in checks))) if checks else {}
         return sorted((self._shown(c, now, records) for c in checks), key=lambda c: parse_ts(c["started"]),
                       reverse=True)
@@ -469,7 +478,7 @@ class CountChecks:
         """Of one that is not finished only the person's tally."""
         state = _state(check, now)
         end = _ended(check, now)
-        at = {"line": check["zone"], "way": check["way"]} if "way" in check else {"zone": check["zone"]}
+        at = {"line": check["line"], "way": check["way"]} if "way" in check else {"zone": check["zone"]}
         out = {"id": check["id"], "node_id": check["node"], "sensor_id": check["sensor"], **at,
                "kind": check["kind"], "by": check["by"], "started": check["started"], "ended": end and format_ts(end),
                "state": state, "passes": _passes(check), "simulated": check["simulated"], "experimental": True}
@@ -517,7 +526,7 @@ def _state(check: dict[str, Any], now: datetime) -> str:
 def _redrawn(check: dict[str, Any], records: dict[tuple[str, str], Any]) -> str | None:
     """When the zone or line was first reported with another shape than during the check. In between it may
     not have been reported at all, as while it was masked."""
-    zone, shape, what = redact(check["zone"])[:64], None, "line" if "way" in check else "zone"
+    zone, shape, what = redact(_name(check))[:64], None, "line" if "way" in check else "zone"
     changes, _ = records.get(cameras.named(check["node"], check["sensor"]), ((), None))
     for change in changes:
         if parse_ts(change["at"]) > parse_ts(check["started"]):

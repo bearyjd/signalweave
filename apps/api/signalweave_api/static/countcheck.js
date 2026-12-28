@@ -73,12 +73,12 @@ function tapList() {
 }
 
 // ---- the card ----------------------------------------------------------------------------------------------------
-let countDrawn = null;
+let countDrawn = null, countLines = [];  // the lines of the picker, for the words of which side is "in"
 
 function resetCount() {  // at sign-out
   if (tally) endTally("");
-  countDrawn = null;
-  ["#countplace", "#countlist", "#countmsg", "#countnote"].forEach((s) => $(s).replaceChildren());
+  countDrawn = null; countLines = [];
+  ["#countway", "#countplace", "#countlist", "#countmsg", "#countnote"].forEach((s) => $(s).replaceChildren());
   $("#countbox").hidden = $("#counttools").hidden = true;
 }
 // What can be counted: each zone, and each way of each line
@@ -88,9 +88,23 @@ function countKinds() {  // nothing counts a package at a line
   const line = !!$("#countplace").value && JSON.parse($("#countplace").value).length > 3, kind = $("#countkind");
   [...kind.options].forEach((o) => { if (o.value === "package") o.disabled = line; });
   if (line && kind.value === "package") kind.value = "person";
+  const way = line ? chosenWay(JSON.parse($("#countplace").value)) : "";
+  $("#countway").textContent = way ? `Tap only for those who go ${way}` : "";
+}
+// Which side of the picture one way of a line leads to. The tapping page covers the map, so it is said in words.
+function sayWayTowards(points, way, W, H) {
+  return `${way}, towards ${inTowards(way === "in" ? points : turnedRound(points), W, H)} of the camera's picture.`;
+}
+function chosenWay([node, sensor, name, way]) {
+  const line = countLines.find((l) => l.node_id === node && l.sensor_id === sensor && l.line === name);
+  if (!line) return "";
+  // of the shape of the map, if that shows this camera; else of the map without a picture
+  const shown = $("#zonecam").value === cameraOf(line);
+  return sayWayTowards(line.points, way, ...(shown ? mapShape() : [640, 360]));
 }
 function drawCounts(out, zones, lines) {
   const admin = me.role === "admin", places = countPlaces(zones, lines);
+  countLines = lines;
   $("#countbox").hidden = !out.checks.length && !(admin && places.length);
   $("#counttools").hidden = !admin || !places.length;
   $("#countstart").onclick = () => startTally();
@@ -146,7 +160,8 @@ const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
 async function startTally() {
   if (tally || !$("#countplace").value) return;
-  const [node, sensor, name, way] = JSON.parse($("#countplace").value), mine = tally = { taps: tapList() };
+  const place = JSON.parse($("#countplace").value), [node, sensor, name, way] = place, mine = tally = { taps: tapList() };
+  const towards = way ? chosenWay(place) : "";
   $("#countmsg").textContent = "Starting…"; $("#countstart").disabled = true;
   const asked = performance.now();
   try {
@@ -158,7 +173,7 @@ async function startTally() {
       throw new LoadError("The connection is too slow just now, so nothing was started. Try again.");
     }
     if (tally !== mine) return;
-    Object.assign(mine, { id, zero: asked + waited / 2, name, way });
+    Object.assign(mine, { id, zero: asked + waited / 2, name, way, towards });
     $("#countmsg").textContent = "";
     openTally(mine);
     keepContact(mine);
@@ -170,9 +185,9 @@ async function startTally() {
 const sinceStart = (t) => Math.max(0, Math.round(performance.now() - t.zero));
 
 // What the tapping page says of a zone, or of one way of a line
-const tallyWords = (name, way) => (way
+const tallyWords = (name, way, towards) => (way
   ? { title: `Counting at line ${name}, ${way}`, tap: `One went ${way} over ${name}`,
-    how: `Tap each time one passes over the line going ${way}; the arrow on the map points to "in". Do not tap for the other way. Two together are two taps. One who turns back on the line is none. Keep this page open.` }
+    how: `Tap each time one passes over the line going ${towards || `${way}.`} Do not tap for the other way. Two together are two taps. One who turns back on the line is none. Keep this page open.` }
   : { title: `Counting in ${name}`, tap: `One entered ${name}`,
     how: "Tap each time one enters the zone. Two together are two taps. Out and straight back in is one. Keep this page open." });
 function openTally(t) {
@@ -181,7 +196,7 @@ function openTally(t) {
   t.count = el("p", "0 tapped", "tallycount"); t.count.setAttribute("role", "status");
   t.time = el("p", null, "muted"); t.said = el("p", null, "tallysaid"); t.said.setAttribute("role", "status");
   const changed = () => { t.count.textContent = `${t.taps.count} tapped`; t.undo.disabled = !t.taps.count; };
-  const words = tallyWords(t.name, t.way);
+  const words = tallyWords(t.name, t.way, t.towards);
   t.big = button(words.tap, () => {
     if (t.stopping) return;
     if (t.taps.full) { t.said.textContent = "This check is full. Stop it to see the result."; return; }

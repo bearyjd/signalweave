@@ -298,5 +298,10 @@ assert.deepEqual(got.rows, [["2026-W52, so far", "Gate", "3 in, 2 out", "0 in, 0
 assert.equal(lineWeeks(summary, 1).rows.length, 1);
 const viewer = {lines: {Gate: {by_week: {"2026-W52": n}}}, coverage: {}};
 assert.deepEqual(lineWeeks(viewer).rows, [["2026-W52", "Gate", "3 in, 2 out", "0 in, 0 out", "–"]]);
+// who is not told of the watching reads 0 before the line was drawn: those weeks are left out
+const zero = Object.fromEntries(Object.keys(n).map((k) => [k, 0]));
+const drawn = {lines: {Gate: {by_week: {"2026-W50": zero, "2026-W51": n, "2026-W52": zero}},
+  New: {by_week: {"2026-W50": zero, "2026-W51": zero, "2026-W52": zero}}}, coverage: {}};
+assert.deepEqual(lineWeeks(drawn).rows.map(([w, name]) => [w, name]), [["2026-W52", "Gate"], ["2026-W51", "Gate"]]);
 assert.deepEqual(lineWeeks({coverage: null}).rows, []);
 """)

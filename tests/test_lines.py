@@ -1065,3 +1065,14 @@ def test_the_passages_by_week_are_unknown_where_nobody_watched_and_never_0(site)
     assert "watched_by_week" not in lines_json(viewer, UTC)["Gate"]
     assert lines_json(viewer, UTC)["Gate"]["by_week"]["2026-W49"]["people_in"] == 1
 
+
+
+@pytest.mark.parametrize("types, zone, reason", [
+    (EVERYTHING, "Gate", "line_not_reported"), (("vision.",), "Gate", "line_not_reported"),
+    (EVERYTHING, "Porch", "zone_not_reported")])
+def test_a_filter_by_a_name_alone_says_whether_a_line_or_a_zone_was_not_reported(site, types, zone, reason):
+    site.beats(0, 12)
+    for hour in range(13):
+        describe(site, hour, "Porch" if hour < 8 else "Yard", lines=["Gate"] if hour < 8 else [])
+    site.look(12)
+    assert told(site.ask(0, 12, types=types, zone=zone).site) == [(0, 7, "watched"), (7, 12, reason)]

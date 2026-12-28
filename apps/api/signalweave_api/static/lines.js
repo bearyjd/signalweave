@@ -273,13 +273,18 @@ function lineTable(summary, at) {
     }) };
 }
 // The passages by week, the newest first. A week of a line that was taken away is left out where nothing is known of it.
+// Who is not told of the watching reads 0 for the time before a line was drawn, so for them the weeks before the first
+// one in which the line counted anything are left out.
 function lineWeeks(summary, most = 8) {
   const lines = summary.lines ?? {}, names = Object.keys(lines).sort(), cover = summary.coverage, told = !!cover?.lines;
   const weeks = [...new Set(names.flatMap((name) => Object.keys(lines[name].by_week ?? {})))].sort().reverse().slice(0, most);
+  const counted = (name) => Object.entries(lines[name].by_week ?? {})
+    .filter(([, n]) => Object.values(n).some((v) => v > 0)).map(([week]) => week).sort()[0];
+  const began = Object.fromEntries(told ? [] : names.map((name) => [name, counted(name)]));
   return { head: ["Week", "Line", ...LINE_COLUMNS.map(([title]) => title), ...(told ? ["Watched"] : [])],
     rows: weeks.flatMap((week) => names.flatMap((name) => {
       const counts = lines[name].by_week?.[week];
-      if (!counts || (lines[name].gone && Object.values(counts).every((n) => n === null))) return [];
+      if (!counts || (!told && !(week >= began[name])) || (lines[name].gone && Object.values(counts).every((n) => n === null))) return [];
       return [[week + (cover?.weeks?.[week]?.over === false ? ", so far" : ""), name,
         ...LINE_COLUMNS.map(([, kind]) => sayWays(counts, kind)),
         ...(told ? [sayShare(lines[name].watched_by_week?.[week])] : [])]];

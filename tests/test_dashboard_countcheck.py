@@ -22,7 +22,8 @@ pytestmark = pytest.mark.skipif(not shutil.which("node"), reason="requires Node"
 
 
 def node(script: str) -> str:
-    scripts = "".join((STATIC / name).read_text() for name in ("places.js", "names.js", "coverage.js")) + HELP + SOURCE
+    before = ("places.js", "names.js", "coverage.js", "lines.js")
+    scripts = "".join((STATIC / name).read_text() for name in before) + HELP + SOURCE
     out = subprocess.run(["node", "-e", scripts + script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
     return out.stdout
@@ -211,4 +212,10 @@ assert.deepEqual(countPlaces([{...id, zone: "Yard"}], [{...id, line: "Gate"}]),
   [["n", "s", "Yard"], ["n", "s", "Gate", "in"], ["n", "s", "Gate", "out"]]);
 assert.equal(tallyWords("Gate", "out").tap, "One went out over Gate");
 assert.equal(tallyWords("Yard").tap, "One entered Yard");
+// which way is meant is said in words: the tapping page covers the map
+const points = [[0.1, 0.6], [0.9, 0.6]];  // level, so "in" is downwards
+assert.equal(sayWayTowards(points, "in", 640, 360), "in, towards the bottom of the camera's picture.");
+assert.equal(sayWayTowards(points, "out", 640, 360), "out, towards the top of the camera's picture.");
+const how = tallyWords("Gate", "out", sayWayTowards(points, "out", 640, 360)).how;
+assert.ok(how.includes("going out, towards the top of the camera's picture.") && !how.includes("arrow"));
 """)

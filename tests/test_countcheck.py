@@ -1239,7 +1239,13 @@ def test_deleting_the_passages_deletes_the_check_of_the_line(gate, what, gone):
     assert (line_results(gate, START + H) == []) is gone
 
 
-@pytest.mark.parametrize("change", [{"way": "over"}, {"way": None}, {"kind": "package"}])
+def test_a_record_of_a_line_has_no_zone_so_that_an_older_server_cannot_take_it_for_one(gate):
+    tally_line(gate, [20])
+    [stored] = json.loads(row(gate))
+    assert stored["line"] == "Gate" and "zone" not in stored  # which a server from before asks of every record
+
+
+@pytest.mark.parametrize("change", [{"way": "over"}, {"way": None}, {"kind": "package"}, {"line": 7}])
 def test_a_record_of_a_line_that_cannot_be_read_goes(gate, change):
     tally_line(gate, [20])
     [stored] = json.loads(row(gate))

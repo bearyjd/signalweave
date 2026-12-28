@@ -1462,8 +1462,9 @@ A person who stands there and taps can tell, but a list of taps is a list of the
    counts are the `crossed_` events of that kind, way and name, each one (a passage carries no track number). One the
    other way is neither a hit nor a false count, so a passage that was counted the wrong way round is a miss. A check of
    each way can run at once. There is no result if the line was moved, turned round or not reported during the check.
-   The record holds the line's name where a zone's would be, and `way`. A server from before this does not list such a
-   check, because no zone has that name, and never compares it with a zone's counts on the same camera.
+   The record holds `line`, the line's name, and `way`, and no `zone`. A server from before this cannot read such a
+   record and deletes it with the next look, as any record that it cannot read: after a change back to an older version
+   the results of line checks are gone, and none is taken for that of a zone of the same name.
 6. *What is said.* A finished check says so if the zone, or the camera's software or detector, has changed since: it is about the old one. "18 of 20 passes counted", never a percentage, a score or "proven". From 10 judged passes on, a 95 % range
    (Wilson) in words. One place, one time, one person.
 7. *Everything is one row of `settings`*, written under the `audit` lock that deletions hold as well, so none can miss a check.

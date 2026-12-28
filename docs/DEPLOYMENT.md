@@ -1247,7 +1247,7 @@ log on the page shows 100 at a time, so other records are soon further back: **O
 - Who turns, sits down or gets up just at the line may be missed. Who goes away and turns there may be told only when they leave the picture, with the right time. A stop, a fault or new lines before that lose it.
 - A shadow is allowed for beside a hidden place. A strong reflection, or a box that shows one side of somebody at the edge, is not: it can still make a crossing of somebody who stayed in the hidden place.
 - The Overview shows each line's passages of today, Activity those of 90 days and of each week, and the CSV report those of each day or week. `GET /api/summary` has them under `lines`, also by week (`by_week`, with `watched_by_week`; null: not known). The events are in History, and an alert rule can name a line.
-  Viewers read 0, and not "not known", for the time before the line was drawn.
+  Viewers read 0, and not "not known", for the time before the line was drawn. Their weekly table leaves out a line's weeks before the first one with a passage; the API and the CSV report still say 0.
 - **In minus out is not the number inside.** Every passage that was missed stays in that sum. SignalWeave does not show it.
 - An older server refuses these events, and what it refused is lost. If you go back to one: delete rules for a line first, and `sensor.lines` events too, because the old server shows
   those to viewers.

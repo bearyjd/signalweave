@@ -1959,10 +1959,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         said = AlertRules(c).zones_described(reference(c))
         for sensor in sorted(sensors):
             if not said.get((node, sensor), ([], True))[1]:
-                raise HTTPException(409, f"It is not certain which zones {node}/{sensor} has now, so they cannot be "
-                                         "changed or tested. Wait for its next report (at most an hour) or restart the "
-                                         "edge, then start again. If the node's clock is or was wrong, correct it; "
-                                         "then this takes two hours.")
+                raise HTTPException(409, f"It is not certain which zones or lines {node}/{sensor} has now, so "
+                                         "they cannot be changed or tested. Wait for its next report (at most an "
+                                         "hour) or restart the edge, then start again. If the node's clock is or was "
+                                         "wrong, correct it; then this takes two hours.")
         return said
 
     @app.get("/api/zones")
