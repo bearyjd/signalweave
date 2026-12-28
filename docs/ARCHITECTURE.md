@@ -1253,6 +1253,7 @@ dashboard's export begins with the coverage rows unless a person unticks the box
    | | `refused` | Counted events were refused while health reports went on (6) |
    | | `clock` | The node's clock was wrong or could not be checked (5) |
    | | `zone_not_reported` | For a zone: its camera did not name it then |
+   | | `line_not_reported` | For a line, or passages: the camera did not name it, or had none, then |
    | | `not_recorded` | What the camera could detect, or which zones it had, was not recorded yet |
    | | `not_shown` | For a viewer, see 7 |
    | | `no_camera` | No camera is on the list for that time |
@@ -1459,6 +1460,13 @@ A person who stands there and taps can tell, but a list of taps is a list of the
    its working copy has them for a moment, and one that a killed run left is deleted by the next run. A record that core
    cannot read is deleted, and does not stop the others. The
    totals stay as long as standard data, at most 200 results.
+   *A line* (added 2026-12-28) is checked one way at a time, "in" or "out": the taps are the passages that way, and the
+   counts are the `crossed_` events of that kind, way and name, each one (a passage carries no track number). One the
+   other way is neither a hit nor a false count, so a passage that was counted the wrong way round is a miss. A check of
+   each way can run at once. There is no result if the line was moved, turned round or not reported during the check.
+   The record holds `line`, the line's name, and `way`, and no `zone`. A server from before this cannot read such a
+   record and deletes it with the next look, as any record that it cannot read: after a change back to an older version
+   the results of line checks are gone, and none is taken for that of a zone of the same name.
 6. *What is said.* A finished check says so if the zone, or the camera's software or detector, has changed since: it is about the old one. "18 of 20 passes counted", never a percentage, a score or "proven". From 10 judged passes on, a 95 % range
    (Wilson) in words. One place, one time, one person.
 7. *Everything is one row of `settings`*, written under the `audit` lock that deletions hold as well, so none can miss a check.
@@ -1471,7 +1479,8 @@ the check runs.
 by other means can hold them: so can the raw copy that an upgrade which goes back keeps (docs/DEPLOYMENT.md), and the
 working copy of a killed snapshot until the next run in the same place. Core notes the time every 5 minutes, so a clock that is set back by less than that while a
 check waits can go unnoticed, and the taps then stay that much longer. A count that core fails to store three times
-in a row can come after the 90 seconds, and is a miss. A node's clock that is set back and then right again during one check is
+in a row can come after the 90 seconds, and is a miss. So is a passage that the node tells only when the track ends
+(ADR-0038), if that is after the result was fixed; and one left out near a hidden place. A node's clock that is set back and then right again during one check is
 not noticed: its reports look like slow ones. Who taps can be wrong; the range covers only chance, and it assumes that passes are independent.
 
 **Cost of reversing.** Low: drop the routes, the page part and the settings row. Changing the rule makes older results
@@ -2070,7 +2079,7 @@ the line or turn back on it. And near a masked place a wrong lower edge would te
     at all, and "out" only with them. Lines without an arrow are named below the map, with the direction in words.
     The name of a line gives way to them: it is moved, shortened or left out, and the list has it whole. The boxes are measured in the browser, anew for each width and
     size of the letters.
-11. *Figures.* Lines have their own tables on the Overview (today) and in Activity (90 days), with the watched time beside them; a viewer gets the numbers without it, as with zones.
+11. *Figures.* Lines have their own tables on the Overview (today) and in Activity (90 days, and the last 8 weeks), with the watched time beside them; a viewer gets the numbers without it, as with zones.
     In the CSV report they are rows of their own (`area` is `line`), after the zones. The four counts of visits are empty there. The passages stand in six columns after the last of
     before, and only in a file with a line: no row or column that somebody reads today changes its place or its value.
     `provenance` of the summary counts passages apart (`passages`), and `mixed` is true for them too, so that real and simulated ones are not added up unsaid.

@@ -506,8 +506,8 @@ def test_what_was_watched_of_a_line_is_not_known_before_and_after_it_was_there(s
     cov = site.ask(0, 12)
     assert list(cov.lines) == ["Gate"] and list(cov.zones) == ["Porch"] == list(cov.to_list)
     assert cov.lines_to_list == ("Gate",)
-    assert told(cov.of_line("Gate")) == [(0, 4, "zone_not_reported"), (4, 7, "watched"),
-                                         (7, 12, "zone_not_reported")]
+    assert told(cov.of_line("Gate")) == [(0, 4, "line_not_reported"), (4, 7, "watched"),
+                                         (7, 12, "line_not_reported")]
     assert told(cov.site) == [(0, 12, "watched")]
     viewer = site.ask(0, 12, viewer_zones=(("n1", "porch", "Gate"), ("n1", "porch", "Porch")))
     assert viewer.lines is None and viewer.lines_to_list == ("Gate",) and viewer.to_list == ("Porch",)
@@ -702,7 +702,7 @@ def test_a_zone_does_not_watch_a_line_of_its_name_on_another_camera(site):
         describe(site, hour, "Gate", sensor="back")
     site.look(24)
     cov = site.ask(0, 24)
-    assert told(cov.of_line("Gate")) == [(0, 6, "watched"), (6, 24, "zone_not_reported")]
+    assert told(cov.of_line("Gate")) == [(0, 6, "watched"), (6, 24, "line_not_reported")]
     assert told(cov.of_zone("Gate")) == [(0, 24, "watched")] and told(cov.lines["Gate"]) == told(cov.of_line("Gate"))
     lines = lines_json(arrivals(site.core, at(12), at(24), UTC, False), UTC)
     assert "Gate" not in lines or set(lines["Gate"]["total"].values()) == {None}
@@ -736,7 +736,7 @@ def test_passages_were_watched_only_while_a_camera_had_a_line(site):
     site.look(24)
     kind = ("vision.person.crossed_in",)
     assert told(site.ask(0, 24, types=kind).site) == [
-        (0, 8, "zone_not_reported"), (8, 12, "watched"), (12, 24, "zone_not_reported")]
+        (0, 8, "line_not_reported"), (8, 12, "watched"), (12, 24, "line_not_reported")]
     assert set(site.ask(0, 24, types=kind).sensors) == {("n1", "porch")}
     assert told(site.ask(0, 24, types=("vision.person.entered",)).site) == [(0, 24, "watched")]
     assert told(site.ask(0, 24, types=("vision.",)).site) == [(0, 24, "watched")]
@@ -1045,3 +1045,34 @@ def test_the_view_of_a_line_is_told_to_a_viewer_by_the_hour(site):
     assert told_of(11.5, 11.9, viewer_zones=shown) == [(at(11.5), at(11.9), "dark", porch)]
     assert told_of(10, 10.1, viewer_zones=shown) == [(at(10), at(10.1), "dark", porch)]
     assert told_of(11.5, 11.9) == [] and told_of(12, 24, viewer_zones=shown) == []
+
+
+def test_the_passages_by_week_are_unknown_where_nobody_watched_and_never_0(site):
+    site.beats(0, 30)
+    for hour in (0, 10, 20, 30):
+        describe(site, hour, "Porch", lines=["Gate"])
+    cross(site, 5)
+    cross(site, 26, "out", "vehicle")
+    site.look(31)
+    a = arrivals(site.core, at(0), at(24 * 15), UTC, False)
+    gate = lines_json(a, UTC)["Gate"]
+    weeks = list(coverage_json(a, UTC)["weeks"])
+    assert weeks == ["2026-W49", "2026-W50", "2026-W51"] == list(gate["by_week"]) == list(gate["watched_by_week"])
+    assert (gate["by_week"]["2026-W49"]["people_in"], gate["by_week"]["2026-W49"]["vehicles_out"],
+            gate["by_week"]["2026-W49"]["people_out"]) == (1, 1, 0)
+    assert set(gate["by_week"]["2026-W50"].values()) == {None} and gate["watched_by_week"]["2026-W50"]["some_s"] == 0
+    viewer = arrivals(site.core, at(0), at(24 * 15), UTC, False, viewer_zones=(("n1", "porch", "Gate"),))
+    assert "watched_by_week" not in lines_json(viewer, UTC)["Gate"]
+    assert lines_json(viewer, UTC)["Gate"]["by_week"]["2026-W49"]["people_in"] == 1
+
+
+
+@pytest.mark.parametrize("types, zone, reason", [
+    (EVERYTHING, "Gate", "line_not_reported"), (("vision.",), "Gate", "line_not_reported"),
+    (EVERYTHING, "Porch", "zone_not_reported")])
+def test_a_filter_by_a_name_alone_says_whether_a_line_or_a_zone_was_not_reported(site, types, zone, reason):
+    site.beats(0, 12)
+    for hour in range(13):
+        describe(site, hour, "Porch" if hour < 8 else "Yard", lines=["Gate"] if hour < 8 else [])
+    site.look(12)
+    assert told(site.ask(0, 12, types=types, zone=zone).site) == [(0, 7, "watched"), (7, 12, reason)]

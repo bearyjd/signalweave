@@ -148,7 +148,7 @@ Metrics); the learned RF baseline (`GET /api/rf/baseline`, experimental) is its 
 
 ## Zone presets and walk test (derived, no new event, key or cause)
 
-The count check (`/api/countchecks`, ADR-0030) reads the `vision.*` events of one camera and zone as well, and stores no event: a person's taps
+The count check (`/api/countchecks`, ADR-0030) reads the `vision.*` events of one camera and zone or line as well, and stores no event: a person's taps
 are not events, and are never exported.
 
 The walk test (`GET/POST /api/walktests`, docs/DEPLOYMENT.md) reads stored `vision.*` events of one camera and counts

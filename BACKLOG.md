@@ -103,12 +103,13 @@
   Since ADR-0036 a track is also looked for where its own speed leads, so one missed detection no longer ends it. The first two boxes must still overlap.
 - [x] Lines (ADR-0038): drawn in the editor, by mouse, finger and keyboard, and shown in tables and the CSV report. A camera without lines says so, which tells it from a node that is
   too old. Checked with made-up answers in Chromium only: no real camera, phone or screen reader.
-- [ ] Lines: the coverage reason `zone_not_reported` stands in the CSV for a line too; it has no words of its own. The dashboard shows only how long a line was watched, not why not.
-- [ ] Lines: a table by week on the page. The CSV report has it.
+- [x] Lines: a line that was not named by its camera has the reason `line_not_reported` and words of its own.
+- [ ] Lines: the tables of lines show only how long a line was watched, not why not.
+- [x] Lines: a table of the last 8 weeks on the Activity view (experimental).
 - [ ] Zones: draw them with the keyboard. Only lines can be moved with it.
 - [ ] Revert of zones: if a report breaks off that has one more zone than the one before, or is the camera's first, core takes it for whole until the rest arrives. A zones change sent just then can be
   reverted only to the zones that had arrived. A report of zones would have to say how many there are, as that of the lines does.
-- [ ] Lines: count at a real camera, by hand and by the line. All numbers in ADR-0038 come from made-up boxes. The count check (ADR-0030) knows zones only.
+- [ ] Lines: count at a real camera, by hand and by the line. All numbers in ADR-0038 come from made-up boxes. The count check (ADR-0030) can do this for a line, one way at a time.
 - [ ] Camera: do count checks at a real camera with people who pass sideways, before and after ADR-0036 (camera software 0.0.2 and 0.0.3). Zone counts are
   expected to go up where people pass quickly one at a time, and down where several are in view. Look at doors, and at one person who goes
   to a door and comes out again within five seconds (now two visits, before one). At a busy place count who is missed and who is counted twice
@@ -1075,6 +1076,7 @@
   is synchronised, and its detector's model, threshold and frame rate.
 - [x] Count check (ADR-0030, experimental): `accuracy.py`, `countcheck.py`, `static/countcheck.js`, five routes under `/api/countchecks`. Tested with
   made-up data; the browser part, with a whole check at phone width, is `tests/dashboard_states.py count`.
+- [x] Count check for lines, one way at a time (experimental, made-up passages only).
 - [ ] Count check: do one at a real camera, by day and in poor light, on a real phone (iOS Safari as well), and record it in the benchmark log.
 - [ ] Count check: the tolerance of 5 s before and 10 s after a tap is reasoned, not measured.
 - [x] Daily and weekly CSV reports (experimental, ROADMAP item 7): `GET /api/report`, `arrivals.totals`, a card on the Activity view.
