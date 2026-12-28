@@ -892,8 +892,11 @@ async function refreshPlaces() {
     const now = await api("/api/me");
     if (mine !== session || n !== frGen) return;
     if (now.name !== me.name || !now.places) return location.reload();  // somebody signed in in another tab
+    const had = JSON.stringify(me.places);
     me.places = now.places;
     drawPlaces();
+    // a zone may be masked now: what the alert history says of it goes as well
+    if (had !== JSON.stringify(me.places) && $("#alertbox").open) loadAlertPast().catch(unlessSignedOut);
     const fr = await api("/api/first-run");
     if (mine !== session || n !== frGen) return;
     drawFirstRun(fr);
@@ -1172,7 +1175,11 @@ async function overview() {
     const home = await api("/api/presence");
     if (newest("presence", n)) {
       $("#presencecard").hidden = !home.length;
-      table($("#presence"), ["Device", "State", "Since"], home.map((p) => [p.ref, p.present ? "home" : "away", when(p.since)]), "");
+      // a sensor that is not reporting knows nothing of now: what it said last is only that
+      table($("#presence"), ["Device", "State", "Since"], home.map((p) => {
+        const state = p.present ? "home" : "away";
+        return [p.ref, p.watching === "watched" ? state : `not known now (last: ${state})`, when(p.since)];
+      }), "");
     }
     // the generation is taken before the request: of two overlapping refreshes only the later one may set the frame
     const mine = session, gen = ++previewGen;
@@ -2046,7 +2053,7 @@ function forget(keepAddress) {
   $("#sweepquiet").textContent = "";
   $("#reportform").reset(); $("#reportform button").disabled = false; reportPicked = false; $("#reportmsg").textContent = "";
   $("#placesnote").hidden = $("#placesall").hidden = true; $("#placesall").open = false;
-  ["#placesnote", "#placeslisted", "#zoneseen", "#whoname", "#stats", "#tlrows", "#unmap", "#unrows", "#unnote", "#presence", "#zones-map", "#linesnoroom", "#zonecam", "#zonecamsaid", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
+  ["#placesnote", "#placeslisted", "#zoneseen", "#whoname", "#stats", "#tlrows", "#tlnotes", "#unwatched", "#unmap", "#unrows", "#unnote", "#presence", "#zones-map", "#linesnoroom", "#zonecam", "#zonecamsaid", "#zonelist", "#zonemsg", "#walklist", "#walkmsg", "#walknote", "#sensors", "#feed",
     "#arrivals", "#weeks", "#weather", "#weathernote", "#zones", "#heatmap", "#baseline", "#baselinenote", "#digest", "#digestunusual", "#digestrule", "#anomalies", "#coverage", "#rf",
     "#storage", "#nodes", "#adapters", "#cmdmsg", "#versions", "#versionsmsg", "#commands", "#pushresults", "#retention", "#retentionmsg", "#datamsg",
     "#watchday", "#watchgone", "#watchmsg", "#watchperiod", "#rfwatched", "#histwatched",
@@ -2098,11 +2105,14 @@ function signedIn(user) {
   document.querySelectorAll("#tabs button").forEach((b) => { b.hidden = !views().includes(b.textContent); });
   document.querySelectorAll(".viewersread").forEach((n) => { n.hidden = user.role !== "viewer"; n.textContent = user.places ? PLACES_READ : VIEWERS_READ; });
   document.querySelectorAll(".wholesite").forEach((n) => { n.hidden = !!user.places; });
+  document.querySelectorAll(".placesonly").forEach((n) => { n.hidden = !user.places; });
+  // the saved alerts are in the card of the list of problems, which an account limited to places does not have
+  $(user.places ? "#placealerts" : "#attentioncard").append($("#alertbox"));
   $("#reportof").textContent = user.places ? "all your places together" : "the whole site";
   startSignIn(user);
   codeFields(user.second_step);
   arrive();
-  if (!user.places) startAlerts();
+  startAlerts();
 }
 
 $("#tabs").append(...Object.keys(TABS).map((name) => { const b = el("button", name); b.type = "button"; b.onclick = () => go(name); return b; }));

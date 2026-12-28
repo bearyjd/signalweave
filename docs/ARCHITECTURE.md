@@ -1349,7 +1349,7 @@ The history of alerts and the word for the cameras now ask once for each source,
 JSON lines carry the same as objects with `timestamp`, `event_type`, `node_id`, `sensor_id`, `zone` and `metadata`. They have no `event_id` and no `provenance`, and are not events. No event type begins with `coverage.`. All gaps are written, not only 100.
 
 **The report** (`GET /api/report`, experimental) is a CSV file of totals with one row for each day or ISO week and area, the site first and then each zone. Its columns are `REPORT_COLUMNS` in `apps/api/signalweave_api/exporting.py`:
-`period, starts, ends, timezone, ended, area, zone, data, vehicles, people, animals, packages, state, length_s, watched_s, not_watched_s, unknown_s, some_s, reasons, setup_changes, may_change, figures, made_utc, view_notes`.
+`period, starts, ends, timezone, ended, area, zone, data, vehicles, people, animals, packages, state, length_s, watched_s, not_watched_s, unknown_s, some_s, reasons, setup_changes, may_change, figures, made_utc, view_notes`, the columns of lines if a line is in the file, and last `node_losses`.
 The counts and the state are those of the dashboard (`arrivals.totals`). A count of 0 with `some_s` 0 is an empty cell. A camera that says it can tell no vehicles, but sent people, animals or packages under the same adapter and version, before the next change, counts as watching here for that time; the cell for vehicles is empty instead of 0 unless a camera that can tell them watched. `reasons` are the words of decision 2, `setup_changes` those of `changes`, joined with `;`. `may_change` is `yes` until 15 minutes after the end of the period, and if `not_heard` is among the reasons or hidden behind one that comes before it.
 A viewer's zones are those that the cameras of the figure show them now (`Coverage.to_list`), so a masked zone is absent, and every viewer's file says `limited`. Nothing is stored.
 
@@ -1403,7 +1403,16 @@ A viewer's zones are those that the cameras of the figure show them now (`Covera
 - That an event was deleted after a backup, if it was stamped before the backup but arrived after it: once the backup is restored, that time still reads as watched.
 - What was stored before a sweep under a shorter "long" retention, once that setting is long again: the sweep's record does not say whether a fault was among what it took, so that time reads as `expired`.
 - A clock that is wrong for days while single reports seem to come live is judged by the reports of about five days around the period, not by all that are stored. So an hour that was sent late, after such a clock was put right, can read as "not known" when it is asked for alone, and as watched in a longer period. If no report at all came live, all of that camera's reports are read, as for the longest period.
-- A message that was sent (ADR-0028) is not corrected when a backlog arrives. `/api/events` and `/api/presence` answer with a bare list, which has no room for the object.
+- A message that was sent (ADR-0028) is not corrected when a backlog arrives, and says nothing of a changed zone or setting. `/api/events` and `/api/presence` answer with a bare list, which has no room for the object.
+
+**Added 2026-12-28** (experimental, made-up data only). Where a figure had no room for the whole object, it got one word of it:
+- Home Assistant: `vehicles_present` is unknown, not 0, unless the cameras are watching now (the newest stretch of the last 15 minutes: a fault earlier in them does not count). A number above 0 is sent as it is, as the dashboard shows it.
+- Walk test: a zone not seen says when the camera was not watching, or is not known to have been, for part of the walk.
+- `/api/presence`: each item has `watching`, the sensor's state now. The card says "not known now (last: ...)" otherwise.
+- `/api/unrecognized`: `coverage` of the presence sensors on record (a stored `presence.` event, or `sensor.adapter` saying `presence`), `no_answer` naming those with no stored answer about unrecognized devices, and a stretch ends at a time in which its sensor was not watching. Watched means that the sensor reported, not that it looked for unrecognized devices or could see every device. A sensor of which neither is stored any more is not listed, and one whose `report_unrecognized` was switched off cannot be told from a quiet one.
+- `/api/timeline`: `coverage` with the changes and, of every node with a row, the losses; `changed` cells for cameras, zones and lines.
+- Report: the last column `node_losses`, empty for a viewer. Lost events have no time, so it marks every row whose period began before core was last told of that kind of loss (lost events and a damaged store each have their own time), for as long as the loss is shown (7 days). The number is the total still shown.
+- Alerts: the history lists the changes; a banner of something that cameras see has `changes`, the kinds that fall in its cooldown, for a viewer only that a camera came or went.
 
 **Rejected.** *A table of coverage per hour:* faster, but every late event, deletion and sweep would have to correct it. *Ending a camera by itself after some days of silence:* a dead camera would drop out of the total and make it look complete, which is the fault this removes. *Deriving zones from the events in them:* a quiet zone would seem not to exist, and it would bring back masked ones. *The 24-hour strip as the source:* it goes by time of receipt, so a delivered backlog stays silent there. *Marking silence as `not_watched` at once:* the node may be watching and unable to send. *A second file for the coverage of an export:* it gets lost.
 
@@ -2335,7 +2344,7 @@ documentation says that a tmpfs hides what the image has in that folder, and not
 
 ### ADR-0041: An account can be limited to places, and every route is shut to it unless it is opened
 
-**Accepted** (2026-12-25), built except for alerts and tokens by place, experimental: `signalweave_api/places.py`, `Places` in core's `service.py`, `static/accounts.js`. Open are Overview, Activity (with the report) and History.
+**Accepted** (2026-12-25), built except for tokens by place, experimental: `signalweave_api/places.py`, `Places` in core's `service.py`, `static/accounts.js`. Open are Overview, Activity (with the report), History and the saved alerts, read-only.
 
 **Context.** Every viewer sees every zone that is not masked. A guest or a helper should see the gate and nothing else, "on every route and in every export".
 The filter for viewers is not enough for that: it lets pass what names no zone (radio, GPS, weather, health), and the coverage names every camera. Tried with two installs that differ only in
@@ -2376,7 +2385,7 @@ what was not given, 16 of 18 viewer requests gave different answers with only th
    Which name is drawn again is found in the page, against a list that it asks for when it opens the editor and again when it sends. The server does not refuse such a change, so another program that sends one is not warned. Only admins can send one, so operators are told nothing.
 
 9. *What is open*, each with `allowed` before anything is counted, never a filter over a finished answer: `/api/events`, `/api/history`, `/history/choices`, `/api/summary`, `/api/digest`, `/api/progress`,
-   `/api/first-run`, `/api/report`, `/api/me`, `/api/range` and the account's own sign-in. Everything else is refused: sensors and their timeline, the list of problems, alerts, radio, `/api/privacy`, tokens, and all that operators and admins have.
+   `/api/first-run`, `/api/report`, `/api/me`, `/api/range`, `/api/alerts`, `/api/alerts/history` and the account's own sign-in. Everything else is refused: sensors and their timeline, the list of problems, changing or sending alerts, radio, `/api/privacy`, tokens, and all that operators and admins have.
    - Totals are of the places. In the report the row `site` is that total, and `figures` says `places`. The page calls it "all your places".
    - Visits are missed only by a camera of which the account has a zone. One of which it has only a line counts for that line alone.
      This goes by time: while all that was given of a camera were lines, it can miss no visit and is not in the total, and while nothing given was a zone, the total is not known and never 0. So the total says at any time what follows from the zones alone, whatever period is asked for. In an hour of the digest of which only a part is known to be watched, the number stays and is marked `incomplete`, also when it is 0; it is left out only if nothing of the hour is known to be watched.
@@ -2390,6 +2399,14 @@ what was not given, 16 of 18 viewer requests gave different answers with only th
    - Nothing of the weather: no wet or dry days, no comparison, and a simulated weather station does not make the data "mixed".
    - `first-run` names no next step. Its state is `unknown` if a place is not shown and nothing simulated is known.
 
+10. *Saved alerts* (experimental), read only. Rules stay operator-made and for the whole site.
+    - Listed are only rules about `vision.` and `contact.` events: anywhere, or naming a place that is shown, as what it is now (a camera's line for a crossing, a camera's zone for another `vision.` rule, a contact for a `contact.` rule). Else a rule about another sensor would show by a name that one of the places has as something else. No rule about system problems (no list of problems, row 5) and none about enrolled devices.
+    - Only events of the places match. A viewer's zones let pass what names no zone; `Places` do not.
+    - The word for the cameras and the coverage of the history are those of these places. With a place that the rule is about and that cannot be shown, or with no camera among them, nobody is said to watch.
+    - Quiet hours are told, since the page needs them to hold banners back. Ids of rules are drawn at random, so a gap in them says nothing.
+    - What the account learns of the site's rules: the kind, hours, days, source and cooldown of those "anywhere", that there are quiet hours, and that a rule names a name of its places.
+    - Alerts that are sent (ADR-0028, ADR-0044) know no accounts.
+
 **Owner to confirm**
 
 | # | Question | Built as |
@@ -2400,7 +2417,7 @@ what was not given, 16 of 18 viewer requests gave different answers with only th
 | 4 | Limited people cannot sign in while an older version runs | yes; otherwise they would see everything |
 | 5 | No weather, radio or list of problems for them | yes: they are about the site, not about a place |
 | 6 | Start with the History only | done: Overview, Activity and the report followed |
-| 7 | Alerts and API tokens by place | when somebody asks for it |
+| 7 | Alerts and API tokens by place | the alerts in the dashboard are built, read only; tokens and sent alerts when somebody asks |
 | 8 | "Site" | one server is one site. Two groups that must not know of each other get two servers |
 
 **Rejected.** *A new role word in `users`:* the older snapshot tool refuses such a file, so a rollback would put the older accounts back, without the limit. *Hiding in the page only. Rights to a whole

@@ -51,7 +51,7 @@ checks, trials and offline recovery.
 | Alerts to an address or by mail on your network | **Experimental** ([Alerts](docs/ALERTS.md)) |
 | Anti-stalking tools: radio sweep, moving or standing, timeline, handover bundle | **Experimental**; the sweep was never tried with a tracker, movement not on the road ([what it does and does not](docs/ANTI-STALKING.md)) |
 | Second step at sign-in, accounts, backup and update from the dashboard | **Experimental** ([Operator handbook](docs/OPERATOR-HANDBOOK.md)) |
-| CI on GitHub: lint, tests, Docker stack smoke tests, amd64 and arm64 (QEMU) image builds | Runs on GitHub for each change and passed on main on 2026-12-28; nothing run from the arm64 image |
+| CI on GitHub: lint, tests, Docker stack smoke tests, amd64 and arm64 (QEMU) image builds, and the compose smoke tests on a native arm64 runner | Runs on GitHub for each change and passed on main on 2026-12-28; the arm64 job passed once on its branch that day. No arm64 image has run on a Pi |
 | Container stacks across two physical hosts, Docker on a real host of your own | **Untried** |
 | Face and plate recognition research | **Not built**, awaiting legal review |
 

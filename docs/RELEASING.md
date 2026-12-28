@@ -21,8 +21,8 @@ the first run on `main` passed all four jobs (dependencies, test, stack, image; 
    is not configured; first settle the image obligations in research/LICENCES.md (ADR-0006 is accepted).
 
 ## Running the checks locally
-On GitHub the `image` job built `linux/amd64,linux/arm64` (the arm64 half under QEMU emulation; nothing was run from the
-resulting image, and no Pi has run it) and the `stack` job ran the compose and plugin smoke tests with Docker, not podman.
+On GitHub the `image` job built `linux/amd64,linux/arm64` (the arm64 half under QEMU emulation; the `arm64` job runs a native
+build, and no Pi has run one) and the `stack` job ran the compose and plugin smoke tests with Docker, not podman.
 To run the same steps without GitHub, `scripts/ci_local.sh` runs its lint, test, dashboard
 syntax and image steps with local tools (run from the repository root, after the setup in AGENTS.md):
 
@@ -51,7 +51,9 @@ version of an earlier build. The image also has `scripts/core_snapshot.py`, so t
 that belongs to the database.
 
 ## arm64
-**The arm64 image is only partly verified**: it builds in GitHub CI under QEMU (2026-12-16); it has not been built or run here or on a Pi.
+**The arm64 image is only partly verified.** CI's `arm64` job builds it on a native arm64 runner, runs it and runs the
+three compose smoke tests with Docker; the `image` job builds both architectures (arm64 under QEMU). It has not been
+built or run here or on a Pi, and the vision flavour and the plugin sandbox have not run on arm64.
 
 To build it on an x86-64 machine, register the qemu emulator once (needs root), then build:
 
@@ -146,7 +148,7 @@ uv pip compile pyproject.toml --extra mqtt --extra api --extra vision --universa
   --generate-hashes --no-header -c $D/constraints.txt -o $D/requirements-vision.txt
 python scripts/check_hashes.py     # offline: every entry hashed, versions equal constraints.txt, Dockerfile flags
 ```
-`scripts/check_hashes.py` also runs in `scripts/ci_local.sh` and the CI `test` job. CI's `image` job builds the base flavour from these files (arm64 under QEMU only). 
+`scripts/check_hashes.py` also runs in `scripts/ci_local.sh` and the CI `test` job. CI's `image` job builds the base flavour from these files (arm64 under QEMU there, natively in the `arm64` job). 
 
 ### SQLite in the image
 Core and the API are two processes on one SQLite file in WAL mode. SQLite 3.7.0 to 3.51.2 has the "WAL-reset" bug
@@ -169,7 +171,7 @@ version without the upstream fix, whatever the run shows. Nothing links this bug
 
 So the image installs Debian forky's `libsqlite3-0` 3.54.1-2 over it, fetched from snapshot.debian.org and checked by
 sha256 for amd64 and arm64 (`infrastructure/docker/fetch_sqlite.py`; the build fails on another hash or version, and
-`scripts/check_hashes.py` fails if the pin is missing or affected). The arm64 package was hashed, not run. Nothing
+`scripts/check_hashes.py` fails if the pin is missing or affected). CI's `arm64` job loads it (2026-12-28); no Pi has. Nothing
 updates this pin automatically: Dependabot does not know it, and Debian's security updates for trixie do not reach it.
 Look at https://tracker.debian.org/pkg/sqlite3 before a release. To move it, take the version, sha256 and `Depends` from
 the suite's `Packages` file (`Depends` must be met by the base image), the sha1 with `sha1sum` of the same file, and run:

@@ -6,7 +6,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from signalweave_events import format_ts, parse_ts
+from signalweave_events.privacy import redact
 
+from . import storagewatch
 from .coverage import COUNTED, CROSSED, Coverage, Scope, coverage
 from .service import CoreService
 
@@ -123,16 +125,20 @@ def timeline(core: CoreService, now: datetime, hours: int) -> dict:
             own = coverage(core, start, now, now, Scope(COUNTED, node=node, sensor=sensor, any_kind=True))
             names = {("zone", z) for z in own.to_list} | {("line", z) for z in own.lines_to_list}
             names |= {k[2:] for k in counted if k[:2] == (node, sensor)}
+            changed = [(i, c) for c in own.changes if (i := cell(parse_ts(c["at"]))) is not None]
             rows = []
             for what, name in sorted(names, key=lambda n: (n[0] != "zone", n[1])):
                 seen = own if not name else coverage(core, start, now, now, Scope(
                     CROSSED if what == "line" else COUNTED, node=node, sensor=sensor, zone=name, any_kind=True))
                 rows.append({"zone": name, "line": what == "line",
                              "counts": counted.get((node, sensor, what, name), [0] * CELLS),
-                             "watched": _camera_cells(seen, (node, sensor), start, step, now)})
+                             "watched": _camera_cells(seen, (node, sensor), start, step, now),
+                             # a change of the camera, or of this zone or line
+                             "changed": sorted({i for i, c in changed if c["zone"] is None or (
+                                 c["zone"] == name and c["what"].startswith("line_") == (what == "line"))})})
             cameras.append({"node_id": node, "sensor_id": sensor,
                             "watched": _camera_cells(own, (node, sensor), start, step, now), "zones": rows,
-                            "simulated": (node, sensor) in simulated})
+                            "changed": sorted({i for i, _ in changed}), "simulated": (node, sensor) in simulated})
 
         # registered devices: a state holds only while its sensor was running without a break since it was said
         presence: dict[tuple, list] = {}
@@ -170,7 +176,14 @@ def timeline(core: CoreService, now: datetime, hours: int) -> dict:
         devices.append({"node_id": node, "ref": ref, "present": cells,
                         "simulated": (PRESENCE, node, ref) in simulated or (node, sensor) in simulated})
 
-    return {"start": since, "end": format_ts(now), "cell_s": step.total_seconds(),
+    # what any node of a row lost: lost events have no time of their own, so they are put in no cell
+    shown = {redact(n)[:64] for n in [*moving, *(k[0] for k in bands), *(c["node_id"] for c in cameras),
+                                      *(d["node_id"] for d in devices)]}
+    losses = [{"node_id": x["node"], "lost": x["lost"], "damaged": x["damaged"]}
+              for x in storagewatch.recent_losses(core, now) if redact(x["node"])[:64] in shown]
+
+    return {"coverage": {**everything.as_json(), "losses": losses},
+            "start": since, "end": format_ts(now), "cell_s": step.total_seconds(),
             "moving": [{"node_id": n, "cells": row, "simulated": ("moving", n) in simulated}
                        for n, row in sorted(moving.items())],
             "bands": [{"node_id": n, "band": b, "cells": row, "simulated": ("band", n, b) in simulated}

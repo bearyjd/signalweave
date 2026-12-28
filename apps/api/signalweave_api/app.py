@@ -12,12 +12,12 @@ import re
 import sqlite3
 import threading
 import time
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from datetime import date, datetime, timedelta, timezone
 from itertools import chain, repeat
 from pathlib import Path
 from statistics import median
-from typing import Annotated
+from typing import Annotated, Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response
@@ -65,7 +65,7 @@ from signalweave_core import (
     unrecognized,
     workfiles,
 )
-from signalweave_core.alertrules import ACTIVITY_TYPES, COOLDOWNS, MAX_RULES, AlertRules, TooManyRules
+from signalweave_core.alertrules import ACTIVITY_TYPES, COOLDOWNS, MAX_RULES, NOW, AlertRules, TooManyRules
 from signalweave_core.arrivals import COUNTED, arrivals, coverage_json, known_only, lines_json, periods, totals
 from signalweave_core.attention import (
     IGNORE_HOURS,
@@ -80,7 +80,7 @@ from signalweave_core.checklist import checklist
 from signalweave_core.countcheck import KINDS as COUNT_KINDS
 from signalweave_core.countcheck import NOTE as COUNT_NOTE
 from signalweave_core.countcheck import Busy, CountChecks, NotYours
-from signalweave_core.coverage import CROSSED, Coverage, Scope, coverage
+from signalweave_core.coverage import CROSSED, Coverage, Scope, coverage, watching
 from signalweave_core.serverhelper import NotNow, ServerHelper
 from signalweave_core.service import Places, StillWaiting, TooLarge, TooManyCommands, Unrevertable
 from signalweave_core.storage import sqlite_fault_kind, sqlite_is_fault
@@ -1276,13 +1276,18 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     @app.get("/api/presence")
     def presence(who=Depends(operator), c: CoreService = Depends(core)):
-        """Latest known state of each enrolled device. Withdrawn enrollments are not listed."""
+        """Latest known state of each enrolled device. Withdrawn enrollments are not listed. `watching`: whether its
+        sensor is reporting now (watched, not_watched, unknown); if it is not, the state is only the last one said."""
         latest: dict[tuple[str, str], dict] = {}
-        for e in c.events("presence.enrolled_device"):
-            latest[e["node_id"], e["metadata"]["enrollment_ref"]] = e
-        return [{"ref": ref, "node_id": node, "present": e["metadata"]["present"], "since": e["timestamp"]}
-                for (node, ref), e in sorted(latest.items())
-                if not e["metadata"].get("withdrawn") and node not in c.forgotten_nodes()]
+        with c.snapshot():
+            for e in c.events("presence.enrolled_device"):
+                latest[e["node_id"], e["metadata"]["enrollment_ref"]] = e
+            shown = [(node, ref, e) for (node, ref), e in sorted(latest.items())
+                     if not e["metadata"].get("withdrawn") and node not in c.forgotten_nodes()]
+            now_ = watching(c, "presence.enrolled_device", {(node, e["sensor_id"]) for node, _, e in shown},
+                            reference(c), NOW)
+        return [{"ref": ref, "node_id": node, "present": e["metadata"]["present"], "since": e["timestamp"],
+                 "watching": now_[node, e["sensor_id"]]} for node, ref, e in shown]
 
     @app.get("/api/adapters")
     def adapters(who=Depends(operator), c: CoreService = Depends(core)):
@@ -1602,10 +1607,23 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
 
     WORD_S = 30.0  # every open page asks for the alerts every 10 seconds, and this reads the audit log
     words: dict = {}  # what the rules need to be watched -> (when, the word)
+    CHANGES_S = 120.0  # a change is recorded far less often, and this reads up to a day
+    changed: dict = {}  # (the span, what the rule needs to be watched) -> (when, the kinds of change)
+
+    def alert_places(c: CoreService, who: dict) -> Callable[[], Places] | None:
+        """For a limited account what tells the places that it is shown now; None for any other (ADR-0041). Asked only
+        if a rule needs them: the open page polls, and to find them out takes reading the zone reports."""
+        return None if who["places"] is EVERYWHERE else lambda: allowed(c, who)["zones"]
+
+    def one_state(c: CoreService, who: dict):
+        """For a limited account, which places are shown and what is in them are of one state. Not for the others: the
+        list of problems, which only they may get, can write."""
+        return nullcontext() if who["places"] is EVERYWHERE else c.snapshot()
 
     @app.get("/api/alerts")
-    def alerts(who=Depends(viewer), c: CoreService = Depends(core)):
-        """The saved rules and what matches them now. The open dashboard asks every 10 seconds, on every view."""
+    def alerts(who=Depends(anybody), c: CoreService = Depends(core)):
+        """The saved rules and what matches them now. The open dashboard asks every 10 seconds, on every view. A
+        limited account gets the rules of its places and what was seen there."""
         rules, ref = AlertRules(c), reference(c)
 
         def cameras_now(*scopes: Scope) -> str | None:
@@ -1614,14 +1632,25 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             if held is None:
                 held = words[scopes] = time.monotonic(), rules.cameras_now(ref, *scopes)
             return held[1]
-        return rules.current(ref, tz, **alert_view(who), cameras_now=cameras_now)
+
+        def changes_in(at: datetime, minutes: int, *scopes: Scope) -> list[str]:
+            forget_old(changed, CHANGES_S)
+            held = changed.get((minutes, scopes))
+            if held is None:
+                held = changed[minutes, scopes] = time.monotonic(), rules.changes_in(at, minutes, *scopes)
+            return held[1]
+        with one_state(c, who):
+            return rules.current(ref, tz, **alert_view(who), places=alert_places(c, who), cameras_now=cameras_now,
+                                 changes_in=changes_in)
 
     @app.get("/api/alerts/history")
-    def alerts_history(days: int = Query(7, ge=1, le=90), who=Depends(event_reader), c: CoreService = Depends(core)):
+    def alerts_history(days: int = Query(7, ge=1, le=90), who=Depends(history_reader),
+                       c: CoreService = Depends(core)):
         """What the rules match in the stored data of the last `days` days of the site, today included."""
         ref = reference(c)
         since = local_midnight(ref.astimezone(tz).date() - timedelta(days - 1), tz)
-        return AlertRules(c).past(since, ref, tz, **alert_view(who))
+        with one_state(c, who):
+            return AlertRules(c).past(since, ref, tz, **alert_view(who), places=alert_places(c, who))
 
     @app.get("/api/alerts/choices")
     def alerts_choices(who=Depends(operator), c: CoreService = Depends(core)):

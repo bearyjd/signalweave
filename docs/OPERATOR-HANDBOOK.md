@@ -75,6 +75,7 @@ Experimental, tested with made-up data only. A line counts who passes over it, "
 Experimental, tested with made-up data only. **Report** on the Activity view saves a CSV file with the visits of each day, or of each week from Monday to Sunday.
 Anyone who can sign in can make one, and each download is in the audit log.
 
+- **`node_losses`**, the last column, is filled for operators and admins if a node lost events or its store was damaged. It stands in every row whose period began before the server was last told of that kind of loss, because lost events have no time: it says that they may be missing from that row, not that they are. The number is the total of the losses still shown, not the number missing from that row. It goes 7 days after the last loss, also from a file made later.
 - **An empty number means not known.** Nothing was counted, and nobody is known to have been watching. It is not 0. Under `vehicles` it can also mean that no camera there can tell vehicles.
 - **A number is a lower bound** if `state` is `partly`, `not_watched` or `unknown`. `watched_s`, `not_watched_s` and `unknown_s` are seconds and add up to
   `length_s`; `some_s` is the time in which at least one camera was watched. `reasons` says why time is missing: the words are those of ADR-0029 in
@@ -96,7 +97,7 @@ A script can ask for `GET /api/report?by=day&since=2026-12-14&until=2026-12-21&s
 
 **Timeline** (experimental, tried with made-up data only; operators and admins) is a tab that shows 6 hours, 24 hours or 7 days side by
 side: whether a box with GPS moved, radio levels, camera counts and your registered devices. Two things at the same time are not thereby
-connected. An empty or hatched cell does not mean that nothing happened. [Details](DEPLOYMENT.md#timeline-experimental).
+connected. A bar at the left edge of a camera's cell marks a change of the camera, a zone or a line, and lost events are named below. An empty or hatched cell does not mean that nothing happened. [Details](DEPLOYMENT.md#timeline-experimental).
 
 **Sweep** (experimental, never tried with a tracker; on the **Radio** tab, operators and admins) is a signal strength meter for searching
 your own car and belongings. An admin chooses the country and presses **Scan**, and **Stop scan** ends it; both ask for the password.
@@ -119,6 +120,8 @@ unless set on the node. [Details](DEPLOYMENT.md#a-node-in-a-car-experimental).
 | A node lost events | Find out why: a long outage, or the node's own disk. Treat that period as incomplete. | The note goes 7 days after the last loss. |
 | A node cannot write to its own disk | Free space on the node before you restart anything there. | Wait for a new node report. |
 | Settings push partly applied | Check each node's result before retrying. | If reverting, verify the new command's result on each affected node. |
+
+A banner of something that cameras see also says if a camera, a zone or a setting changed in the time it counts (a viewer is told only of a camera that came or went); the alert history lists the changes.
 
 A banner names a rule and how many events or problems match it. **Show events** opens the first place to look; **Dismiss** hides
 the banner on this page until the cooldown is over. A match says that a sensor reported something, not who or what it was.

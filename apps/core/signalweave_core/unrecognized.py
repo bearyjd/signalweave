@@ -9,7 +9,9 @@ from bisect import bisect_left
 from datetime import datetime, timedelta
 
 from signalweave_events import format_ts, parse_ts
+from signalweave_events.privacy import redact
 
+from .coverage import Scope, coverage
 from .service import CoreService
 
 GAP = timedelta(minutes=11)     # the sensor says it again every 5 minutes: a longer silence ends a stretch
@@ -45,12 +47,31 @@ def _position(found: list, at: datetime) -> tuple[float, float] | None:
     return (near[1], near[2]) if near and abs(near[0] - at) <= NEAR else None
 
 
+def _presence_sensors(core: CoreService, gone: set[str]) -> tuple[set, set]:
+    """(all presence sensors still on record, those of which an answer about unrecognized devices is stored). One is on
+    record by an event of it, or by what it last said it is: a sensor that died before it saw anything has only that."""
+    rows = core.db.execute("SELECT DISTINCT node_id, sensor_id, event_type FROM events "
+                           "WHERE event_type>='presence.' AND event_type<'presence/'").fetchall()
+    said_so = {key for key, e in core.latest_sensor_adapters().items() if e["metadata"].get("adapter") == "presence"}
+    every = {(n, s) for n, s, _ in rows} | said_so
+    answered = {(n, s) for n, s, kind in rows if kind == "presence.unrecognized"}
+    return {k for k in every if k[0] not in gone}, answered
+
+
 def sightings(core: CoreService, now: datetime, hours: int) -> dict:
     """`stretches`: each unbroken time with something unrecognized, newest first. `points`: each answer in them that the
-    node's position is known for."""
+    node's position is known for. `coverage`: when the presence sensors were reporting, also one that sent nothing in
+    this period. `no_answer`: those of them of which no such answer is stored, so they may not look for unrecognized
+    devices. That a sensor reported does not show that it was set to, or that it could see a device."""
     gone, stretches, points, open_ = core.forgotten_nodes(), [], [], {}
     with core.snapshot():
         said = core.events("presence.unrecognized", since=format_ts(now - timedelta(hours=hours)))  # all of the period
+        every, answered = _presence_sensors(core, gone)
+        sensors = tuple(sorted(every))
+        seen = coverage(core, now - timedelta(hours=hours), now, now,
+                        Scope(("presence.unrecognized",), sensors=sensors))
+        # no stretch goes on over a time in which its sensor is known not to have watched
+        out_of = {k: [(s.start, s.end) for s in v if s.state == "not_watched"] for k, v in seen.sensors.items()}
         fixes = _fixes(core, [parse_ts(e["timestamp"]) for e in said if e["metadata"]["present"]])
         for e in sorted(said, key=lambda e: parse_ts(e["timestamp"])):
             node, at, m = e["node_id"], parse_ts(e["timestamp"]), e["metadata"]
@@ -59,7 +80,8 @@ def sightings(core: CoreService, now: datetime, hours: int) -> dict:
             synthetic = bool(e["provenance"].get("synthetic"))
             key = (node, e["sensor_id"], synthetic)
             stretch = open_.get(key)
-            if stretch and at - parse_ts(stretch["to"]) > GAP:
+            if stretch and (at - (last := parse_ts(stretch["to"])) > GAP or any(
+                    a < at and b > last for a, b in out_of.get((redact(node)[:64], redact(e["sensor_id"])[:64]), []))):
                 stretch = open_.pop(key) and None
             if not m["present"]:
                 open_.pop(key, None)
@@ -77,4 +99,6 @@ def sightings(core: CoreService, now: datetime, hours: int) -> dict:
                                "lat": where[0], "lon": where[1], "simulated": synthetic})
     stretches.sort(key=lambda s: parse_ts(s["from"]), reverse=True)
     return {"stretches": stretches[:STRETCHES], "points": points[-POINTS:],
-            "more": len(stretches) > STRETCHES or len(points) > POINTS}
+            "more": len(stretches) > STRETCHES or len(points) > POINTS, "coverage": seen.as_json(),
+            "no_answer": [{"node_id": redact(n)[:64], "sensor_id": redact(s)[:64]}
+                          for n, s in sorted(every - answered)]}

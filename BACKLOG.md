@@ -159,7 +159,13 @@
   case, a plan check on PostgreSQL. A sensor that sends no `sensor.health` makes the health lookup walk back through
   its events (as before, through `ix_events_type_ts`).
 - [x] Run CI: the workflow ran on GitHub (2026-12-16); the first run on `main` passed dependencies, test, stack (Docker) and image.
-- [ ] arm64 image: builds in CI under QEMU; never run, never built on a Pi or here (docs/RELEASING.md).
+- [ ] arm64 image: a CI job (`arm64`) builds it on a native arm64 runner and runs it with the three compose smoke tests.
+  Never built or run on a Pi; the vision flavour and the plugin sandbox are not run on arm64 (docs/RELEASING.md).
+- [ ] Tools for the proofs on an installed node (docs/PI-OPERATIONS.md, experimental):
+  - [x] `scripts/pi_reconcile.py`: every event of a window reconciled by id (`window`, `watch`, `restarts`).
+  - [ ] Run `watch` over an unbroken 72 hours, and `restarts` on a trial node.
+  - [x] `scripts/bench_spool.py`: spool write rate and WAL size (B8).
+  - [ ] Run it on the Pi's SD card, and on an SSD.
 - [ ] Package hashes, image signing and pinned CI actions (ADR-0013, partly implemented):
   - [x] Hash-pinned `requirements-base.txt` / `requirements-vision.txt`, Dockerfile `--require-hashes` with a `FLAVOUR` argument; `scripts/check_hashes.py` (offline, also in ci_local.sh and ci.yml) and `tests/test_supply_chain.py`. CI's `image` job builds the base flavour from these files for amd64 and arm64; the vision flavour has not been built in CI.
   - [ ] Image signing: procedure written in docs/RELEASING.md, never executed; no image is published.
@@ -232,7 +238,7 @@
     because core and the API are two processes on it. `scripts/sqlite_wal_race.py` damaged a database in 2 of 12 runs of 25 s on 3.46.1 and
     in none of 12 on 3.54.1 (2026-12-22, one amd64 machine under load). The image now installs Debian forky's 3.54.1-2, pinned by sha256
     (docs/RELEASING.md).
-  - [ ] SQLite pin: the arm64 package is hashed and built in CI under QEMU but never run; the other two-host scenarios
+  - [ ] SQLite pin: the arm64 package is hashed, built in CI and run there on a native runner, never on a Pi; the other two-host scenarios
     were not run on the new image (CI runs the compose smoke tests and the container plugin test); no tool updates the pin; servers without containers use the host's
     SQLite and core does not warn about an affected version.
   - [x] The edge spool records what core answered for each event (`outcome`: accepted, duplicate, rejected, other).
@@ -243,7 +249,7 @@
     "in the future" no longer count towards the flag, and a step under a second does not record it again.
 - [x] Out-of-process plugins (ADR-0011, experimental; unavailable on stock Raspberry Pi OS: its kernel has no Landlock, so plugins refuse to start there): Landlock + seccomp + limits, every event checked. Verified inside the project image under rootless podman (tests/container_plugin_smoke.sh); CPU limit and `plugin.toml` manifest added, and a plugin in the full TLS compose stack passed once (tests/compose_plugin_smoke.sh, amd64). Not yet: Docker on a real host (CI runs the container plugin test with Docker), a real third-party plugin, testing on arm64, plugin signing, confining the built-in adapters.
 - [x] Plugins where the kernel has no Landlock: `backend = "container"` (ADR-0014, experimental), one rootless podman container per plugin (no network, read-only root, all capabilities dropped, no-new-privileges, pids/memory/cpus limits, local image only, same validator on every event). Verified 2026-12-16 on amd64 with rootless podman 5.7.0: `tests/test_container_plugins.py` (stand-in engine) and `tests/container_backend_smoke.sh` (real podman: facts inside the container, events through the validator, refused events, a hang and a crash each leave no container, stop removes it). Cgroup controllers were delegated on that host, so the limits were reported as enforced but not exercised (no test hits the memory, pids or CPU limit).
-  - [ ] Not verified: an arm64 image (built in CI only, never run), a Raspberry Pi, a host whose kernel has no Landlock (here Landlock also applied inside the container), `--device` passing, Docker, a host without cgroup controllers, a full compose stack.
+  - [ ] Not verified: the plugin sandbox in an arm64 image (CI runs the image, not the plugins), a Raspberry Pi, a host whose kernel has no Landlock (here Landlock also applied inside the container), `--device` passing, Docker, a host without cgroup controllers, a full compose stack.
 - [x] Summary reads only camera health and the rain flag instead of every heartbeat and observation: same answers, about 3.5x faster (synthetic, one host: 35 days 0.98 s to 0.32 s, 365 days 12.7 s to 3.6 s).
 - [x] Rollup for long-range queries: rain per 15 minutes, kept in step with deletion by triggers (ADR-0015).
 - [x] One-year summary under 1.5 s: 0.75 s (median of 5, 951,920 synthetic events, load about 2, 2026-12-14). Under heavy load (18) it was 1.25 to 1.78 s.
@@ -801,13 +807,15 @@
 - [ ] The same with real password managers: **none was tried**. The fields say what they are (one's own name, new and present password; "off" for a password that is for somebody else). A manager that ignores "off" could offer to save somebody else's new password as the admin's own.
 - [ ] An account that was given a password and never used can wait for ever. Decide whether a given password ends after some days.
 - [ ] *Sign out everywhere* by an admin needs the audit log. If the disk is full, only `users add NAME` ends the sessions of somebody else.
-- [ ] Accounts limited to places (ADR-0041): alerts and tokens by place when somebody asks. The dialog for the admin and the
-  warning in the zone editor before a given name is used again are built. PostgreSQL: tests exist, see the pull request for what was run.
+- [ ] Accounts limited to places (ADR-0041): tokens and sent alerts by place when somebody asks. The saved alerts in the dashboard
+  (experimental, read only), the dialog for the admin and the warning in the zone editor before a given name is used again are
+  built. PostgreSQL: tests exist, see the pull request for what was run.
 - [ ] Dialog for these accounts: a change that the server finishes later than the page's second look (45 s) shows only when the list is loaded
   again. In the zone editor no detection boxes show if the answer with them always takes longer than the next picture (10 s).
 - [ ] `needs_detector` in `/api/summary` looks at all cameras, also those that show a viewer no zone. To see it: one camera whose `sensor.adapter`
   says `vehicle_events: false` gives true; add a second one that can tell vehicles and whose zones are masked, and a viewer gets false.
-  An account limited to places is told of its own cameras only.
+  An account limited to places is told of its own cameras only. Asking only the cameras that show a viewer a zone is wrong: the
+  vehicles of a camera with only a line, or without zones, are in their figures (`tests/test_place_limits.py`).
 - [ ] `/api/privacy` names a sensor and its node to a viewer once a consent has an end, also if no zone of it is shown. To see it:
   `POST /api/privacy/consent` for a sensor as admin, then `GET /api/privacy` as viewer. Decide whether that is meant.
 - [x] Losses at a node are shown to operators and admins as the advisory `events_lost` (and `spool_damaged`), with the number, until 7 days after the
@@ -1050,6 +1058,12 @@
   disabled for the next person who signs in on that tab; a test is lost if the settings change while its connection fails.
 - [x] Coverage beside every count (ADR-0029, experimental): dashboard, `/api/history`, export rows, alert history, `cameras_now`, sent messages, walk
   test, `/api/rf`, rain comparison, Home Assistant, `/metrics`. `tests/test_coverage_agree.py` checks that they say the same of the same time.
+- [x] Coverage where it was still missing (experimental, made-up data only, `tests/test_watched_gaps.py`): vehicles present in Home Assistant, part of a
+  walk test, the presence list, unrecognized devices, changes and lost events on the timeline, lost events in the CSV report, changes in the alert
+  history and banners.
+- [ ] Coverage still missing: changes of radio settings and of the detector's model, threshold and frame rate are not recorded; `/metrics` has no
+  figure for setup changes or radios; alert messages say nothing of changes; `/api/events` and the first-run counts carry no coverage. Owner decisions:
+  whether a changed privacy mask is said, and whether Home Assistant keeps showing a presence state while its sensor is silent.
 - [x] Coverage tried with a running Home Assistant: the state *unknown*, `expire_after`, and retained messages after a restart of Home Assistant.
 - [ ] Coverage: try it with a real outage and a Pi; measure the alert poll there (32 ms for the word alone on a loaded workstation, 4 cameras, 90 days, 20,000 audit records, so it is kept 30 s).
 - [ ] Coverage: a sensor that is no camera (weather, radio, door) cannot be marked as removed. It counts as silent in the history until its reports expire or

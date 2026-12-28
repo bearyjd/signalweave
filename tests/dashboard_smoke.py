@@ -76,7 +76,7 @@ def png(width: int, height: int) -> bytes:
 
 # each tab and something that exists only once its data has been drawn
 TABS = {"Overview": "#feed tr td", "Activity": "#coverage:not(:empty)", "History": "#histstatus:not(:empty)",
-        "Radio": "#rf > *", "Admin": "#audit tr td"}
+        "Timeline": "#tlrows > *", "Radio": "#rf > *", "Admin": "#audit tr td"}
 
 results: list[tuple[str, bool, str]] = []
 skipped: list[str] = []
@@ -3081,7 +3081,7 @@ def first_run(page, tab, role: str) -> None:
     fr, sensors, summary = get("/api/first-run"), get("/api/sensors"), get("/api/summary?days=90")
     simulated = fr["state"] in ("simulated", "mixed")
     banner = page.locator("#simbanner")
-    for name in (n for n in TABS if role == "admin" or n != "Admin"):  # a viewer's Admin tab shows nothing to wait for
+    for name in (n for n in TABS if role == "admin" or n not in ("Admin", *(["Timeline"] if role == "viewer" else []))):
         tab(name)
         shown = banner.is_visible()
         check(f"{role} first run: the banner is {'shown' if simulated else 'not shown'} on {name}", shown == simulated,
@@ -3226,7 +3226,7 @@ def shown_to(page, tab, role: str) -> None:
     it cannot use."""
     offered = views(page)
     check(f"{role} shown: the Admin view is offered to those who have something in it",
-          offered == [t for t in TABS if t != "Admin" or role != "viewer"], offered)
+          offered == [t for t in TABS if t not in ("Admin", "Timeline") or role != "viewer"], offered)
     for name in offered:
         if name == "Admin" and role != "admin":
             page.click("#tabs button:text-is('Admin')")
@@ -4361,6 +4361,15 @@ def limited_account(page, tab) -> None:
     check("places: the viewer signs in and has only that place", set(zones) <= {zone}
           and theirs.locator("#tabs button:visible").all_inner_texts() == ["Overview", "Activity", "History"]
           and theirs.request.get(URL + "/api/sensors").status == 403 and not errors, (zones, errors))
+
+    theirs.click("#tabs button:text-is('Overview')")
+    theirs.click("#placealerts #alertbox > summary")
+    expect(theirs.locator("#alertpastnote")).not_to_have_text("Loading…")
+    check("places: it has the saved alerts, and nothing to change or send them with",
+          theirs.locator("#alertbox").is_visible() and theirs.locator("#attentioncard").is_hidden()
+          and theirs.locator("#alertadd, #alertquiet, #delivery, #mail, #alertlist button").locator("visible=true")
+          .count() == 0 and "could not" not in theirs.inner_text("#alertbox") and not errors,
+          (theirs.inner_text("#alertbox"), errors))
 
     redrawn(page, tab, node, sensor, zone)
 

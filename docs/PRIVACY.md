@@ -67,7 +67,8 @@ before the capability is enabled.
   "something is hidden here" would itself say when there was activity. Which zones may be shown is decided as for the saved
   alerts (next item), at each request. A list that is open while that changes has to be loaded again.
 - An account can be limited to some zones and lines (ADR-0041, experimental). It is told only of what was seen in those, and of the
-  gaps of their cameras: no radio, weather, position, health, presence or alerts, and no name of anything else. It never says whether there is more. The same holds for every total,
+  gaps of their cameras: no radio, weather, position, health or presence, and no name of anything else. Its saved alerts
+  (experimental) are made of the same alone. Alerts that are sent are not limited by account. It never says whether there is more. The same holds for every total,
   comparison and file that it gets: they are counted from that alone.
   This is a limit of what the server answers, not of what somebody can conclude: whoever enters the yard came through the gate.
 - A camera that has been off for over 7 days has no valid report of its zones, so a viewer sees none of its earlier events
@@ -120,8 +121,9 @@ before the capability is enabled.
   change of a zone, nothing about a forgotten node and no cause that is for operators; that something is withheld there reads "not certain". Every viewer reads
   the same sentence about zones, whether or not one is masked.
 - The rows an export can begin with hold names of nodes, sensors and zones, and times of gaps: no events. The audit record counts the events only.
-- A report (`GET /api/report`, every signed-in account) holds totals by day or week, for the site and each zone: no node, sensor, track or
-  time of an event. A viewer's holds no zone that is masked and says `limited` whether or not one is. Nothing of it is kept on the server but the audit record
+- A report (`GET /api/report`, every signed-in account) holds totals by day or week, for the site and each zone: no sensor, track or
+  time of an event, and no node, except in the column `node_losses`: for an operator or admin (also an API token with such a
+  view) it names the nodes that lost events or whose store was damaged, with the number of lost events. A viewer's holds no zone that is masked and says `limited` whether or not one is. Nothing of it is kept on the server but the audit record
   `data.report` (who, which days of which time zone, by day or week, real or simulated). **A saved file cannot be taken back:** it outlives the retention, a deletion and a
   zone that is masked later. Delete old files yourself.
 - An alert that is sent says in one word whether the time since a given moment was watched, as a viewer is told. Home Assistant gets one word
