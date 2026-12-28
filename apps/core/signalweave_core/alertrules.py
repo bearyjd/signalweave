@@ -39,7 +39,8 @@ MAIL_KEY, MAIL_STATE_KEY = "alert_mail", "alert_mail_state"  # the same for mail
 KEY = "alert_rules"  # row of `settings`: {"rules": [...], "quiet": [start, end] or null}
 MAX_RULES = 20
 # kinds that say something happened. The others are measurements and reports sent all the time: each would match.
-ACTIVITY_TYPES = tuple(sorted(t for t in EVENT_TYPES if t.startswith(("vision.", "contact.", "presence."))))
+ACTIVITY_TYPES = tuple(sorted(t for t in EVENT_TYPES if t.startswith(("vision.", "contact.", "presence."))
+                              and t != "presence.unrecognized"))  # never sent out by a rule (ADR-0048)
 COOLDOWNS = (5, 15, 30, 60, 240, 1440)  # minutes
 LEVELS = ("error", "all")
 SOURCES = ("all", "real", "simulated")

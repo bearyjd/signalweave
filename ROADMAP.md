@@ -54,7 +54,7 @@ change each:
    ADR-0046).
 3. Sweep: a signal strength meter per band, to search one's own car and belongings. Experimental, receive-only (built,
    ADR-0047; not tried with a tracker).
-4. "An unrecognized device is on the network", as yes or no, the latest only. Not built.
+4. When unrecognized devices were on a node's network, how many at once, and a map of where the node was (experimental, ADR-0048).
 5. A timeline of movement, radio activity, counts and registered devices (built, experimental, ADR-0049; tried with made-up data only).
 6. A handover file with checksums and notes in plain words (built, experimental, ADR-0050).
 

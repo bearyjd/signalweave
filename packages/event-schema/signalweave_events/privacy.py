@@ -86,6 +86,8 @@ EVENT_TYPES: dict[str, dict[str, Any]] = {
     "weather.observation": {"temp_c": NUM, "raining": BOOL, "humidity_pct": NUM},
     "contact.state": {"name": LABEL, "open": BOOL},
     "presence.enrolled_device": {"enrollment_ref": LABEL, "present": BOOL, "withdrawn": BOOL},
+    # whether anything not registered was on the node's network, and how many at once (ADR-0048): nothing about which
+    "presence.unrecognized": {"present": BOOL, "count": NUM},
     "vision.motion.detected": {"area_fraction": NUM},
     "vision.vehicle.entered": _VEHICLE,
     "vision.vehicle.exited": _VEHICLE,
@@ -141,6 +143,7 @@ REQUIRED: dict[str, tuple[str, ...]] = {
     "weather.observation": ("temp_c",),
     "contact.state": ("name", "open"),
     "presence.enrolled_device": ("enrollment_ref", "present"),
+    "presence.unrecognized": ("present", "count"),
     "sensor.health": ("state",),
     "sensor.adapter": ("adapter", "synthetic"),
     "sensor.zones": ("polygon",),

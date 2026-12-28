@@ -246,6 +246,7 @@ OBSERVED = {
     "rf.spectrum": {"band": "ism_868", "bins_dbm": [-71.5, -80.0]},
     "rf.sweep": {"band": "ism_868", "power_dbm": -40.5}, "weather.observation": {"temp_c": 3.5},
     "presence.enrolled_device": {"enrollment_ref": "phone", "present": False},
+    "presence.unrecognized": {"present": True, "count": 1},
     "vision.motion.detected": {"area_fraction": 0.3},
     "sensor.view": {"view": "dark"},  # its end tells when a light was switched on
     **{kind: {"track_id": "marked"} if "track_id" in EVENT_TYPES[kind] else {} for kind in EVENT_TYPES

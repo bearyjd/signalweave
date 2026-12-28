@@ -29,7 +29,7 @@ label of a fixed shape. Zone, sensor and node names have their own fixed shapes.
 
 Required keys, without which an event is refused: `fix` (gps.fix); `band`, `power_dbm`, `noise_floor_dbm`, `occupancy` (rf.band_power);
 `band`, `bins_dbm` (rf.spectrum); `band`, `power_dbm` (rf.sweep); `temp_c` (weather); `name`, `open` (contact); `enrollment_ref`,
-`present` (presence); `state` (sensor.health); `adapter`, `synthetic` (sensor.adapter); `polygon` (sensor.zones); `view` (sensor.view);
+`present` (presence.enrolled_device); `present`, `count` (presence.unrecognized); `state` (sensor.health); `adapter`, `synthetic` (sensor.adapter); `polygon` (sensor.zones); `view` (sensor.view);
 `option`, `synthetic`, `chosen` (sensor.option); `seq`, `result` (node.command); `remote_settings`, `commands_refused` (node.status);
 `switchable`, `last_switch` (node.software); `track_id` (vision, except motion and the crossings of a line).
 
@@ -42,6 +42,7 @@ Required keys, without which an event is refused: `fix` (gps.fix); `band`, `powe
 | `weather.observation` | temp_c, raining, humidity_pct |
 | `contact.state` | name, open |
 | `presence.enrolled_device` | enrollment_ref, present, withdrawn (core then erases that ref's history) |
+| `presence.unrecognized` | present, count (both required): whether anything not enrolled was on the node's network, and how many at once; nothing about which (ADR-0048) |
 | `vision.motion.detected` | area_fraction |
 | `vision.{vehicle,person,animal,package}.{entered,exited}` | track_id, direction, dwell_s; vehicle: category, color; animal: category |
 | `vision.person.detected` | track_id, direction, dwell_s |

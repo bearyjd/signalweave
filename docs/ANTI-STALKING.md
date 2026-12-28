@@ -25,14 +25,15 @@ It may still be telling somebody where it is, and so where you are.
 - It does not say who is following you.
 - It does not recognise a phone, a car or a tracker that you did not register, however often it has been near.
 - It does not decide that anything is "following" you or "does not belong".
-- It does not keep, count or send the identifiers of devices that are not registered as yours, and builds no history
-  of them. It takes no identifiers from another tool: known identifier fields, MAC addresses written with colons or
+- It does not keep or send the identifiers of devices that are not registered as yours, and builds no history of any
+  one of them. If you turn it on, it records when there were some, and how many. It takes no identifiers from another tool: known identifier fields, MAC addresses written with colons or
   dashes and numbers of 14 to 16 digits are refused. A value written another way can get through
   ([limits](PRIVACY.md)). The server's own audit log does keep the network (IP) address of whoever signs in, fails to
   sign in or uses an access token.
 
 One thing does look at other devices: the sensor for your own devices reads the list of addresses on your local
-network, compares each with your registered ones by a keyed hash, and discards the rest at once.
+network, compares each with your registered ones by a keyed hash, and discards the rest at once. If you turn it on, it keeps how
+many there were.
 
 The reason for these limits: a system that can follow other people's devices for a person who is followed can follow
 anybody who passes by. The rules are in [AGENTS.md](../AGENTS.md) and [PRIVACY.md](PRIVACY.md).
@@ -47,7 +48,7 @@ anybody who passes by. The rules are in [AGENTS.md](../AGENTS.md) and [PRIVACY.m
 | Radio levels | How strong the bands are that the radio is set to (as the installer sets it up: only one narrow band at 915 MHz, so it does not cover Wi-Fi, Bluetooth or the mobile phone bands) | Experimental, hardware-dependent, not calibrated |
 | "Louder than usual" | A comparison with earlier weeks, for an operator or a token through the programming interface; the dashboard does not show it. Needs 7 days of usable readings | Experimental |
 | Your own devices | "Home" or "away" for devices that you registered, on your local network. A sleeping phone can read as away | Experimental |
-| Unrecognized device | "Something that is not registered is on your network", with nothing about it | Planned |
+| Unrecognized devices | When something that you did not register was on a node's network, how many at once, and where the node was; nothing about which ([how](DEPLOYMENT.md#devices-you-did-not-register-experimental)) | Experimental; tried with made-up tables only |
 | Moving or standing | A box in a car notices that it moves and changes what its radio does ([how](DEPLOYMENT.md#a-node-in-a-car-experimental)) | Experimental, hardware-dependent; not tried on the road |
 | Sweep | A signal strength meter to search your car and belongings for something that transmits ([how](DEPLOYMENT.md#sweep-search-your-car-and-belongings-experimental)) | Experimental, hardware-dependent; never tried with a tracker |
 | Timeline | Movement, radio levels, counts and your devices side by side ([how](DEPLOYMENT.md#timeline-experimental)) | Experimental; tried with made-up data only |
@@ -83,7 +84,7 @@ No radio sweep shows any of these:
 - **Shared accounts and location sharing:** your Apple or Google account, a family plan, shared photos or maps.
 - **The app of your car's maker**, if somebody else has access to it.
 - **SignalWeave itself.** It records who of the registered devices is home, what the cameras count and, if asked, where
-  the box is, and, if set up in a car, when the box travelled (a viewer can infer this from the radio readings). Any account can see what the
+  the box is, when devices that are not registered were on its network, and, if set up in a car, when the box travelled (a viewer can infer this from the radio readings). Any account can see what the
   cameras count; an operator or admin account, such as that of whoever set it up, also sees who is home and where the box
   is. Alerts, access tokens and a
   Home Assistant connection can pass things on to somebody who has no account.

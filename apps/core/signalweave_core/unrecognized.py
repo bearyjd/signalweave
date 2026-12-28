@@ -1,0 +1,80 @@
+"""When something that is not registered was on a node's network, and where the node was then (ADR-0048).
+
+It says when, how many at once and the node's own position. Nothing tells one unrecognized device from another, so
+nothing here can say that the same one was there twice.
+"""
+from __future__ import annotations
+
+from bisect import bisect_left
+from datetime import datetime, timedelta
+
+from signalweave_events import format_ts, parse_ts
+
+from .service import CoreService
+
+GAP = timedelta(minutes=11)     # the sensor says it again every 5 minutes: a longer silence ends a stretch
+NEAR = timedelta(minutes=2)     # a position measured farther from the time than this does not place a sighting
+STRETCHES, POINTS = 500, 2000   # the newest of each that are given
+
+
+def _fixes(core: CoreService, times: list[datetime]) -> dict[tuple, list]:
+    """(node, simulated) -> its own positions near the given times, in time order. Only those are read: a month of a
+    GPS is far more than is needed, and most times there is nothing to place."""
+    windows: list[list[datetime]] = []
+    for at in sorted(times):
+        if windows and at - NEAR <= windows[-1][1]:
+            windows[-1][1] = at + NEAR
+        else:
+            windows.append([at - NEAR, at + NEAR])
+    out: dict[tuple, list] = {}
+    for start, end in windows:
+        for e in core.events("gps.fix", since=format_ts(start), until=format_ts(end + timedelta(seconds=1))):
+            m = e["metadata"]
+            if m.get("fix") in ("2d", "3d") and "lat" in m and "lon" in m:
+                key = (e["node_id"], bool(e["provenance"].get("synthetic")))
+                out.setdefault(key, []).append((parse_ts(e["timestamp"]), m["lat"], m["lon"]))
+    for found in out.values():
+        found.sort()
+    return out
+
+
+def _position(found: list, at: datetime) -> tuple[float, float] | None:
+    """The fix that is nearest in time, if it is near enough."""
+    i = bisect_left(found, (at,))
+    near = min(found[max(0, i - 1):i + 1], key=lambda f: abs(f[0] - at), default=None)
+    return (near[1], near[2]) if near and abs(near[0] - at) <= NEAR else None
+
+
+def sightings(core: CoreService, now: datetime, hours: int) -> dict:
+    """`stretches`: each unbroken time with something unrecognized, newest first. `points`: each answer in them that the
+    node's position is known for."""
+    gone, stretches, points, open_ = core.forgotten_nodes(), [], [], {}
+    with core.snapshot():
+        said = core.events("presence.unrecognized", since=format_ts(now - timedelta(hours=hours)))  # all of the period
+        fixes = _fixes(core, [parse_ts(e["timestamp"]) for e in said if e["metadata"]["present"]])
+        for e in sorted(said, key=lambda e: parse_ts(e["timestamp"])):
+            node, at, m = e["node_id"], parse_ts(e["timestamp"]), e["metadata"]
+            if node in gone:
+                continue
+            synthetic = bool(e["provenance"].get("synthetic"))
+            key = (node, e["sensor_id"], synthetic)
+            stretch = open_.get(key)
+            if stretch and at - parse_ts(stretch["to"]) > GAP:
+                stretch = open_.pop(key) and None
+            if not m["present"]:
+                open_.pop(key, None)
+                continue
+            if stretch is None:
+                stretch = {"node_id": node, "from": e["timestamp"], "to": e["timestamp"], "most": 0,
+                           "lat": None, "lon": None, "simulated": synthetic}
+                stretches.append(stretch)
+                open_[key] = stretch
+            stretch["to"], stretch["most"] = e["timestamp"], max(stretch["most"], int(m["count"]))
+            if where := _position(fixes.get((node, synthetic), []), at):
+                if stretch["lat"] is None:
+                    stretch["lat"], stretch["lon"] = where
+                points.append({"node_id": node, "at": e["timestamp"], "count": int(m["count"]),
+                               "lat": where[0], "lon": where[1], "simulated": synthetic})
+    stretches.sort(key=lambda s: parse_ts(s["from"]), reverse=True)
+    return {"stretches": stretches[:STRETCHES], "points": points[-POINTS:],
+            "more": len(stretches) > STRETCHES or len(points) > POINTS}

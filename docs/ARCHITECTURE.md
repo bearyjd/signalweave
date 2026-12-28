@@ -2574,10 +2574,10 @@ track everybody who comes near.
    operator registered, the box's own movement, and records for handover.
 2. No identifier of an unregistered device is kept, counted, sent, followed over time or taken from another tool. The
    presence sensor reads the addresses on the local network, compares each with the registered ones by a keyed hash and
-   discards the rest at once; nothing else looks at one. The check on incoming data knows fields and formats, not every
+   discards the rest at once (how many there were is kept, if ADR-0048 is turned on); nothing else looks at one. The check on incoming data knows fields and formats, not every
    way of writing a value ([PRIVACY.md](PRIVACY.md), limits).
 3. Where unregistered devices are told at all, it is as one yes or no, of which only the latest is kept: no history that
-   could be laid beside counts of people or vehicles.
+   could be laid beside counts of people or vehicles. **Replaced by ADR-0048** (2026-12-28): the times and the number are kept.
 4. Nothing is classified as following or not belonging. A person draws that conclusion from the records.
 5. A search for a hidden transmitter is a signal strength meter for the operator's own property, receive-only.
 6. What a moving box does differently is written on the node, in the sensor's own settings. The server cannot set it.
@@ -2637,7 +2637,26 @@ so. A server older than this refuses `rf.sweep`.
 
 **Cost of reversing.** Low: drop the table, the event type, the route and the card. Schema stays 1.
 
-ADR-0048 is kept for a change that is not merged.
+### ADR-0048: Unrecognized devices are recorded with the time, and shown where the node was
+
+**Status:** accepted 2026-12-28 by the owner, experimental. It replaces the "latest only" rule of ADR-0045 item 3.
+
+**Context.** The owner wants to see when something that they did not register was on a node's network, and where the node was.
+
+**Decision.**
+1. The presence sensor, when `report_unrecognized` is set, counts in each reading of its neighbour table what is not enrolled, and sends
+   `presence.unrecognized` with `present` and `count` of that reading, at once when it rises and otherwise every 5 minutes; "none" only `away_after_s` after the
+   last one was found.
+   It holds no address and no hash of one between readings. It says "none" only after watching and only while something enrolled is seen.
+2. These are ordinary events with `standard` retention, read by operators and admins, deleted and exported like other events, and never
+   sent out by an alert rule.
+3. The position is not part of them. When the dashboard asks, core takes the node's own GPS fix nearest in time (within 2 minutes; simulated
+   never places real). The map is drawn by the page and has no streets: nothing is fetched from outside.
+
+**Still not built.** Nothing that tells one unrecognized device from another, so nothing can say that one was seen before or follows anyone.
+
+**Consequences.** The store now holds when unregistered devices, a visitor's for example, were there. It only sees devices that joined the
+node's network.
 
 ### ADR-0049: The timeline sets known things side by side and judges none
 

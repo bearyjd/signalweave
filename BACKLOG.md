@@ -137,7 +137,8 @@
 ## Anti-stalking suite (2026-12-27, experimental, ADR-0045)
 - [x] Name and scope (docs/ANTI-STALKING.md); a moving node changes its radio settings (ADR-0046); sweep (ADR-0047); timeline (ADR-0049);
   handover bundle (ADR-0050).
-- [ ] "An unrecognized device is on the network" (ROADMAP.md, anti-stalking item 4): not merged.
+- [x] Unrecognized devices: times, counts and a map of the node's positions (ADR-0048).
+- [ ] Try it on a real network with a GPS fix.
 - [ ] Try the moving node on the road, and the sweep with a real tracker.
 
 ## Software

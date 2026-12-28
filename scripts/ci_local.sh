@@ -25,6 +25,7 @@ step "pytest"
 "$VENV/bin/python" -m pytest tests
 step "node --check"
 node --check apps/api/signalweave_api/static/app.js
+node --check apps/api/signalweave_api/static/unrecognized.js
 node --check apps/api/signalweave_api/static/alerts.js
 node --check apps/api/signalweave_api/static/places.js
 node --check apps/api/signalweave_api/static/names.js
