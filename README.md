@@ -23,6 +23,7 @@ flowchart LR
     C --> D["API and dashboard"]
   end
   E -- "MQTT over TLS" --> B
+  B -. "signed settings, if turned on" .-> E
   D --> U["🖥️ Your browser"]
   C -. "alerts, if set up" .-> A["🔔 An address or mail server<br>on your network"]
 ```

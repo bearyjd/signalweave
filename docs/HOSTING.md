@@ -1,7 +1,8 @@
 # Your own git host
 
-SignalWeave runs from a copy of this folder. It does not need GitHub to run: no script reads the address of a git remote, and a server or a
-Pi can also be installed from a folder with no internet at all ([Without internet](INSTALL.md#8-without-internet)).
+SignalWeave runs from a copy of this folder. It does not need GitHub to run: no script reads the address of a git remote. A server (amd64)
+and a Pi can also be installed without internet, from a bundle made on a computer that has it (experimental, with limits:
+[Without internet](INSTALL.md#8-without-internet)).
 
 ## Make your copy
 
@@ -36,6 +37,8 @@ git push mine main --tags
 
 ## Use your copy
 
+The address below is the one for the SSH way; for a web host, use the address that it shows.
+
 ```sh
 git clone you@your-host:signalweave.git
 ```
@@ -44,13 +47,16 @@ For a server that is installed already, in its folder:
 
 ```sh
 git remote set-url origin you@your-host:signalweave.git
-git pull
+git fetch origin && git switch main && git pull
 ```
+
+`git switch main` is needed in a folder that came from a bundle or was put back with `git checkout`: it is on no branch.
 
 Then update as usual ([Update](INSTALL.md#update)).
 
 ## Get new versions into your copy
 
+This assumes that your copy only follows GitHub. If you commit to it, merge those commits into this clone first, or the push is refused.
 In the clone that you made above, where `origin` is still GitHub:
 
 ```sh
@@ -68,6 +74,7 @@ git push mine main --tags
 
 ## Downloads that remain
 
-Your copy holds the source, not what it is built from. An install with internet still fetches Python packages (PyPI), container images and,
-for a camera, the detector model (GitHub releases, `scripts/fetch_model.py`). To install with none of these, make a bundle on a computer
-that has internet: [Without internet](INSTALL.md#8-without-internet).
+Your copy holds the source, not what it is built from. An install with internet still fetches system packages (git, openssl, podman and
+others), Python packages (PyPI), container images, a SQLite package (`snapshot.debian.org`) and, for a camera, the detector model (GitHub
+releases, `scripts/fetch_model.py`). A bundle carries most of these, but not the system packages: those have to be on each machine
+already ([Without internet](INSTALL.md#8-without-internet)).
