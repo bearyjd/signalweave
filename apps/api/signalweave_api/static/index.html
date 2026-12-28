@@ -287,10 +287,13 @@
   <section data-tab="Timeline" hidden>
     <p class="muted">What was known, side by side. A hatched cell means not watched, or a view that was in doubt; an empty one that nothing is known. Neither means that nothing happened. Two things at the same time are not thereby connected.</p>
     <p><label>Period <select id="tlhours"><option value="6">Last 6 hours</option><option value="24" selected>Last 24 hours</option><option value="168">Last 7 days</option></select></label></p>
-    <div class="card"><div id="tlrows"></div></div>
+    <div class="card"><div id="tlrows"></div><ul id="tlnotes" class="watched" hidden></ul>
+      <p class="muted">A cell with a bar at its left edge holds a change of the camera, a zone or a line. The list names the newest.</p></div>
     <div class="card"><h2>Unrecognized devices</h2>
       <p class="muted">Times when something that you did not register was on a node's network, and where the node was. It cannot tell one such device from another, and it does not see devices that never joined the network. A device that stays joined but idle stops being counted, so an end or a gap does not show that it left.</p>
       <p><label>Period <select id="unhours"><option value="24" selected>Last 24 hours</option><option value="168">Last 7 days</option><option value="720">Last 30 days</option></select></label></p>
+      <ul id="unwatched" class="watched" hidden></ul>
+      <p class="muted">Watching here means that the presence sensor kept reporting. It does not show that every device could be seen.</p>
       <div id="unmap"></div><div class="scroll tall"><table id="unrows" class="stack"></table></div><p id="unnote" class="muted"></p></div>
   </section>
 

@@ -248,11 +248,13 @@ def note_losses(core: Any, event: dict[str, Any], now: datetime) -> None:
 
 
 def recent_losses(core: Any, now: datetime) -> list[dict[str, Any]]:
-    """Per node that is not forgotten: events lost and spools damaged, while that is to be shown."""
+    """Per node that is not forgotten: events lost and spools damaged, while that is to be shown. `at`: when core was
+    last told of one of these."""
     out, forgotten = [], core.forgotten_nodes()
     for key, state in _loss_rows(core):
         node = key[len(LOSS_KEY):]
         lost, damaged = _standing(state["lost"], now), _standing(state["damaged"], now)
         if (lost or damaged) and node not in forgotten:
-            out.append({"node": node, "lost": lost, "damaged": damaged})
+            at = max(state[k][1] for k, n in (("lost", lost), ("damaged", damaged)) if n)
+            out.append({"node": node, "lost": lost, "damaged": damaged, "at": min(at, now)})
     return out

@@ -1349,7 +1349,7 @@ The history of alerts and the word for the cameras now ask once for each source,
 JSON lines carry the same as objects with `timestamp`, `event_type`, `node_id`, `sensor_id`, `zone` and `metadata`. They have no `event_id` and no `provenance`, and are not events. No event type begins with `coverage.`. All gaps are written, not only 100.
 
 **The report** (`GET /api/report`, experimental) is a CSV file of totals with one row for each day or ISO week and area, the site first and then each zone. Its columns are `REPORT_COLUMNS` in `apps/api/signalweave_api/exporting.py`:
-`period, starts, ends, timezone, ended, area, zone, data, vehicles, people, animals, packages, state, length_s, watched_s, not_watched_s, unknown_s, some_s, reasons, setup_changes, may_change, figures, made_utc, view_notes`.
+`period, starts, ends, timezone, ended, area, zone, data, vehicles, people, animals, packages, state, length_s, watched_s, not_watched_s, unknown_s, some_s, reasons, setup_changes, may_change, figures, made_utc, view_notes`, the columns of lines if a line is in the file, and last `node_losses`.
 The counts and the state are those of the dashboard (`arrivals.totals`). A count of 0 with `some_s` 0 is an empty cell. A camera that says it can tell no vehicles, but sent people, animals or packages under the same adapter and version, before the next change, counts as watching here for that time; the cell for vehicles is empty instead of 0 unless a camera that can tell them watched. `reasons` are the words of decision 2, `setup_changes` those of `changes`, joined with `;`. `may_change` is `yes` until 15 minutes after the end of the period, and if `not_heard` is among the reasons or hidden behind one that comes before it.
 A viewer's zones are those that the cameras of the figure show them now (`Coverage.to_list`), so a masked zone is absent, and every viewer's file says `limited`. Nothing is stored.
 
@@ -1403,7 +1403,16 @@ A viewer's zones are those that the cameras of the figure show them now (`Covera
 - That an event was deleted after a backup, if it was stamped before the backup but arrived after it: once the backup is restored, that time still reads as watched.
 - What was stored before a sweep under a shorter "long" retention, once that setting is long again: the sweep's record does not say whether a fault was among what it took, so that time reads as `expired`.
 - A clock that is wrong for days while single reports seem to come live is judged by the reports of about five days around the period, not by all that are stored. So an hour that was sent late, after such a clock was put right, can read as "not known" when it is asked for alone, and as watched in a longer period. If no report at all came live, all of that camera's reports are read, as for the longest period.
-- A message that was sent (ADR-0028) is not corrected when a backlog arrives. `/api/events` and `/api/presence` answer with a bare list, which has no room for the object.
+- A message that was sent (ADR-0028) is not corrected when a backlog arrives, and says nothing of a changed zone or setting. `/api/events` and `/api/presence` answer with a bare list, which has no room for the object.
+
+**Added 2026-12-28** (experimental, made-up data only). Where a figure had no room for the whole object, it got one word of it:
+- Home Assistant: `vehicles_present` is unknown, not 0, unless the cameras are watched now (the last 15 minutes). A number above 0 is sent as it is, as the dashboard shows it.
+- Walk test: a zone not seen says when the camera was not watching, or is not known to have been, for part of the walk.
+- `/api/presence`: each item has `watching`, the sensor's state now. The card says "not known now (last: ...)" otherwise.
+- `/api/unrecognized`: `coverage` of the sensors that have ever sent such an answer, and a stretch ends at a time in which its sensor was not watching. Watched means that the sensor reported, not that it could see every device.
+- `/api/timeline`: `coverage` with the changes and, of every node with a row, the losses; `changed` cells for cameras, zones and lines.
+- Report: the last column `node_losses`, empty for a viewer. Lost events have no time, so it marks every row whose period began before core was last told of the loss, for as long as the loss is shown (7 days).
+- Alerts: the history lists the changes; a banner of something that cameras see has `changes`, the kinds that fall in its cooldown, for a viewer only that a camera came or went.
 
 **Rejected.** *A table of coverage per hour:* faster, but every late event, deletion and sweep would have to correct it. *Ending a camera by itself after some days of silence:* a dead camera would drop out of the total and make it look complete, which is the fault this removes. *Deriving zones from the events in them:* a quiet zone would seem not to exist, and it would bring back masked ones. *The 24-hour strip as the source:* it goes by time of receipt, so a delivered backlog stays silent there. *Marking silence as `not_watched` at once:* the node may be watching and unable to send. *A second file for the coverage of an export:* it gets lost.
 

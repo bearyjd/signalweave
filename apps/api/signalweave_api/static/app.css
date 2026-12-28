@@ -89,6 +89,7 @@ section.unloaded > :not(.ownstate) { display:none; }
 .stripname { flex:0 0 18rem; overflow-wrap:anywhere; }
 .strip { flex:1; display:flex; height:1rem; min-width:0; }
 .strip .cell { flex:1; min-width:0; }
+.strip .cell.changed { box-shadow:inset 3px 0 0 var(--fg); }
 .cell.ok { background:var(--good); } .cell.degraded { background:#d29922; } .cell.failed { background:var(--bad); }
 .cell.disabled, .cell.unknown { background:var(--muted); }
 .cell.moved, .cell.level, .cell.seen, .cell.home { background:var(--accent); }

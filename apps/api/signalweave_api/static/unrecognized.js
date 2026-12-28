@@ -41,6 +41,7 @@ function unMap(points) {
 }
 
 function drawUnrecognized(data) {
+  drawLines("#unwatched", sayCoverage(data.coverage, atNow(), false));
   $("#unmap").replaceChildren(...(data.points.length ? [unMap(data.points)] : []));
   table($("#unrows"), ["From", "To", "Node", "Most at once", "Node position"], data.stretches.map((s) => [
     when(s.from), when(s.to), s.simulated ? `${s.node_id} (simulated)` : s.node_id, s.most,

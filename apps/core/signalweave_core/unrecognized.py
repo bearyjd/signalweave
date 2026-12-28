@@ -9,7 +9,9 @@ from bisect import bisect_left
 from datetime import datetime, timedelta
 
 from signalweave_events import format_ts, parse_ts
+from signalweave_events.privacy import redact
 
+from .coverage import Scope, coverage
 from .service import CoreService
 
 GAP = timedelta(minutes=11)     # the sensor says it again every 5 minutes: a longer silence ends a stretch
@@ -47,10 +49,18 @@ def _position(found: list, at: datetime) -> tuple[float, float] | None:
 
 def sightings(core: CoreService, now: datetime, hours: int) -> dict:
     """`stretches`: each unbroken time with something unrecognized, newest first. `points`: each answer in them that the
-    node's position is known for."""
+    node's position is known for. `coverage`: when the sensors that have ever sent such an answer were reporting, also
+    one that sent nothing in this period. That they reported does not show that they could see a device."""
     gone, stretches, points, open_ = core.forgotten_nodes(), [], [], {}
     with core.snapshot():
         said = core.events("presence.unrecognized", since=format_ts(now - timedelta(hours=hours)))  # all of the period
+        sensors = tuple(sorted({(n, s) for n, s in core.db.execute(
+            "SELECT DISTINCT node_id, sensor_id FROM events WHERE event_type='presence.unrecognized'")
+            if n not in gone}))
+        seen = coverage(core, now - timedelta(hours=hours), now, now,
+                        Scope(("presence.unrecognized",), sensors=sensors))
+        # no stretch goes on over a time in which its sensor is known not to have watched
+        out_of = {k: [(s.start, s.end) for s in v if s.state == "not_watched"] for k, v in seen.sensors.items()}
         fixes = _fixes(core, [parse_ts(e["timestamp"]) for e in said if e["metadata"]["present"]])
         for e in sorted(said, key=lambda e: parse_ts(e["timestamp"])):
             node, at, m = e["node_id"], parse_ts(e["timestamp"]), e["metadata"]
@@ -59,7 +69,8 @@ def sightings(core: CoreService, now: datetime, hours: int) -> dict:
             synthetic = bool(e["provenance"].get("synthetic"))
             key = (node, e["sensor_id"], synthetic)
             stretch = open_.get(key)
-            if stretch and at - parse_ts(stretch["to"]) > GAP:
+            if stretch and (at - (last := parse_ts(stretch["to"])) > GAP or any(
+                    a < at and b > last for a, b in out_of.get((redact(node)[:64], redact(e["sensor_id"])[:64]), []))):
                 stretch = open_.pop(key) and None
             if not m["present"]:
                 open_.pop(key, None)
@@ -77,4 +88,4 @@ def sightings(core: CoreService, now: datetime, hours: int) -> dict:
                                "lat": where[0], "lon": where[1], "simulated": synthetic})
     stretches.sort(key=lambda s: parse_ts(s["from"]), reverse=True)
     return {"stretches": stretches[:STRETCHES], "points": points[-POINTS:],
-            "more": len(stretches) > STRETCHES or len(points) > POINTS}
+            "more": len(stretches) > STRETCHES or len(points) > POINTS, "coverage": seen.as_json()}

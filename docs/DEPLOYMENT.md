@@ -479,7 +479,8 @@ during one walk.
   when only some did, a fixed sentence says to check that the zone covers where you walked (no new cause, and the test
   raises no item on the panel). The result is the same fixed text for everyone: no image, face,
   track or identity is stored or returned, and a zone the camera masks is never reported, so it is never listed or
-  counted. API: `GET /api/walktests` (operator), `POST /api/walktests` and `/stop` with `{node, sensor}` (admin;
+  counted. A zone that was not seen says so if the camera was not watching, or is not known to have been, for part of the
+  walk. API: `GET /api/walktests` (operator), `POST /api/walktests` and `/stop` with `{node, sensor}` (admin;
   audit records `walktest.started` and `walktest.stopped`). The state is one row of `settings`.
 - Time. Which events belong to a test is decided by arrival order at core and core's receipt clock, not a node's
   timestamp, except that an event stamped more than 2 minutes before the start is a replay (a spool flush after a
@@ -512,7 +513,8 @@ first run are not read as a quiet street.
 
 **When nobody was watching** (experimental, ADR-0029): `Vehicle arrivals today` is *unknown*, not 0, if nothing arrived and no real camera is known to
 have watched at any time since midnight. `Cameras watched today` says how far to trust the number: `watched`, `partly`, `not_watched` or `unknown`. With
-`partly` the real number may be higher. An automation that compares the number should first check that it is not `unknown`. Except for
+`partly` the real number may be higher. `Vehicles present` is *unknown*, not 0, unless the real cameras were watching over the last 15 minutes; a number
+above 0 is sent also then, as the dashboard shows it, so it may be too low. An automation that compares a number should first check that it is not `unknown`. Except for
 presence, every state becomes *unavailable* 10 minutes after core stops sending. All three were seen in the trial above.
 
 **After a restart of Home Assistant** the states are back at once, because the broker keeps the last ones. It keeps them for 3 minutes, so a Home Assistant that is
@@ -1078,6 +1080,10 @@ shows where the node was then (ADR-0048). Tried with made-up tables only.
    (nothing is fetched from outside). The records are ordinary events: kept as long as standard data, deleted and exported with the rest, and
    in a handover bundle.
 
+Above the table it says when the presence sensors were not reporting, and a time in the table ends where its sensor was not watching. That a sensor
+reported does not show that it could see a device. The **Household presence** card on the Overview says "not known now" beside the last state while
+the device's sensor is not reporting.
+
 **What it misses.** The node only knows devices that have exchanged something with it: one that joined the network and never talked to the node
 is not noticed, and the node does not go looking. A connected device that goes quiet (a sleeping phone) stops being counted within minutes, so
 one visit can show as several times: a gap or a "To" does not show that it left. "To" is the last time a number was sent, at most 5 minutes
@@ -1095,7 +1101,8 @@ The Timeline tab (operators and admins) shows one period, 6 hours, 24 hours or 7
 whether a node with a GPS moved, the loudest reading of each radio band (shaded against that band only), the visits each
 camera zone and line counted, and whether your registered devices were there. A hatched cell means that the camera was
 not watching, that its view was dark, blocked or moved, or that this is not known; an empty one that nothing is known.
-Neither means that nothing happened. "Standing" is shown only where a running receiver with a fix said so throughout, at least every 3
+Neither means that nothing happened. A bar at the left edge of a camera's cell marks a change of the camera, a zone or a line, which is listed
+below with any events a node lost (those have no time, so no cell is marked). "Standing" is shown only where a running receiver with a fix said so throughout, at least every 3
 minutes. A device is "there" in a cell if it was there for any of it, "not there" only if that was known for all of it. A
 device's state is shown only while its sensor ran without a break since the state was reported, so after a restart or a
 fault the row is empty until it is reported again. Device reports are kept 7 days: one that has not changed for longer
