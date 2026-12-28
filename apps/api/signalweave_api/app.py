@@ -12,12 +12,12 @@ import re
 import sqlite3
 import threading
 import time
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from datetime import date, datetime, timedelta, timezone
 from itertools import chain, repeat
 from pathlib import Path
 from statistics import median
-from typing import Annotated
+from typing import Annotated, Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request, Response
@@ -1610,9 +1610,20 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     CHANGES_S = 120.0  # a change is recorded far less often, and this reads up to a day
     changed: dict = {}  # (the span, what the rule needs to be watched) -> (when, the kinds of change)
 
+    def alert_places(c: CoreService, who: dict) -> Callable[[], Places] | None:
+        """For a limited account what tells the places that it is shown now; None for any other (ADR-0041). Asked only
+        if a rule needs them: the open page polls, and to find them out takes reading the zone reports."""
+        return None if who["places"] is EVERYWHERE else lambda: allowed(c, who)["zones"]
+
+    def one_state(c: CoreService, who: dict):
+        """For a limited account, which places are shown and what is in them are of one state. Not for the others: the
+        list of problems, which only they may get, can write."""
+        return nullcontext() if who["places"] is EVERYWHERE else c.snapshot()
+
     @app.get("/api/alerts")
-    def alerts(who=Depends(viewer), c: CoreService = Depends(core)):
-        """The saved rules and what matches them now. The open dashboard asks every 10 seconds, on every view."""
+    def alerts(who=Depends(anybody), c: CoreService = Depends(core)):
+        """The saved rules and what matches them now. The open dashboard asks every 10 seconds, on every view. A
+        limited account gets the rules of its places and what was seen there."""
         rules, ref = AlertRules(c), reference(c)
 
         def cameras_now(*scopes: Scope) -> str | None:
@@ -1628,14 +1639,18 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             if held is None:
                 held = changed[minutes, scopes] = time.monotonic(), rules.changes_in(at, minutes, *scopes)
             return held[1]
-        return rules.current(ref, tz, **alert_view(who), cameras_now=cameras_now, changes_in=changes_in)
+        with one_state(c, who):
+            return rules.current(ref, tz, **alert_view(who), places=alert_places(c, who), cameras_now=cameras_now,
+                                 changes_in=changes_in)
 
     @app.get("/api/alerts/history")
-    def alerts_history(days: int = Query(7, ge=1, le=90), who=Depends(event_reader), c: CoreService = Depends(core)):
+    def alerts_history(days: int = Query(7, ge=1, le=90), who=Depends(history_reader),
+                       c: CoreService = Depends(core)):
         """What the rules match in the stored data of the last `days` days of the site, today included."""
         ref = reference(c)
         since = local_midnight(ref.astimezone(tz).date() - timedelta(days - 1), tz)
-        return AlertRules(c).past(since, ref, tz, **alert_view(who))
+        with one_state(c, who):
+            return AlertRules(c).past(since, ref, tz, **alert_view(who), places=alert_places(c, who))
 
     @app.get("/api/alerts/choices")
     def alerts_choices(who=Depends(operator), c: CoreService = Depends(core)):

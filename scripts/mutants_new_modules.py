@@ -703,7 +703,7 @@ EQUIVALENT: dict[str, str] = {
     "alertrules:AlertRules._said:bool:e['event_type'] == 'sensor.zones' and e['zone']#1":
         "core refuses a zone report without a zone, and a description has none",
     **{f"cameras:_descriptions:const:64#{k}": "no name of a zone or a line is longer than 32" for k in (1, 2)},
-    "cameras:line_names:cmp:line > zone#1": "no two events have one arrival number, and one of the two is there",
+    "cameras:place_names:cmp:line > zone#1": "no two events have one arrival number, and one of the two is there",
     "cameras:_descriptions:bool:zone and meta['points']#1": "core refuses points without a name, and a count with one",
     "alertrules:AlertRules._fast:const:19#1":
         "7 days ago to the second: it matters only for a record of that very second",

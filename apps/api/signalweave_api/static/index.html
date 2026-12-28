@@ -47,7 +47,8 @@
       <div id="attention" role="region" aria-labelledby="attentiontitle" aria-live="polite"></div>
       <details id="alertbox"><summary>Saved alerts <span id="alertsummary" class="muted"></span></summary>
         <p class="muted">While this page is open and someone is signed in, a rule that matches shows a banner on every view.
-          Rules are sent to a phone or another system only if that is set up below. Hours and days are those of the site (<span id="alertsite"></span>).</p>
+          <span class="wholesite">Rules are sent to a phone or another system only if that is set up below.</span>
+          <span class="placesonly" hidden>These are the saved rules that can be about your places, matched with what was seen there only.</span> Hours and days are those of the site (<span id="alertsite"></span>).</p>
         <ul id="alertlist"></ul>
         <p id="alertcameras" class="bad"></p>
         <p id="alertquietnow" class="muted"></p>
@@ -125,8 +126,8 @@
         </div>
         <h3>Alert history</h3>
         <p class="muted">What the rules, as they are now, match in the stored data, also from when nobody was looking and from before a rule
-          was saved. Nothing extra is kept: an entry goes when its events are deleted or expire. For system problems that are over, sensor
-          faults and silence are listed.</p>
+          was saved. Nothing extra is kept: an entry goes when its events are deleted or expire. <span class="wholesite">For system problems
+          that are over, sensor faults and silence are listed.</span></p>
         <form id="alertpastrange" class="row"><label>Show <select id="alertpastdays"><option value="1">Today</option>
           <option value="7" selected>Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option></select></label>
           <button class="quiet">Refresh</button></form>
@@ -134,6 +135,7 @@
         <ul id="alertpastwatched" class="watched"></ul>
         <div class="scroll tall"><table id="alertpast" class="stack"></table></div>
       </details></div>
+    <div class="card ownstate placesonly" id="placealerts" hidden></div>
     <div id="stats" class="stats"></div>
     <div class="card" id="watchcard"><h2>Was it watching? Last 24 hours</h2><ul id="watchday" class="watched"></ul>
       <div id="watchgone"></div><p id="watchmsg" role="status" tabindex="-1"></p>

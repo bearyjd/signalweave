@@ -22,6 +22,7 @@ from signalweave_api import places, users
 from signalweave_api.auth import EVERYWHERE, AuthStore
 from signalweave_api.secondstep import SecondStep
 from signalweave_core import cameras
+from signalweave_core.alertrules import AlertRules
 from signalweave_core.attention import Attention
 from signalweave_core.coverage import COUNTED, Scope, _Reader, coverage
 from signalweave_core.privacy_surface import forget, forget_count
@@ -90,6 +91,8 @@ FIGURES = {
     "/api/digest": [*(f"?hours={hours}{source}" for hours in (24, 72) for source in SOURCES), "?tz=Asia/Kolkata"],
     "/api/progress": [f"?days={days}{source}" for days in (7, 90) for source in SOURCES],
     "/api/first-run": [""],
+    "/api/alerts": [""],
+    "/api/alerts/history": ["?days=1", "?days=7"],
     "/api/report": [f"?since={{first}}&until={{last}}&by={by}&source={source}{tz}" for by in ("day", "week")
                     for source in ("real", "simulated") for tz in ("", "&tz=Asia/Kolkata")]}
 ASKED = {"/api/history": [("/api/history", f) for f in FILTERS], "/api/me": [("/api/me", None)],
@@ -114,6 +117,30 @@ REDRAWN = [0.2, 0.2, 0.8, 0.2, 0.8, 0.8]
 GIVEN = ({GATE, LINE, DOOR}, {GATE, LINE}, {GATE, LINE, DOOR, GONE}, {DOOR})  # by the seed
 PART = ({DOOR}, {LINE}, {GATE, DOOR}, {DOOR})  # some of the same, for another account
 FOREIGN = ("weather.", "gps.", "rf.", "wireless.", "presence.", "audit.", "node.")
+
+
+def alert_rule(n, type_, zone=None, **more):
+    """About all day, with a cooldown of a day, so that all of the last day is in a banner."""
+    return {"id": f"{n:016x}", "kind": "activity", "type": type_, "zone": zone, "days": list(range(7)), "start": 0,
+            "end": 0, "source": "all", "cooldown": 1440, "enabled": True, **more}
+
+
+def save_rules(s, *rules):
+    """As operators would have saved them, with ids that are the same on every install."""
+    with s.core.db:
+        s.core.db.execute(s.core.storage.upsert_setting_sql, ("alert_rules", json.dumps(
+            {"rules": list(rules), "quiet": None})))
+
+
+SYSTEM = {"kind": "system", "level": "all", "cooldown": 1440, "enabled": True}
+ENTERED, CROSSED_IN, CONTACT = "vision.vehicle.entered", "vision.vehicle.crossed_in", "contact.state"
+# anywhere, at names that may be given, at names that never are, and of the kinds that a limited account is not told of
+RULES = [alert_rule(n, *what) for n, what in enumerate([
+    (ENTERED,), (ENTERED, "Gate"), (ENTERED, "Kerb"), (ENTERED, "zz-Yard"), (CROSSED_IN,), (CROSSED_IN, "Gate"),
+    (CROSSED_IN, "Kerb"), (CROSSED_IN, "zz-Line"), (CONTACT,), (CONTACT, "Porch"), (CONTACT, "zz-Safe"),
+    ("vision.motion.detected",), ("presence.enrolled_device",)])] + [
+    alert_rule(20, ENTERED, source="real"), alert_rule(21, "vision.vehicle.exited", "Gate", enabled=False),
+    {"id": f"{30:016x}", **SYSTEM}, {"id": f"{31:016x}", **SYSTEM, "level": "error"}]
 
 
 def fill(s, seed, others, given=GIVEN[0]):
@@ -282,11 +309,14 @@ def fill(s, seed, others, given=GIVEN[0]):
     for _, do in sorted(rows, key=lambda r: -r[0]):
         do()
     cameras.update(s.core, s.now + timedelta(seconds=90))
+    save_rules(s, *RULES)
 
 
 def plain(value):
+    """Without what is drawn by chance on each install. Of the ids that a banner knows its matches by, their number
+    stays; that they are of events which the account may see is looked at apart."""
     if isinstance(value, dict):
-        return {k: plain(v) for k, v in value.items() if k not in ("event_id", "next")}
+        return {k: len(v) if k == "keys" else plain(v) for k, v in value.items() if k not in ("event_id", "next")}
     return [plain(v) for v in value] if isinstance(value, list) else value
 
 
@@ -327,6 +357,10 @@ def test_no_answer_changes_with_what_was_not_given(tmp_path, monkeypatch, seed):
                             assert sum(a == b for a, b in zip(one, two, strict=True)) < 20, "not in the clear"
                         if role in ("viewer", "yan"):
                             texts.append((url, filters, str(said(r))))
+            for role, c in clients[1:3]:  # yan and viewer: a banner names only events that they can list
+                listed = {e["event_id"] for e in c.get(f"/api/history?{query(s)}").json()["events"]}
+                keys = {k for a in c.get("/api/alerts").json()["alerts"] for k in a["keys"]}
+                assert keys <= listed, role
             return out, texts
         finally:
             s.core.close()
@@ -345,7 +379,11 @@ def test_no_answer_changes_with_what_was_not_given(tmp_path, monkeypatch, seed):
     counts = [n for n in summary["arrivals_by_day"].values() if n]
     assert bool(counts) == (GATE in given)
     assert (0 in summary["arrivals_by_day"].values()) <= (GONE not in given), "it is not known that it was none"
-    for path in ("/api/summary?days=2", "/api/digest?hours=72", "/api/report"):
+    alerts, past = (with_["viewer", url, "null"][1] for url in ("/api/alerts", "/api/alerts/history?days=7"))
+    assert {r["type"].split(".")[0] for r in alerts["rules"]} == {"vision", "contact"}, "no system or presence rule"
+    assert past["problems_since"] is None and past["entries"] and {z for e in past["entries"] for z in e["zones"]} <= {
+        place for *_, place in given - {GONE}}
+    for path in ("/api/summary?days=2", "/api/digest?hours=72", "/api/report", "/api/alerts", "/api/alerts/history"):
         differs = [k for k in with_ if k[0] == "operator" and k[1].startswith(path) and with_[k] != without[k]]
         assert differs, (path, "the hidden part is in what others are told")
 
@@ -436,6 +474,111 @@ def test_no_answer_has_a_name_that_was_not_given(site):
             assert got.status_code in (200, 403), (url, text)
             for name in ("zz", "b-cam", "Kerb", "Porch", "door"):
                 assert name not in text, (url, name)
+
+
+def alerts_of(c):
+    """(the rules listed, by rule how many match now, by rule how many in the history, the word for the cameras)"""
+    now, past = c.get("/api/alerts").json(), c.get("/api/alerts/history").json()
+    named = {r["id"]: (r.get("type"), r.get("zone")) for r in now["rules"]}
+    history = {}
+    for e in past["entries"]:
+        history[named[e["rule"]]] = history.get(named[e["rule"]], 0) + e["count"]
+    return (set(named.values()), {named[a["rule"]]: a["count"] for a in now["alerts"]}, history, now.get("cameras_now"))
+
+
+def test_the_alerts_of_a_limited_account(site):
+    """Of its places alone: nothing that names no zone, no list of problems, nobody at home, and no rule that names a
+    place by what only another one is."""
+    for m in range(60, -1, -5):
+        site.report(m + 0.2, "Gate")
+        site.ok(m)
+    site.report(3, "Yard", sensor="b-cam")
+    site.store("sensor.lines", 3, sensor="b-cam", zone="Gate", points=DIAGONAL)  # there "Gate" is a line
+    site.visit(20, "Gate", "t1")
+    site.store(ENTERED, 18, track_id="t2")  # names no zone
+    site.store(ENTERED, 17, zone="Yard", sensor="b-cam", track_id="t3")
+    site.store(CROSSED_IN, 16, zone="Gate", sensor="b-cam")
+    site.store("vision.motion.detected", 15, area_fraction=0.1)
+    site.store(CONTACT, 14, sensor="door", name="door", open=True)  # names no zone
+    site.store("presence.enrolled_device", 13, enrollment_ref="tablet", present=True)
+    save_rules(site, *(r for r in RULES if r["id"] != f"{20:016x}"))  # it has the type and zone of another
+    limit(site, GATE)
+    listed, now, past, word = alerts_of(site.client("viewer"))
+    assert listed == {(ENTERED, None), (ENTERED, "Gate"), (CROSSED_IN, None), (CONTACT, None),
+                      ("vision.motion.detected", None), ("vision.vehicle.exited", "Gate")}
+    assert now == past == {(ENTERED, None): 1, (ENTERED, "Gate"): 1}
+    listed, now, _, _ = alerts_of(site.client("operator"))
+    assert (None, None) in listed and now[ENTERED, None] == 3 and now[CROSSED_IN, "Gate"] == 1
+    c = site.client("viewer")
+    assert c.get("/api/alerts/choices").status_code == 403
+    assert c.put("/api/alerts/quiet", json={"quiet": None}, headers=H).status_code == 403
+
+
+@pytest.mark.parametrize("given, word", [
+    ((GATE,), "watched"), ((GATE, GONE), "unknown"), ((DOOR,), "unknown"), ((LINE,), "unknown"), ((), "unknown")],
+    ids=["a camera", "one that cannot be shown", "only a door", "only a line", "nothing"])
+def test_nobody_is_said_to_watch_a_place_that_cannot_be_shown(site, given, word):
+    watched_by(site)
+    site.ok(1, sensor="door")
+    site.store("sensor.zones", 1, sensor="door", zone="Porch", polygon=SQUARE)
+    cameras.update(site.core, site.now + timedelta(seconds=90))
+    save_rules(site, alert_rule(1, ENTERED))
+    limit(site, *given)
+    c = site.client("viewer")
+    assert c.get("/api/alerts").json()["cameras_now"] == word
+    assert (c.get("/api/alerts/history?days=1").json()["coverage"]["now"] == "watched") == (word == "watched")
+
+
+@pytest.mark.parametrize("how", ["no zone", "a line"])
+def test_a_viewer_is_not_told_that_a_detector_is_missing_whose_vehicles_they_count(site, how):
+    """One camera has a zone and sees motion only; the vehicles come from one that shows the viewer no zone."""
+    for m in range(400, -1, -5):
+        for sensor, can in (("a-cam", False), ("b-cam", True)):
+            site.store("sensor.adapter", m + 0.2, sensor=sensor, adapter="motion", synthetic=False, vision_events=True,
+                       vehicle_events=can)
+            if sensor == "a-cam":
+                site.store("sensor.zones", m + 0.2, sensor=sensor, zone="Gate", polygon=SQUARE)
+            elif how == "a line":
+                site.store("sensor.lines", m + 0.2, sensor=sensor, zone="Kerb", points=DIAGONAL)
+            site.ok(m, sensor=sensor)
+    if how == "a line":
+        site.store(CROSSED_IN, 90, sensor="b-cam", zone="Kerb")
+    else:
+        site.store(ENTERED, 90, sensor="b-cam", track_id="t1")
+    for role in ("viewer", "operator"):
+        c = site.client(role)
+        assert [c.get(f"/api/{name}").json()["needs_detector"] for name in ("summary", "digest", "progress")] == [
+            False] * 3, role
+
+
+@pytest.mark.parametrize("kind, given, listed", [
+    (ENTERED, (GATE,), True), (ENTERED, (DOOR,), False), (ENTERED, (LINE,), False),
+    (CROSSED_IN, (LINE,), True), (CROSSED_IN, (GATE,), False), (CROSSED_IN, (DOOR,), False),
+    (CONTACT, (DOOR,), True), (CONTACT, (GATE,), False), (CONTACT, (LINE,), False)])
+def test_a_rule_is_of_a_place_only_as_what_that_place_is(site, kind, given, listed):
+    """A rule for a camera's zone is not one for a door of that name, nor the other way round."""
+    watched_by(site, lines=("Kerb",))
+    site.store(CONTACT, 2, sensor="door", zone="Porch", name="door", open=True)
+    site.ok(1, sensor="door")
+    cameras.update(site.core, site.now + timedelta(seconds=90))
+    limit(site, *given)
+    name = {GATE: "Gate", LINE: "Kerb", DOOR: "Porch"}[given[0]]
+    save_rules(site, alert_rule(1, kind, name))
+    c = site.client("viewer")
+    assert [len(c.get(f"/api/alerts{path}").json()["rules"]) for path in ("", "/history")] == [int(listed)] * 2
+
+
+def test_the_places_are_not_looked_up_for_alerts_without_a_rule_for_them(site, monkeypatch):
+    watched_by(site)
+    limit(site, GATE)
+    c, asked = site.client("viewer"), []
+    shown = AlertRules.zones_shown
+    monkeypatch.setattr(AlertRules, "zones_shown", lambda self, now: asked.append(1) or shown(self, now))
+    for rules in ([], [{"id": f"{1:016x}", **SYSTEM}, alert_rule(2, "presence.enrolled_device")]):
+        save_rules(site, *rules)
+        assert c.get("/api/alerts").json()["rules"] == [] and not asked
+    save_rules(site, alert_rule(1, ENTERED))
+    assert len(c.get("/api/alerts").json()["rules"]) == 1 and asked
 
 
 def test_a_viewer_who_is_shown_the_same_zones_is_told_more(site):
@@ -1135,6 +1278,7 @@ def test_what_else_a_sensor_sent_that_never_said_what_it_is_changes_nothing(tmp_
                 if m % 60 == 0:
                     cameras.update(s.core, s.ago(minutes=m))
             cameras.update(s.core, s.now + timedelta(seconds=90))
+            save_rules(s, *RULES)
             limit(s, GATE, EYE)
             c = s.client("viewer")
             urls = [address(s, url, f) for asked in ASKED.values() for url, f in asked]
@@ -1380,6 +1524,7 @@ def test_a_mask_over_the_first_reports_of_an_eye_does_not_show(tmp_path, monkeyp
                     "vision.vehicle.crossed_in", m, sensor="eye", zone="Kerb")
             s.core.apply_retention(s.now)
             cameras.update(s.core, s.now + timedelta(seconds=90))
+            save_rules(s, *RULES)
             limit(s, GATE, EYE)
             c = s.client("viewer")
             urls = [address(s, url, f) for asked in ASKED.values() for url, f in asked]
@@ -1494,6 +1639,7 @@ def test_that_a_name_was_masked_for_a_while_is_not_told(tmp_path, monkeypatch, w
                         s.store("sensor.lines", m + 0.2, zone="Kerb", points=DIAGONAL)
                     cameras.update(s.core, s.ago(minutes=m))
             cameras.update(s.core, s.now + timedelta(seconds=90))
+            save_rules(s, *RULES)
             limit(s, GATE, LINE)
             c = s.client("viewer")
             return {url: said(c.get(address(s, url, f))) for asked in ASKED.values() for url, f in asked

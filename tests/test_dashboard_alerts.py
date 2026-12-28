@@ -97,6 +97,18 @@ assert.ok(!words(rule("contact.state")) && !words(rule("contact.state"), rule("v
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="requires Node")
+def test_an_account_limited_to_places_is_not_told_that_no_rule_is_on():
+    """Rules may be on of which it is not told, and it can narrow none."""
+    node("""
+const none = {rules:[]}, many = {rules:[1], more:true, entries:[1,2]};
+assert.equal(alertPastSays(none, false), "No rule is switched on, so there is nothing to look for.");
+assert.equal(alertPastSays(none, true), "No rule that can be shown for your places is switched on now.");
+assert.match(alertPastSays(many, false), /fewer days or a narrower rule/);
+assert.equal(alertPastSays(many, true), "The newest 2 are listed. Choose fewer days to see the others.");
+""")
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="requires Node")
 def test_every_kind_a_rule_can_name_has_words():
     from signalweave_core.alertrules import ACTIVITY_TYPES
     node(f"for (const t of {list(ACTIVITY_TYPES)!r}) assert.notEqual(eventName(t), t);")

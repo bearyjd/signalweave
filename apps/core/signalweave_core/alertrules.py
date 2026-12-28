@@ -9,6 +9,10 @@ Nothing is stored about a match. `current` (what the open dashboard polls) and `
 as they are now to the events, the attention list and the audit log as they are now, so a match is gone when its
 event is.
 
+A viewer account that is limited to places (ADR-0041, experimental) gets the rules that are about its places, and
+only what was seen or reported in them (`places` of `current` and `past`): nothing that names no zone, no rule about
+system problems or enrolled devices. Alerts that are sent know no accounts.
+
 Times. An event matches by its OWN time, read on a clock in the site's time zone. "22:00 to 06:00" means that clock
 reads 22:00 or later, or earlier than 06:00, whatever the clocks did that night: an hour that comes twice counts
 twice and one that is skipped never matches. The part after midnight belongs to the weekday the range began on.
@@ -28,7 +32,7 @@ from signalweave_events import format_ts, parse_ts
 from signalweave_events.privacy import EVENT_TYPES, ZONE, redact
 
 from .attention import Attention, without_node_times
-from .cameras import LIVE, ZONES_DAYS
+from .cameras import LIVE, ZONES_DAYS, place_names
 from .coverage import CROSSED, Scope, coverage
 from .problems import past_problems, readable_from
 from .service import CoreService, Places, sort_key
@@ -48,6 +52,8 @@ SYSTEM_KEYS = frozenset({"kind", "level", "cooldown", "enabled"})
 ACTIVITY_KEYS = frozenset({"kind", "type", "zone", "days", "start", "end", "source", "cooldown", "enabled"})
 LATE_H = 24
 QUIET_KEPT = timedelta(hours=4 * LATE_H + 1)  # see `_note_quiet`
+# what counts in the places of a limited account (`service._in_zones`): the only kinds of rule it is told of
+PLACE_TYPES = ("vision.", "contact.")
 REPORT_LAG = timedelta(hours=2)  # a camera reports its zones every hour: this long without one, it has none
 ZONE_REPORTS = ("sensor.zones", "sensor.lines", "sensor.adapter")
 REPORTS = ", ".join(f"'{t}'" for t in ZONE_REPORTS)
@@ -500,8 +506,12 @@ class AlertRules:
             said[key] = None in self._said(*key, last)
         return {key for key, yes in said.items() if yes}
 
-    def _zones(self, now: datetime, viewer: bool) -> tuple[set[tuple[str, str, str]] | None, set[str]]:
-        """(what `_matching` may match, None for all; the names of the zones that are reported)"""
+    def _zones(self, now: datetime, viewer: bool,
+               places: Places | None = None) -> tuple[set[tuple[str, str, str]] | Places | None, set[str]]:
+        """(what `_matching` may match, None for all; the names of the zones that are reported). `places`: those of a
+        limited account, as `zones_shown` allowed them; nothing else decides then."""
+        if places is not None:
+            return places, {zone for *_, zone in places}
         if not viewer:
             return None, {zone for _, zone in self.zones_in_use(now)}
         shown = self.zones_shown(now)
@@ -524,11 +534,13 @@ class AlertRules:
 
     @staticmethod
     def _matching(rule: dict, events: list[_Event], clock: Callable, zones: set | None) -> list[_Event]:
-        """`zones`: only events in one of these (a viewer), None for all."""
+        """`zones`: only events in one of these, None for all. What names no zone passes a viewer's zones, but not the
+        `Places` of a limited account."""
+        unzoned = not isinstance(zones, Places)
         return [e for e in events if e.type == rule["type"]
                 and (rule["zone"] is None or e.zone == rule["zone"])
                 and (rule["source"] == "all" or bool(e.synthetic) == (rule["source"] == "simulated"))
-                and (zones is None or e.zone is None or (e.node, e.sensor, e.zone) in zones)
+                and (zones is None or e.zone is None and unzoned or (e.node, e.sensor, e.zone) in zones)
                 and in_hours(rule, *clock(e.ts))]
 
     def _shown(self, state: dict, names: set[str], viewer: bool, hidden: tuple[str, ...]) -> list[dict]:
@@ -541,6 +553,24 @@ class AlertRules:
                 continue
             out.append({**rule, "zone_reported": known} if rule["kind"] == "activity" else rule)
         return out
+
+    def _of_places(self, state: dict, places: Places) -> list[dict]:
+        """The rules that a limited account may know of: about what cameras and contacts report, anywhere or at a
+        place that it is shown. A name counts only as what the place is, a camera's line, a camera's zone or a
+        contact: else a rule about another sensor would show, by a name that one of these places has as something
+        else, and no camera or contact of the account could be watching for it."""
+        reported = place_names(self.core)  # what no camera reported is a contact (`_seen_zones`)
+        cameras = {(reported[place], place[2]) for place in places if place in reported}
+        contacts = {place[2] for place in places if place not in reported}
+
+        def theirs(rule: dict) -> bool:
+            if rule["zone"] is None:
+                return True
+            if rule["type"].startswith("contact."):
+                return rule["zone"] in contacts
+            return (at_line(rule["type"]), rule["zone"]) in cameras
+        return [{**rule, "zone_reported": True} for rule in state["rules"]
+                if rule["kind"] == "activity" and rule["type"].startswith(PLACE_TYPES) and theirs(rule)]
 
     def _simulated(self, issue: dict[str, Any], held: dict, viewer: bool) -> bool:
         """Whether an issue is about simulated data: the newest event of its sensor, or of every sensor of its node. For
@@ -600,12 +630,14 @@ class AlertRules:
 
     def current(self, now: datetime, tz: ZoneInfo, *, viewer: bool, hidden: tuple[str, ...],
                 cameras_now: Callable[..., str | None] | None = None,
+                places: Callable[[], Places] | None = None,
                 changes_in: Callable[..., list[str]] | None = None) -> dict[str, Any]:
         """The rules, and for each that matches: how much arrived within its cooldown (activity) or stands now (system).
         When to show a banner is up to the page, which knows what it has shown. `cameras_now`, only if a rule waits for
         something that cameras see: whether they are watched now, in one word (ADR-0029). A caller that asks often can
         give a `cameras_now` that keeps the word for a while, and the same for `changes_in`: an alert of something that
-        cameras see has `changes` if the cameras or their setup changed within its cooldown."""
+        cameras see has `changes` if the cameras or their setup changed within its cooldown. `places`: for a limited
+        account, what gives the places for `_zones`; called only if there is a rule it could be told of."""
         state = self.load()
         quiet = state["quiet"] and {"start": state["quiet"][0], "end": state["quiet"][1]}
         out: dict[str, Any] = {"timezone": str(tz), "generated": format_ts(now), "quiet": quiet, "quiet_now": False,
@@ -614,16 +646,21 @@ class AlertRules:
         out["quiet_now"] = self.quiet_at(state, local.hour * 60 + local.minute)
         if not state["rules"]:
             return out
-        activity = any(r["kind"] == "activity" for r in state["rules"])
-        zones, names = self._zones(now, viewer) if activity else (None, set())
-        out["rules"] = self._shown(state, names, viewer, hidden)
+        activity = [r for r in state["rules"] if r["kind"] == "activity"]
+        if places is None:
+            zones, names = self._zones(now, viewer) if activity else (None, set())
+            out["rules"] = self._shown(state, names, viewer, hidden)
+        elif any(r["type"].startswith(PLACE_TYPES) for r in activity):
+            zones, _ = self._zones(now, viewer, places())
+            out["rules"] = self._of_places(state, zones)
         rules = [r for r in out["rules"] if r["enabled"]]
         if not rules:
             return out
 
         if seen := [r for r in rules if r.get("type", "").startswith("vision.")]:
             scopes = self.scopes(seen, zones, others=False)
-            out["cameras_now"] = (cameras_now(*scopes) if cameras_now else self.cameras_now(now, *scopes)) or "watched"
+            word = cameras_now(*scopes) if cameras_now else self.cameras_now(now, *scopes)
+            out["cameras_now"] = word or ("watched" if places is None else "unknown")
 
         def second(at: datetime) -> str:
             return format_ts(at)[:19]
@@ -679,16 +716,19 @@ class AlertRules:
         return out
 
     def past(self, since: datetime, now: datetime, tz: ZoneInfo, *, viewer: bool,
-             hidden: tuple[str, ...]) -> dict[str, Any]:
+             hidden: tuple[str, ...], places: Callable[[], Places] | None = None) -> dict[str, Any]:
         """What the rules that are switched on match in the events from `since` on, newest first. Matches of one rule
         that begin within its cooldown of the first are one entry. `problems_since`: from when on problems that are
         over could be read back, if that is not the whole time (null). `coverage`, only if there is a rule about
-        activity: what was watched of the time by the sensors these rules need (ADR-0029)."""
+        activity: what was watched of the time by the sensors these rules need (ADR-0029). `places`: for a limited
+        account, see `_zones`."""
         clock, entries, seen = site_clock(tz), [], {}
         with self.core.snapshot():
             state = self.load()
-            zones, names = self._zones(now, viewer)
-            rules = [r for r in self._shown(state, names, viewer, hidden) if r["enabled"]]
+            zones, names = self._zones(now, viewer, None if places is None else places())
+            listed = (self._shown(state, names, viewer, hidden) if places is None else
+                      self._of_places(state, zones))
+            rules = [r for r in listed if r["enabled"]]
             events = self._events(rules, since)
             if activity := [r for r in rules if r["kind"] == "activity"]:
                 seen["coverage"] = coverage(

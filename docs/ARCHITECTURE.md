@@ -2342,7 +2342,7 @@ documentation says that a tmpfs hides what the image has in that folder, and not
 
 ### ADR-0041: An account can be limited to places, and every route is shut to it unless it is opened
 
-**Accepted** (2026-12-25), built except for alerts and tokens by place, experimental: `signalweave_api/places.py`, `Places` in core's `service.py`, `static/accounts.js`. Open are Overview, Activity (with the report) and History.
+**Accepted** (2026-12-25), built except for tokens by place, experimental: `signalweave_api/places.py`, `Places` in core's `service.py`, `static/accounts.js`. Open are Overview, Activity (with the report), History and the saved alerts, read-only.
 
 **Context.** Every viewer sees every zone that is not masked. A guest or a helper should see the gate and nothing else, "on every route and in every export".
 The filter for viewers is not enough for that: it lets pass what names no zone (radio, GPS, weather, health), and the coverage names every camera. Tried with two installs that differ only in
@@ -2383,7 +2383,7 @@ what was not given, 16 of 18 viewer requests gave different answers with only th
    Which name is drawn again is found in the page, against a list that it asks for when it opens the editor and again when it sends. The server does not refuse such a change, so another program that sends one is not warned. Only admins can send one, so operators are told nothing.
 
 9. *What is open*, each with `allowed` before anything is counted, never a filter over a finished answer: `/api/events`, `/api/history`, `/history/choices`, `/api/summary`, `/api/digest`, `/api/progress`,
-   `/api/first-run`, `/api/report`, `/api/me`, `/api/range` and the account's own sign-in. Everything else is refused: sensors and their timeline, the list of problems, alerts, radio, `/api/privacy`, tokens, and all that operators and admins have.
+   `/api/first-run`, `/api/report`, `/api/me`, `/api/range`, `/api/alerts`, `/api/alerts/history` and the account's own sign-in. Everything else is refused: sensors and their timeline, the list of problems, changing or sending alerts, radio, `/api/privacy`, tokens, and all that operators and admins have.
    - Totals are of the places. In the report the row `site` is that total, and `figures` says `places`. The page calls it "all your places".
    - Visits are missed only by a camera of which the account has a zone. One of which it has only a line counts for that line alone.
      This goes by time: while all that was given of a camera were lines, it can miss no visit and is not in the total, and while nothing given was a zone, the total is not known and never 0. So the total says at any time what follows from the zones alone, whatever period is asked for. In an hour of the digest of which only a part is known to be watched, the number stays and is marked `incomplete`, also when it is 0; it is left out only if nothing of the hour is known to be watched.
@@ -2397,6 +2397,14 @@ what was not given, 16 of 18 viewer requests gave different answers with only th
    - Nothing of the weather: no wet or dry days, no comparison, and a simulated weather station does not make the data "mixed".
    - `first-run` names no next step. Its state is `unknown` if a place is not shown and nothing simulated is known.
 
+10. *Saved alerts* (experimental), read only. Rules stay operator-made and for the whole site.
+    - Listed are only rules about `vision.` and `contact.` events: anywhere, or naming a place that is shown, as what it is now (a camera's line for a crossing, a camera's zone for another `vision.` rule, a contact for a `contact.` rule). Else a rule about another sensor would show by a name that one of the places has as something else. No rule about system problems (no list of problems, row 5) and none about enrolled devices.
+    - Only events of the places match. A viewer's zones let pass what names no zone; `Places` do not.
+    - The word for the cameras and the coverage of the history are those of these places. With a place that the rule is about and that cannot be shown, or with no camera among them, nobody is said to watch.
+    - Quiet hours are told, since the page needs them to hold banners back. Ids of rules are drawn at random, so a gap in them says nothing.
+    - What the account learns of the site's rules: the kind, hours, days, source and cooldown of those "anywhere", that there are quiet hours, and that a rule names a name of its places.
+    - Alerts that are sent (ADR-0028, ADR-0044) know no accounts.
+
 **Owner to confirm**
 
 | # | Question | Built as |
@@ -2407,7 +2415,7 @@ what was not given, 16 of 18 viewer requests gave different answers with only th
 | 4 | Limited people cannot sign in while an older version runs | yes; otherwise they would see everything |
 | 5 | No weather, radio or list of problems for them | yes: they are about the site, not about a place |
 | 6 | Start with the History only | done: Overview, Activity and the report followed |
-| 7 | Alerts and API tokens by place | when somebody asks for it |
+| 7 | Alerts and API tokens by place | the alerts in the dashboard are built, read only; tokens and sent alerts when somebody asks |
 | 8 | "Site" | one server is one site. Two groups that must not know of each other get two servers |
 
 **Rejected.** *A new role word in `users`:* the older snapshot tool refuses such a file, so a rollback would put the older accounts back, without the limit. *Hiding in the page only. Rights to a whole

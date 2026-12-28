@@ -144,6 +144,7 @@ ROUTES: dict[tuple[str, str], str] = {
 # those places; compared in tests/test_place_limits.py) or "all" (the same as everybody). Every other route refuses it.
 LIMITED: dict[tuple[str, str], str] = {
     ("POST", "/api/logout"): "own", ("POST", "/api/logout-everywhere"): "own",
+    ("GET", "/api/alerts"): "filtered", ("GET", "/api/alerts/history"): "filtered",
     ("GET", "/api/me"): "filtered", ("GET", "/api/account"): "own",
     ("POST", "/api/account/second-step"): "own", ("POST", "/api/account/second-step/confirm"): "own",
     ("POST", "/api/account/second-step/off"): "own", ("POST", "/api/account/recovery-codes"): "own",
