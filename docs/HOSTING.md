@@ -52,15 +52,23 @@ git fetch origin && git switch main && git pull
 
 `git switch main` is needed in a folder that came from a bundle or was put back with `git checkout`: it is on no branch.
 
-Then update as usual ([Update](INSTALL.md#update)).
+Then update as usual ([Update](INSTALL.md#update)). A server that was installed from a bundle downloads nothing until you say so: follow
+[When the server gets internet](INSTALL.md#when-the-server-gets-internet) instead, with your copy's address.
 
 ## Get new versions into your copy
 
-This assumes that your copy only follows GitHub. If you commit to it, merge those commits into this clone first, or the push is refused.
-In the clone that you made above, where `origin` is still GitHub:
+In the clone that you made above, where `origin` is still GitHub. If your copy only follows GitHub:
 
 ```sh
 git pull origin main
+git push mine main --tags
+```
+
+If you have committed to your copy yourself, take those commits first, or git stops and nothing is pushed:
+
+```sh
+git pull mine main
+git pull --no-rebase origin main
 git push mine main --tags
 ```
 
