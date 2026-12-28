@@ -40,6 +40,7 @@ OPERATOR_TYPES = ("presence.", "sensor.zones", "sensor.lines", "sensor.adapter",
                   "rf.sweep")  # that somebody is searching for a transmitter is not for viewers
 SAYS = ("adapter", "version", "vision_events", "vehicle_events", "zones")
 CHOICE = "choice"  # the prepared one that is chosen (ADR-0031); without it, what is installed
+SETTINGS = "settings"  # the name of its detector settings; without it, the node does not say
 LINES = "lines"  # as `zones`, for the lines that it counts at (ADR-0038); without it, there is none
 
 
@@ -59,8 +60,8 @@ def load(core: Any) -> dict[str, Any] | None:
     is), `away` (the stretches [from, to] in which its node was forgotten and after which it came back),
     `vehicles_before` (first and last UTC day of the vehicle events that were stored when it was listed, or None),
     `described` and `taken` (stamps of the first and the last description that were read) and `setup` (None before the
-    first description, else `SAYS`, perhaps `CHOICE` and `LINES`, and `since`, the stamp of the first description that
-    said so)."""
+    first description, else `SAYS`, perhaps `CHOICE`, `SETTINGS` and `LINES`, and `since`, the stamp of the first
+    description that said so)."""
     row = core.db.execute("SELECT value FROM settings WHERE key=?", (KEY,)).fetchone()
     return json.loads(row[0]) if row else None
 
@@ -261,6 +262,7 @@ def _descriptions(core: Any, entry: dict, node: str, sensor: str, now: datetime,
             meta = conforming(kind, json.loads(body)["metadata"])
             if kind == "sensor.adapter":
                 said = {key: meta[key] for key in SAYS[:-1]}
+                said |= {SETTINGS: meta[SETTINGS]} if meta[SETTINGS] else {}
             elif kind == "sensor.option":
                 if meta["chosen"] and meta["option"] not in (None, INSTALLED):
                     choice = {CHOICE: meta["option"]}
@@ -278,7 +280,8 @@ def _descriptions(core: Any, entry: dict, node: str, sensor: str, now: datetime,
 
 
 def _take(core: Any, entry: dict, stamp: str, said: dict, now: datetime) -> None:
-    was = entry["setup"] and {key: entry["setup"][key] for key in (*SAYS, CHOICE, LINES) if key in entry["setup"]}
+    kept = (*SAYS, CHOICE, SETTINGS, LINES)
+    was = entry["setup"] and {key: entry["setup"][key] for key in kept if key in entry["setup"]}
     if was is None:
         entry["described"] = stamp  # a starting point, not a change
     elif was != said:

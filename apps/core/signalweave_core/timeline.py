@@ -13,6 +13,7 @@ from .coverage import COUNTED, CROSSED, Coverage, Scope, coverage
 from .service import CoreService
 
 CELLS = 96
+RADIO_CHANGES = ("radio_settings", "software")
 VISITS = tuple(f"vision.{kind}.entered" for kind in ("vehicle", "person", "animal", "package")) + (
     "vision.person.detected",)
 PRESENCE = "presence.enrolled_device"
@@ -118,6 +119,13 @@ def timeline(core: CoreService, now: datetime, hours: int) -> dict:
                     counted.setdefault(key, [0] * CELLS)[i] += 1
                     if e["provenance"].get("synthetic"):
                         simulated.add(key[:2])
+        # radios: only what changed of their settings (their levels say for themselves when nothing was measured)
+        radios = coverage(core, start, now, now, Scope(("rf.band_power",), others=True))
+        retuned: dict[str, set] = {}
+        for c in radios.changes:
+            if c["what"] in RADIO_CHANGES and (i := cell(parse_ts(c["at"]))) is not None:
+                retuned.setdefault(c["node_id"], set()).add(i)
+
         everything = coverage(core, start, now, now, Scope(COUNTED, any_kind=True))
         keys = {k for k in everything.sensors if k[0] not in gone} | {k[:2] for k in counted}
         cameras = []
@@ -182,10 +190,15 @@ def timeline(core: CoreService, now: datetime, hours: int) -> dict:
     losses = [{"node_id": x["node"], "lost": x["lost"], "damaged": x["damaged"]}
               for x in storagewatch.recent_losses(core, now) if redact(x["node"])[:64] in shown]
 
-    return {"coverage": {**everything.as_json(), "losses": losses},
+    said = everything.as_json()
+    more = [c for c in radios.changes if c["what"] in RADIO_CHANGES and c not in said["changes"]]
+    said["changes"] = sorted([*said["changes"], *more], key=lambda c: parse_ts(c["at"]), reverse=True)
+
+    return {"coverage": {**said, "losses": losses},
             "start": since, "end": format_ts(now), "cell_s": step.total_seconds(),
             "moving": [{"node_id": n, "cells": row, "simulated": ("moving", n) in simulated}
                        for n, row in sorted(moving.items())],
-            "bands": [{"node_id": n, "band": b, "cells": row, "simulated": ("band", n, b) in simulated}
+            "bands": [{"node_id": n, "band": b, "cells": row, "simulated": ("band", n, b) in simulated,
+                       "changed": sorted(retuned.get(redact(n)[:64], ()))}
                       for (n, b), row in sorted(bands.items())],
             "cameras": cameras, "devices": devices}

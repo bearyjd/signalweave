@@ -716,7 +716,8 @@ class EdgeNode:
                 "requires_hardware": caps.requires_hardware,
                 "timestamp_precision_ms": caps.timestamp_precision_ms,
                 "vision_events": any(t.startswith("vision.") for t in caps.event_types),
-                "vehicle_events": any(t.startswith("vision.vehicle.") for t in caps.event_types)})]
+                "vehicle_events": any(t.startswith("vision.vehicle.") for t in caps.event_types),
+                **({"settings": settings} if (settings := self._settings_id(a)) else {})})]
             masked = self.privacy.policy.masked_zones
             lines = [x for x in a.describe_lines() if x[0] not in masked] if "lines" in a.remote_settings else []
             # how many there are goes before the zones and the lines: core can tell then that a part is missing
@@ -728,6 +729,14 @@ class EdgeNode:
         except Exception as exc:  # noqa: BLE001 - isolation boundary
             log.debug("sensor %s could not describe itself: %s", a.sensor_id, type(exc).__name__)
             return []
+
+    def _settings_id(self, a: SensorAdapter) -> str | None:
+        """A sensor that cannot name its settings is still described."""
+        try:
+            return a.settings_id()
+        except Exception as exc:  # noqa: BLE001 - isolation boundary
+            log.debug("sensor %s could not name its settings: %s", a.sensor_id, type(exc).__name__)
+            return None
 
     def _on_failure(self, a: SensorAdapter, exc: Exception, now: datetime) -> list[Event]:
         h = a.health

@@ -48,7 +48,7 @@ function drawPeriod(data) {
     for (const r of data.bands) {
       const known = r.cells.filter((v) => v !== null), low = Math.min(...known), span = Math.max(...known) - low;
       rows.push(tlStrip(`${r.node_id} ${r.band}`, r.simulated, r.cells, (v) => v === null ? ["none", null, "nothing measured"]
-        : ["level", span ? (v - low) / span : 0, `${Math.round(v)} dB`], at));
+        : ["level", span ? (v - low) / span : 0, `${Math.round(v)} dB`], at, r.changed));
     }
   }
   if (data.cameras.length) {
