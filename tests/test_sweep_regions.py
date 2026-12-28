@@ -5,7 +5,7 @@ import pytest
 from signalweave_adapter_sdr import SpectrumAdapter
 from signalweave_adapter_sdr.spectrum import SyntheticIq
 from signalweave_edge.config import EdgeConfig
-from signalweave_edge.options import SensorOptions
+from signalweave_edge.options import SensorOptions, sensors_and_options
 from signalweave_events import parse_ts
 from signalweave_events.commands import option_name_ok
 from signalweave_events.privacy import LABEL
@@ -88,6 +88,18 @@ def test_a_radio_with_a_fixed_gain_offers_a_scan_for_every_region_with_nothing_p
 @pytest.mark.parametrize("block", [{}, {"gain_db": "30"}, {"gain_db": True}])
 def test_a_radio_without_a_fixed_gain_offers_no_scan(block):
     assert not offered(**block)
+
+
+@pytest.mark.parametrize(("block", "offers"), [({"gain_db": 30}, True), ({}, False),
+                                             ({"gain_db": 30, "scan": False}, False)])
+def test_a_node_with_no_prepared_option_offers_the_scans_of_its_radio(block, offers):
+    """What the node itself builds: found on a Pi, where a radio with a fixed gain offered nothing."""
+    cfg = EdgeConfig(node_id="n", adapters=[{"type": "sdr", "id": "sdr", "source": "synthetic", **block}])
+    options, adapters = sensors_and_options(cfg)
+    assert [a.sensor_id for a in adapters] == ["n-sdr"]
+    assert (options is not None) is offers
+    if offers:
+        assert options.sensors() == ["n-sdr"] and "scan-japan" in options.choices("n-sdr")
 
 
 def test_a_chosen_scan_is_a_radio_that_sweeps_that_region():
