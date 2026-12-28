@@ -19,7 +19,7 @@ class SensorAdapter(abc.ABC):
                                                 # text only of ConnectionError(Reason("...")), `Reason` is in the SDK
     fault_pending = False                       # True: this poll's events came with a fault the next one raises
     ready = True                                # False: a quiet poll proves nothing yet (no "ok" or "recovered" for it)
-    moving: bool | None = None                  # set by a sensor that can tell that the node moves (ADR-0046)
+    moving: bool | None = None                  # read only from an adapter with `motion = true` in its block (ADR-0046)
     def set_moving(self, moving)                # optional: told when the node moves or stands. In-process only
     health: AdapterHealth                       # state, last_error, consecutive_failures, events_emitted, resource
 ```

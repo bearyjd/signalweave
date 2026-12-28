@@ -15,11 +15,11 @@ See [Pi operations](PI-OPERATIONS.md) for the experimental user service and vers
 | `compose.secure.yml` `monitoring` | Prometheus scraping `/metrics` | same: scrapes over TLS |
 | `compose.secure.yml` `lab` | isolated lab container | runs; loopback only |
 
-Docker and the arm64 image build are untried.
+Docker and the arm64 image build are tried only in CI, not on a real host.
 
 ## Quick start: `scripts/signalweave_init.py`
 
-One command sets up a server (needs rootless podman, podman-compose, openssl and git; the script installs none of them; the first run builds the image, which downloads the python base image and its pip packages, so it needs network access then):
+One command sets up a server (needs rootless podman, podman-compose and openssl, and git for an install from a bundle; the script installs none of them; the first run builds the image, which downloads the python base image and its pip packages, so it needs network access then):
 ```bash
 python3 scripts/signalweave_init.py --check          # first, if you like: reads and probes, changes nothing
 python3 scripts/signalweave_init.py --node porch     # secrets, certificates, settings, stack, first admin account
@@ -108,6 +108,7 @@ name to the certificates (repeatable; the LAN address is always included); `--bi
   podman cp signalweave_api_1:/data/bundle.zip .
   podman exec signalweave_api_1 rm /data/bundle.zip /data/note.txt
   ```
+  Here `--until` is the last day and is included; in the dashboard "Until" is not.
   The audit records in it are those about the data and the sensors, without sign-ins, account names or addresses. It can show where a node
   was, if one sends its position, and when somebody was at home. An attached file has to be readable by uid 10001 in the container. No deletion or retention reaches a bundle or a copy that you leave in
   `/data`. A bundle is refused while the disk is nearly full (under 256 MB free, plus room for attached files). The checksums show that a file was not changed after the bundle was made, not that it is true. One is built at a time.

@@ -61,7 +61,7 @@ change each:
 ## Alongside: proof on real hardware
 Software cannot replace these. Until they are measured, the claims stay `experimental` or `hardware-dependent`.
 1. Camera accuracy on a real scene, by day and in poor light, with timed passes (item 4 makes this a dashboard task).
-2. A 24-hour and then a 72-hour run on the Pi with camera and radio, with every event reconciled. A 24-hour run and a 72-hour span (not unbroken) with real sensors are recorded; an unbroken 72 hours with events reconciled is still open.
+2. A 24-hour and then a 72-hour run on the Pi with camera and radio, with every event reconciled. A 24-hour run and a 72-hour span (not unbroken) with real sensors are recorded; events were not reconciled one by one, and an unbroken 72 hours is still open.
 3. A cold boot, cable pull and power cycle of the Pi, and a reboot of the server.
 4. GPS with a sky view.
 5. The possible event loss after an edge restart: not reproduced in 72 restarts, cause unknown.

@@ -158,7 +158,7 @@
 - [x] Run CI: the workflow ran on GitHub (2026-12-16); the first run on `main` passed dependencies, test, stack (Docker) and image.
 - [ ] arm64 image: builds in CI under QEMU; never run, never built on a Pi or here (docs/RELEASING.md).
 - [ ] Package hashes, image signing and pinned CI actions (ADR-0013, partly implemented):
-  - [x] Hash-pinned `requirements-base.txt` / `requirements-vision.txt`, Dockerfile `--require-hashes` with a `FLAVOUR` argument; `scripts/check_hashes.py` (offline, also in ci_local.sh and ci.yml) and `tests/test_supply_chain.py`. CI's `image` job builds with these files for amd64 and arm64.
+  - [x] Hash-pinned `requirements-base.txt` / `requirements-vision.txt`, Dockerfile `--require-hashes` with a `FLAVOUR` argument; `scripts/check_hashes.py` (offline, also in ci_local.sh and ci.yml) and `tests/test_supply_chain.py`. CI's `image` job builds the base flavour from these files for amd64 and arm64; the vision flavour has not been built in CI.
   - [ ] Image signing: procedure written in docs/RELEASING.md, never executed; no image is published.
   - [x] Pin actions by commit id (2026-12-16): all 8 `uses:` in ci.yml pinned with the tag in a comment, ids resolved and verified read-only with `gh api` (tag ref, dereferenced if annotated, then `commits/<sha>`); `check_hashes.py` now fails on any non-40-hex reference, tests in `tests/test_supply_chain.py`; Dependabot is the one tool (no Renovate config existed), with ignores for python major and minor bumps (3.12 to 3.13 is a minor change) and prometheus `latest`. The pinned workflow runs on GitHub and Dependabot has opened PRs (merged 2026-12-16).
 - [x] Read-only property zones map and adapters list in the dashboard (reported by the nodes; masks never shown).
@@ -230,7 +230,7 @@
     in none of 12 on 3.54.1 (2026-12-22, one amd64 machine under load). The image now installs Debian forky's 3.54.1-2, pinned by sha256
     (docs/RELEASING.md).
   - [ ] SQLite pin: the arm64 package is hashed and built in CI under QEMU but never run; the other two-host scenarios
-    and the compose and plugin smoke tests were not run on the new image; no tool updates the pin; servers without containers use the host's
+    were not run on the new image (CI runs the compose and plugin smoke tests); no tool updates the pin; servers without containers use the host's
     SQLite and core does not warn about an affected version.
   - [x] The edge spool records what core answered for each event (`outcome`: accepted, duplicate, rejected, other).
   - [ ] After the link goes silent the edge needs 15 to 30 s to notice, depending on when the next keepalive ping is
@@ -238,7 +238,7 @@
   - [x] Two edges given the same node id: event ids now carry a per-install number, and core flags the node (`node.conflict`, ADR-0016). Detection takes about 15 minutes and refuses nothing; adapters other than `sim-*` choose their own ids.
   - [x] `node_conflict` and `_note_conflict` measure with `seconds_since`: after the clock steps back, reports that arrived
     "in the future" no longer count towards the flag, and a step under a second does not record it again.
-- [x] Out-of-process plugins (ADR-0011, experimental; unavailable on stock Raspberry Pi OS: its kernel has no Landlock, so plugins refuse to start there): Landlock + seccomp + limits, every event checked. Verified inside the project image under rootless podman (tests/container_plugin_smoke.sh); CPU limit and `plugin.toml` manifest added, and a plugin in the full TLS compose stack passed once (tests/compose_plugin_smoke.sh, amd64). Not yet: Docker, a real third-party plugin, testing on arm64, plugin signing, confining the built-in adapters.
+- [x] Out-of-process plugins (ADR-0011, experimental; unavailable on stock Raspberry Pi OS: its kernel has no Landlock, so plugins refuse to start there): Landlock + seccomp + limits, every event checked. Verified inside the project image under rootless podman (tests/container_plugin_smoke.sh); CPU limit and `plugin.toml` manifest added, and a plugin in the full TLS compose stack passed once (tests/compose_plugin_smoke.sh, amd64). Not yet: Docker on a real host (CI runs the container plugin test with Docker), a real third-party plugin, testing on arm64, plugin signing, confining the built-in adapters.
 - [x] Plugins where the kernel has no Landlock: `backend = "container"` (ADR-0014, experimental), one rootless podman container per plugin (no network, read-only root, all capabilities dropped, no-new-privileges, pids/memory/cpus limits, local image only, same validator on every event). Verified 2026-12-16 on amd64 with rootless podman 5.7.0: `tests/test_container_plugins.py` (stand-in engine) and `tests/container_backend_smoke.sh` (real podman: facts inside the container, events through the validator, refused events, a hang and a crash each leave no container, stop removes it). Cgroup controllers were delegated on that host, so the limits were reported as enforced but not exercised (no test hits the memory, pids or CPU limit).
   - [ ] Not verified: an arm64 image (built in CI only, never run), a Raspberry Pi, a host whose kernel has no Landlock (here Landlock also applied inside the container), `--device` passing, Docker, a host without cgroup controllers, a full compose stack.
 - [x] Summary reads only camera health and the rain flag instead of every heartbeat and observation: same answers, about 3.5x faster (synthetic, one host: 35 days 0.98 s to 0.32 s, 365 days 12.7 s to 3.6 s).
@@ -911,8 +911,8 @@
   fixed bytes and its count are all zero, as SQLite leaves them before the first sync; a restore moves only the paths that the backup records.
 - [ ] The broker's configuration is not in a backup. A client account of the operator that still connects after an upgrade is not in the smoke test.
 - Limit: a needed broker rule that the operator took out comes back with an upgrade.
-- [x] (CI job `upkeep`, synthetic data) First run of the upkeep commands on real containers, in this order on a throwaway project: backup, restore beside it, upgrade to a sick image, rollback
-  across a schema change. Least trusted until then: the swap of the databases in the volume, and what podman-compose leaves when `up` half fails.
+- [x] (CI job `upkeep`, synthetic data) First run of the upkeep commands on real containers, on a throwaway project: backup, upgrade to a sick image, rollback
+  across a schema change, restore into a second project (with the first one taken down; a restore beside a running one is untried). Least trusted until then: the swap of the databases in the volume, and what podman-compose leaves when `up` half fails.
 - Limit: settings that use `${VAR}` or a trailing comment are taken as plain text; there is a very short window for an edit between the last comparison of a
   file and putting it back.
 - Limit: a secrets directory reached through a symbolic link is not recognised when a restore moves paths, only named.
