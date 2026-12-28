@@ -1246,7 +1246,7 @@ dashboard's export begins with the coverage rows unless a person unticks the box
    | | `off` | Switched off |
    | | `restarted` | From the last report to the first of a new run, up to 15 minutes. Longer is `silent`. The edge marks only the first healthy report as `started`, so a fault counts as the first report of a run if the report that ends it is marked |
    | | `silent` | Over 15 minutes between two reports, or before the first stored report of an expected camera. A node delivers in order (`apps/edge/signalweave_edge/spool.py:386`), so once a later report is here, nothing is normally still to come |
-   | | `motion_only` | For vehicle counts: the camera could not tell a vehicle |
+   | | `motion_only` | For vehicles: the camera could not tell a vehicle. For people, animals and packages alone: it could not, and had sent none of these under the same software |
    | `unknown` | `not_heard` | Nothing more since the last report. The node may be holding it back |
    | | `expired` | From before the time from which both the reports and the counted types are still stored |
    | | `deleted` | An admin deleted or forgot data of that time |
