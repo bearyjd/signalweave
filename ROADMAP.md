@@ -62,7 +62,7 @@ change each:
 Software cannot replace these. Until they are measured, the claims stay `experimental` or `hardware-dependent`.
 1. Camera accuracy on a real scene, by day and in poor light, with timed passes (item 4 makes this a dashboard task).
 2. A 24-hour and then a 72-hour run on the Pi with camera and radio, with every event reconciled. A 24-hour run and a 72-hour span (not unbroken) with real sensors are recorded, without reconciliation by event. One later window of 24 hours, with 9 node starts in it, was reconciled event by event (`scripts/pi_reconcile.py`, experimental). An unbroken, reconciled 72 hours is still open.
-3. A cold boot, cable pull and power cycle of the Pi, and a reboot of the server.
+3. A cold boot, cable pull and power cycle of the Pi, and a reboot of the server. A reboot of the Pi and ten restarts of its node lost no event (2026-12-28); the rest needs hands.
 4. GPS with a sky view.
 5. The possible event loss after an edge restart: not reproduced in 72 restarts of containers, cause unknown. `scripts/pi_reconcile.py restarts` can repeat this on an installed node; not yet run on one.
 
