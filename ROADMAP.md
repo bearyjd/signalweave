@@ -69,6 +69,8 @@ Software cannot replace these. Until they are measured, the claims stay `experim
 "Proven" needs a dated entry in [the benchmark log](research/HARDWARE-BENCHMARKS.md): device, firmware, OS, method, result.
 
 ## Later, if someone needs it
+Decided by the owner on 2026-12-28: not part of finishing this roadmap.
+
 Finding network cameras by themselves (ONVIF; an RTSP address is accepted today, but was never tried with a real camera), AI accelerators, radar or thermal sensors for
 places where a camera is not welcome, other languages, seasonal patterns, PostgreSQL beyond experimental.
 
