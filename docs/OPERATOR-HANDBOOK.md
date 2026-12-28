@@ -75,7 +75,7 @@ Experimental, tested with made-up data only. A line counts who passes over it, "
 Experimental, tested with made-up data only. **Report** on the Activity view saves a CSV file with the visits of each day, or of each week from Monday to Sunday.
 Anyone who can sign in can make one, and each download is in the audit log.
 
-- **`node_losses`**, the last column, is filled for operators and admins if a node lost events or its store was damaged. It stands in every row whose period began before the server was told, because lost events have no time: it says that they may be missing from that row, not that they are. It goes 7 days after the last loss, also from a file made later.
+- **`node_losses`**, the last column, is filled for operators and admins if a node lost events or its store was damaged. It stands in every row whose period began before the server was last told of that kind of loss, because lost events have no time: it says that they may be missing from that row, not that they are. The number is the total of the losses still shown, not the number missing from that row. It goes 7 days after the last loss, also from a file made later.
 - **An empty number means not known.** Nothing was counted, and nobody is known to have been watching. It is not 0. Under `vehicles` it can also mean that no camera there can tell vehicles.
 - **A number is a lower bound** if `state` is `partly`, `not_watched` or `unknown`. `watched_s`, `not_watched_s` and `unknown_s` are seconds and add up to
   `length_s`; `some_s` is the time in which at least one camera was watched. `reasons` says why time is missing: the words are those of ADR-0029 in

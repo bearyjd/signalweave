@@ -9,7 +9,8 @@ function tlStrip(name, simulated, cells, look, at, changed = []) {
   const count = {};
   cells.forEach((value, i) => {
     const [kind, shade, words] = look(value, i), c = el("span", null, `cell ${kind}`);
-    if (shade !== null) c.style.opacity = String(0.2 + 0.8 * shade);
+    // the colour is thinned, not the cell: its opacity would thin the bar of a change too
+    if (shade !== null) c.style.setProperty("--shade", `${Math.round(20 + 80 * shade)}%`);
     const marked = changed.includes(i);
     if (marked) c.classList.add("changed");
     c.title = `${at(i)} ${words}${marked ? "; cameras, zones or settings changed" : ""}`;

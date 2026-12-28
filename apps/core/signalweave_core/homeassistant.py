@@ -90,7 +90,7 @@ def messages(core: CoreService, now: datetime, tz: ZoneInfo) -> list[tuple[str, 
     values = {
         "arrivals_today": arrived if arrived or watched.some else NOT_KNOWN,  # nobody watched: a 0 would be a claim
         "arrivals_coverage": watched.state,
-        # as for arrivals, over the last 15 minutes: a camera that does not watch now is no reason to say 0
+        # a camera that does not watch now is no reason to say 0 (a fault that is over does not count)
         "vehicles_present": present if present or watching == "watched" else NOT_KNOWN,
         # simulated sensors are not real ones that went quiet
         "silent_sensors": sum(s["stale"] for s in core.sensor_status(now).values() if not s["synthetic"]),

@@ -47,16 +47,27 @@ def _position(found: list, at: datetime) -> tuple[float, float] | None:
     return (near[1], near[2]) if near and abs(near[0] - at) <= NEAR else None
 
 
+def _presence_sensors(core: CoreService, gone: set[str]) -> tuple[set, set]:
+    """(all presence sensors still on record, those of which an answer about unrecognized devices is stored). One is on
+    record by an event of it, or by what it last said it is: a sensor that died before it saw anything has only that."""
+    rows = core.db.execute("SELECT DISTINCT node_id, sensor_id, event_type FROM events "
+                           "WHERE event_type>='presence.' AND event_type<'presence/'").fetchall()
+    said_so = {key for key, e in core.latest_sensor_adapters().items() if e["metadata"].get("adapter") == "presence"}
+    every = {(n, s) for n, s, _ in rows} | said_so
+    answered = {(n, s) for n, s, kind in rows if kind == "presence.unrecognized"}
+    return {k for k in every if k[0] not in gone}, answered
+
+
 def sightings(core: CoreService, now: datetime, hours: int) -> dict:
     """`stretches`: each unbroken time with something unrecognized, newest first. `points`: each answer in them that the
-    node's position is known for. `coverage`: when the sensors that have ever sent such an answer were reporting, also
-    one that sent nothing in this period. That they reported does not show that they could see a device."""
+    node's position is known for. `coverage`: when the presence sensors were reporting, also one that sent nothing in
+    this period. `no_answer`: those of them of which no such answer is stored, so they may not look for unrecognized
+    devices. That a sensor reported does not show that it was set to, or that it could see a device."""
     gone, stretches, points, open_ = core.forgotten_nodes(), [], [], {}
     with core.snapshot():
         said = core.events("presence.unrecognized", since=format_ts(now - timedelta(hours=hours)))  # all of the period
-        sensors = tuple(sorted({(n, s) for n, s in core.db.execute(
-            "SELECT DISTINCT node_id, sensor_id FROM events WHERE event_type='presence.unrecognized'")
-            if n not in gone}))
+        every, answered = _presence_sensors(core, gone)
+        sensors = tuple(sorted(every))
         seen = coverage(core, now - timedelta(hours=hours), now, now,
                         Scope(("presence.unrecognized",), sensors=sensors))
         # no stretch goes on over a time in which its sensor is known not to have watched
@@ -88,4 +99,6 @@ def sightings(core: CoreService, now: datetime, hours: int) -> dict:
                                "lat": where[0], "lon": where[1], "simulated": synthetic})
     stretches.sort(key=lambda s: parse_ts(s["from"]), reverse=True)
     return {"stretches": stretches[:STRETCHES], "points": points[-POINTS:],
-            "more": len(stretches) > STRETCHES or len(points) > POINTS, "coverage": seen.as_json()}
+            "more": len(stretches) > STRETCHES or len(points) > POINTS, "coverage": seen.as_json(),
+            "no_answer": [{"node_id": redact(n)[:64], "sensor_id": redact(s)[:64]}
+                          for n, s in sorted(every - answered)]}

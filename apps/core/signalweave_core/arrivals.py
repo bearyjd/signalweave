@@ -246,8 +246,8 @@ def totals(core: CoreService, asked: list[Period], now: datetime, tz: tzinfo, sy
             "view_notes": sorted({n.what for n in notes if n.start < p.end and n.end > p.start}),
             # Lost events have no time of their own. Only of a period that began before core was told of them can
             # it be that they are missing from it.
-            "node_losses": [f"{x['node']} {what}" for x in losses if p.start < x["at"] for what in (
-                *([f"lost {x['lost']}"] if x["lost"] else []), *(["store damaged"] if x["damaged"] else []))]}
+            "node_losses": [f"{x['node']} {what}" for x in losses for what, at in (
+                (f"lost {x['lost']}", x["lost_at"]), ("store damaged", x["damaged_at"])) if at and p.start < at]}
 
     for p in asked:
         changes = [c for c in cov.changes if p.start <= parse_ts(c["at"]) < p.end]

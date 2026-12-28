@@ -94,6 +94,7 @@ section.unloaded > :not(.ownstate) { display:none; }
 .cell.disabled, .cell.unknown { background:var(--muted); }
 .cell.moved, .cell.level, .cell.seen, .cell.home { background:var(--accent); }
 .cell.stood, .cell.quiet, .cell.away { background:var(--line); }
+.cell.level, .cell.seen { background:color-mix(in srgb, var(--accent) var(--shade, 100%), transparent); }
 .cell.none { background:transparent; border-bottom:1px solid var(--line); }
 .cell.silent { background:repeating-linear-gradient(45deg, var(--line) 0 2px, transparent 2px 4px); }
 

@@ -513,7 +513,7 @@ first run are not read as a quiet street.
 
 **When nobody was watching** (experimental, ADR-0029): `Vehicle arrivals today` is *unknown*, not 0, if nothing arrived and no real camera is known to
 have watched at any time since midnight. `Cameras watched today` says how far to trust the number: `watched`, `partly`, `not_watched` or `unknown`. With
-`partly` the real number may be higher. `Vehicles present` is *unknown*, not 0, unless the real cameras were watching over the last 15 minutes; a number
+`partly` the real number may be higher. `Vehicles present` is *unknown*, not 0, unless the real cameras are watching now; a number
 above 0 is sent also then, as the dashboard shows it, so it may be too low. An automation that compares a number should first check that it is not `unknown`. Except for
 presence, every state becomes *unavailable* 10 minutes after core stops sending. All three were seen in the trial above.
 
@@ -1080,7 +1080,7 @@ shows where the node was then (ADR-0048). Tried with made-up tables only.
    (nothing is fetched from outside). The records are ordinary events: kept as long as standard data, deleted and exported with the rest, and
    in a handover bundle.
 
-Above the table it says when the presence sensors were not reporting, and a time in the table ends where its sensor was not watching. That a sensor
+Above the table it says when the presence sensors were not reporting, also one that never sent an answer about unrecognized devices (it is named), and a time in the table ends where its sensor was not watching. A sensor is on record by a stored presence event or by its description of itself, which is kept for 7 days: one that has been silent longer and left no presence event drops off, as does its history once that expires. A sensor whose `report_unrecognized` was switched off after it had answered still counts as one that reports. That a sensor
 reported does not show that it could see a device. The **Household presence** card on the Overview says "not known now" beside the last state while
 the device's sensor is not reporting.
 

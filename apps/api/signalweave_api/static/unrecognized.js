@@ -41,7 +41,10 @@ function unMap(points) {
 }
 
 function drawUnrecognized(data) {
-  drawLines("#unwatched", sayCoverage(data.coverage, atNow(), false));
+  // with no sensor on record, "no sensor was known" would claim more than is stored
+  drawLines("#unwatched", !data.coverage.sensors.length ? ["Not known whether a presence sensor was reporting: none is on record."]
+    : [...sayCoverage(data.coverage, atNow(), false), ...data.no_answer.map((s) =>
+      `No answer about unrecognized devices is stored from ${s.sensor_id} on ${s.node_id}: it may not report them.`)]);
   $("#unmap").replaceChildren(...(data.points.length ? [unMap(data.points)] : []));
   table($("#unrows"), ["From", "To", "Node", "Most at once", "Node position"], data.stretches.map((s) => [
     when(s.from), when(s.to), s.simulated ? `${s.node_id} (simulated)` : s.node_id, s.most,
