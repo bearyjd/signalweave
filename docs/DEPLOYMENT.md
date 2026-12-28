@@ -799,7 +799,8 @@ rest:
 - A token is not limited to places: it reads what every viewer sees, or an operator.
 
 These tokens do not open `/metrics`, and the metrics token opens nothing else. The audit log records the first use of the metrics token from each address
-each day, at most 5 addresses (experimental). The scrape is answered whether or not that record can be written.
+each day, at most 5 addresses (experimental). The scrape is answered whether or not that record can be written. The server's own check after an upgrade
+(`server_upkeep.py`) reads `/metrics` with this token from inside the container: it appears as `127.0.0.1` and takes one of the 5 for that day.
 
 ## When the edge keeps crashing (the loop guard)
 The service manager restarts a crashed edge; the edge slows its own crash loop. It keeps a small file next to the spool

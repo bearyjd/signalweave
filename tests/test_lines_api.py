@@ -934,3 +934,54 @@ def test_a_report_of_zones_that_broke_off_is_not_taken_for_all_of_them(tmp_path,
     [command] = [c for c in s.client("admin").get("/api/commands").json() if c["seq"] == sent["seq"]]
     assert command["no_previous"] is False, command
     s.core.close()
+
+
+def test_a_report_that_broke_off_before_the_number_of_zones_is_not_taken_for_all_of_them(tmp_path, monkeypatch):
+    now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    stop_clock(monkeypatch, now)
+    s = Site(tmp_path, now)
+    s.report(20, "Drive")
+    s.store("sensor.lines", 20, count=0)
+    s.store("sensor.lines", 20, zones=1)
+    s.report(1)
+    s.store("sensor.lines", 1, count=0)
+    s.ok(0)
+    s.status(0)
+    rules = AlertRules(s.core)
+    assert rules.heard_lately(s.now)["pi", "a-cam"][1] is False
+    said, certain = rules.zones_described(s.now)["pi", "a-cam"]
+    assert [e["zone"] for e in said] == ["Drive"] and certain is False
+    change = {"zones": {"a-cam": [{"name": "Door", "polygon": [[0, 0], [1, 0], [1, 1]]}]}}
+    assert "not certain which zones" in push(s.client("admin"), change, 409)["detail"]
+    s.core.close()
+
+
+def test_a_node_that_went_back_to_older_software_is_taken_at_its_word_after_a_while(tmp_path, monkeypatch):
+    now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    stop_clock(monkeypatch, now)
+    s = Site(tmp_path, now)
+    s.report(200, "Drive")
+    s.store("sensor.lines", 200, zones=1)
+    for minutes in (140, 80, 20):
+        s.report(minutes, "Drive")
+    s.ok(0)
+    assert AlertRules(s.core).heard_lately(s.now)["pi", "a-cam"][1] is True
+    s.core.close()
+
+
+def test_a_zone_and_a_line_of_one_name_are_both_there(tmp_path, monkeypatch):
+    """The simulated camera and a plugin need not keep the names apart."""
+    now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    stop_clock(monkeypatch, now)
+    s = Site(tmp_path, now)
+    s.report(1)
+    s.store("sensor.lines", 1, count=1)
+    s.store("sensor.lines", 1, zones=1)
+    s.store("sensor.zones", 1, zone="Drive", polygon=SQUARE)
+    s.store("sensor.lines", 1, zone="Drive", points=POINTS)
+    s.ok(0)
+    rules = AlertRules(s.core)
+    assert rules.heard_lately(s.now)["pi", "a-cam"][1] is True
+    said, certain = rules.zones_described(s.now)["pi", "a-cam"]
+    assert sorted(e["event_type"] for e in said) == ["sensor.lines", "sensor.zones"] and certain is True
+    s.core.close()

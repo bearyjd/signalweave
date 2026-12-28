@@ -109,6 +109,8 @@
   back. Tried in Chromium only, with no screen reader.
 - [x] Revert of zones (experimental): a report now says how many zones it has, as that of the lines does, so one that broke off is not certain: no zone
   change is taken until the rest arrives, so no revert starts from a part. A node says so only with this software, and a server older than the node refuses that one event.
+- [ ] Revert of zones: a camera's first report with the number of zones that breaks off before that number (after the number of lines) is still taken for
+  whole, and the check of a camera's setup (`cameras.py`) holds back only a report that has the number.
 - [ ] Lines: count at a real camera, by hand and by the line. All numbers in ADR-0038 come from made-up boxes. The count check (ADR-0030) knows zones only.
 - [ ] Camera: do count checks at a real camera with people who pass sideways, before and after ADR-0036 (camera software 0.0.2 and 0.0.3). Zone counts are
   expected to go up where people pass quickly one at a time, and down where several are in view. Look at doors, and at one person who goes

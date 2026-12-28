@@ -295,3 +295,14 @@ assert.deepEqual(pen, [0, 0]);
 for (const key of ["Tab", "Escape", "a"]) assert.equal(penKey(pen, points, key, false), null);
 console.log("ok");
 """)
+
+
+def test_what_an_event_about_lines_and_zones_says():
+    assert "ok" in node("""
+const said = (metadata) => SAY["sensor.lines"](metadata);
+assert.equal(said({ count: 1 }), "counts at 1 line");
+assert.equal(said({ zones: 1 }), "has 1 zone");
+assert.equal(said({ zones: 0 }), "has 0 zones");
+assert.equal(said({ points: [0, 0, 1, 1] }), "where a line is");
+console.log("ok");
+""")

@@ -232,7 +232,9 @@ def run() -> None:
         ended = tokens.revoke(a.name, by=names.THE_COMMAND)
         if ended is None:
             sys.exit("there is no token with this id")
-        print("The token is revoked." if ended else "The token was revoked before.", revoked_record(tokens, a.core_db))
+        mine = bool(ended) or tokens.untold(a.name)  # else: written long ago, or revoked by a version that wrote none
+        said = revoked_record(tokens, a.core_db)  # those of other tokens too
+        print("The token is revoked." if ended else "The token was revoked before.", *[said] if mine else [])
         return
     if a.action == "second-steps":
         rule, listed = SecondStep(store).accounts()

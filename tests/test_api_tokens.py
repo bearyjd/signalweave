@@ -1295,7 +1295,7 @@ def test_a_revocation_on_the_server_is_in_the_audit_log_once(site, monkeypatch, 
     users.main()
     assert capsys.readouterr().out == "The token is revoked. The audit log has a record of it.\n"
     users.main()
-    assert capsys.readouterr().out.startswith("The token was revoked before.")
+    assert capsys.readouterr().out == "The token was revoked before.\n"  # it does not say what it cannot know
     assert audited(site, "token.revoked") == [
         ("token.revoked", {"by": "a command on the server", "id": token.id, "name": "my tool"})]
 

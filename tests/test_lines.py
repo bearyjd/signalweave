@@ -375,6 +375,14 @@ def test_a_masked_name_never_leaves_the_node_not_even_as_a_number():
     assert lines_said(only.tick()) == lines_said(Rig().tick()) == [(None, {"count": 0})]
 
 
+def test_a_zone_that_the_filter_refuses_is_not_counted():
+    """Else no report of the camera would ever be whole, and its zones could not be changed."""
+    round_one = {"name": "Round", "polygon": [[0.5, k / 2000] for k in range(1100)]}
+    got = Rig(zones=[YARD, round_one]).tick()
+    assert [e["zone"] for e in got if e["event_type"] == "sensor.zones"] == ["Yard"]
+    assert zones_said(got) == [1]
+
+
 def test_a_camera_that_nobody_told_what_is_hidden_counts_nothing():
     rig = Rig(lines=[GATE])
     del rig.cam.protected_zones

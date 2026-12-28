@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 from signalweave_events import Event, make_event, parse_ts
 from signalweave_events.commands import INSTALLED, open_command, starts_real, validate_settings
-from signalweave_events.privacy import STATE_UNREADABLE, redact
+from signalweave_events.privacy import STATE_UNREADABLE, permitted, redact
 from signalweave_sdk import Reason, SensorAdapter, not_after, seconds_since
 
 from .options import FALLBACK_STARTS, FORGIVEN_S, TRIED_S, SensorOptions
@@ -723,10 +723,14 @@ class EdgeNode:
             # 0 is said too: that is how the server knows that this camera can count at lines
             out += [make("sensor.lines", {"count": len(lines)})] if "lines" in a.remote_settings else []
             zones = [z for z in a.describe_zones() if z[0] not in masked]
-            # and how many zones, by name, so that a report that broke off is not taken for all of them
+            shapes = [make("sensor.zones", {"polygon": polygon}, zone=name) for name, polygon in zones]
+            # and how many zones, by name, so that a report that broke off is not taken for all of them. Not one that
+            # the filter will refuse (too many corners): no report of this camera would ever be whole
             if "zones" in a.remote_settings:
-                out += [make("sensor.lines", {"zones": len({name for name, _ in zones})})]
-            out += [make("sensor.zones", {"polygon": polygon}, zone=name) for name, polygon in zones]
+                profile = self.privacy.policy.profile
+                out += [make("sensor.lines", {"zones": len(
+                    {e.zone for e in shapes if permitted(e.to_dict(), profile) is None})})]
+            out += shapes
             return out + [make("sensor.lines", {"points": points}, zone=name) for name, points in lines]
         except Exception as exc:  # noqa: BLE001 - isolation boundary
             log.debug("sensor %s could not describe itself: %s", a.sensor_id, type(exc).__name__)

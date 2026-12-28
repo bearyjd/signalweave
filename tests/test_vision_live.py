@@ -418,7 +418,8 @@ def test_a_model_still_loading_is_not_a_detection_under_way(monkeypatch, stuck):
             took.append(time.monotonic() - began)
             wait_for(lambda: cam._worker.loading_since)
         # the shortest of them: a busy machine may stall one of them, one that waits would hold up every one
-        assert min(took) < 0.1 and not returned.is_set(), took
+        # and none of them may wait long: only the first reopen leaves a worker that is really loading
+        assert min(took) < 0.1 and max(took) < 2 and not returned.is_set(), took
         loaded.set()
         wait_for(lambda: cam._worker.processed)
         assert made == [1]  # and the model is not loaded a second time
