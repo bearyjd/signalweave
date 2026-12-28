@@ -15,6 +15,7 @@ from signalweave_events import make_event
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 NODE = "node-a"
+pytestmark = pytest.mark.sqlite_only("the script reads core's SQLite database")
 
 
 @pytest.fixture
