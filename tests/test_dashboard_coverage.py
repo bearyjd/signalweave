@@ -126,6 +126,7 @@ assert.equal(say("deleted"), "Not known from 10:00 to 12:00: data from then was 
 assert.ok(say("refused").startsWith("Not known from 10:00 to 12:00: events of front were refused."));
 assert.equal(say("clock"), "Not certain from 10:00 to 12:00: the clock of porch was wrong or could not be checked.");
 assert.equal(say("zone_not_reported"), "Not known from 10:00 to 12:00: front did not report this zone.");
+assert.equal(say("line_not_reported"), "Not known from 10:00 to 12:00: front did not report this line.");
 assert.equal(say("other"), "Not certain from 10:00 to 12:00.");
 assert.equal(say("constructor"), "Not certain from 10:00 to 12:00.");
 // two cameras of one name are told apart
@@ -143,7 +144,8 @@ assert.equal(start("no_camera"), "No camera was set up before 10:00.");
 assert.equal(start("not_heard", front), "Nothing heard from front in all this time. What it counted may still arrive.");
 """)
     source = (ROOT / "apps/core/signalweave_core/coverage.py").read_text()
-    reasons = {*FOR_VIEWERS, *re.findall(r'"(expired|deleted|refused|clock|zone_not_reported|not_recorded)"', source)}
+    said = "expired|deleted|refused|clock|zone_not_reported|line_not_reported|not_recorded"
+    reasons = {*FOR_VIEWERS, *re.findall(rf'"({said})"', source)}
     node(f"for (const r of {json.dumps(sorted(reasons - {'not_heard'}))}) assert.ok(Object.hasOwn(REASONS, r), r);")
 
 

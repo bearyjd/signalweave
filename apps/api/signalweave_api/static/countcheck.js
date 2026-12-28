@@ -1,6 +1,6 @@
 "use strict";
-// Count check (ADR-0030, experimental): a person taps once for each one that enters a zone, and the server compares that
-// with what the camera counted. Loaded before app.js, whose helpers (api, el, $, load) it uses only once that has run.
+// Count check (ADR-0030, experimental): a person taps once for each one that enters a zone, or passes a line one way,
+// and the server compares that with what the camera counted. Loaded before app.js, whose helpers (api, el, $, load) it uses only once that has run.
 // While the tapping page is open, this page asks the server for nothing else and shows no other answer (`countHides`):
 // any other view could show what the camera counted, and that would steer the person. Nothing is lost by it: whoever
 // asked just waits until the tapping page is closed (api() in app.js).
@@ -16,6 +16,7 @@ const COUNT_VOID = {
   deleted: "the camera's reports of that time were deleted",
   no_report: "no later report of the camera arrived within a day" };
 const COUNT_LIMITS = "One place, one time, one person's tally. It does not say how the camera does at night, in rain or elsewhere.";
+const COUNT_VOID_LINE = { redrawn: "the line was changed during the check" };
 const passesOf = (n) => `${n} ${n === 1 ? "pass" : "passes"}`;
 
 function countTimes(check, zone) {  // "24 December 2026, 14:00 to 14:20"
@@ -24,6 +25,8 @@ function countTimes(check, zone) {  // "24 December 2026, 14:00 to 14:20"
   const to = check.ended && `${day(check.ended) === from ? "" : `${day(check.ended)}, `}${minute(check.ended)}`;
   return `${from}, ${minute(check.started)}${to ? ` to ${to}` : ""} (${zone})`;
 }
+const isLine = (check) => check.line !== undefined;
+const countWhere = (check) => (isLine(check) ? `going ${check.way} at line ${check.line}` : `in ${check.zone}`);
 // The lines of one check, the result first. A result is always "18 of 20", never a percentage or a verdict.
 function sayCheck(check, zone) {
   const { passes, hits, misses, close } = check, judged = hits + misses, wrong = check.false;
@@ -32,7 +35,8 @@ function sayCheck(check, zone) {
     return [`${passesOf(passes)} tapped. Waiting for what the camera counted until then: a few minutes, or longer if its node is cut off.`];
   }
   const lines = [];
-  if (check.state === "void") lines.push(`No result: ${COUNT_VOID[check.reason] ?? check.reason}. ${passesOf(passes)} tapped.`);
+  const why = (isLine(check) && COUNT_VOID_LINE[check.reason]) || (COUNT_VOID[check.reason] ?? check.reason);
+  if (check.state === "void") lines.push(`No result: ${why}. ${passesOf(passes)} tapped.`);
   else {
     const said = judged ? `${hits} of ${passesOf(judged)} counted, ${misses} missed` : passes ? "No pass could be compared" : "Nobody passed";
     lines.push(`${said}, ${wrong} false ${wrong === 1 ? "count" : "counts"} in ${duration(check.watched_s)}.`);
@@ -41,7 +45,7 @@ function sayCheck(check, zone) {
     else if (judged) lines.push("Too few passes for a range (10 needed).");
     if (close) lines.push(`${passesOf(close)} came less than 15 seconds after or before another. Which of them were missed cannot be told, only how many.`);
   }
-  if (check.redrawn) lines.push(`The zone has been changed since (${timeIn(check.redrawn, zone).slice(0, 16)}): this is about its old shape.`);
+  if (check.redrawn) lines.push(`The ${isLine(check) ? "line" : "zone"} has been changed since (${timeIn(check.redrawn, zone).slice(0, 16)}): this is about its old ${isLine(check) ? "place" : "shape"}.`);
   if (check.software && check.state === "done") lines.push(`The camera's software or detector has changed since (${timeIn(check.software, zone).slice(0, 16)}): this is about the old one.`);
   if (check.state === "done") lines.push(check.simulated ? "Simulated events, not a measurement." : COUNT_LIMITS);
   return lines;
@@ -77,8 +81,16 @@ function resetCount() {  // at sign-out
   ["#countplace", "#countlist", "#countmsg", "#countnote"].forEach((s) => $(s).replaceChildren());
   $("#countbox").hidden = $("#counttools").hidden = true;
 }
-function drawCounts(out, zones) {
-  const admin = me.role === "admin", places = zones.map((z) => [z.node_id, z.sensor_id, z.zone]);
+// What can be counted: each zone, and each way of each line
+const countPlaces = (zones, lines) => [...zones.map((z) => [z.node_id, z.sensor_id, z.zone]),
+  ...lines.flatMap((l) => ["in", "out"].map((way) => [l.node_id, l.sensor_id, l.line, way]))];
+function countKinds() {  // nothing counts a package at a line
+  const line = !!$("#countplace").value && JSON.parse($("#countplace").value).length > 3, kind = $("#countkind");
+  [...kind.options].forEach((o) => { if (o.value === "package") o.disabled = line; });
+  if (line && kind.value === "package") kind.value = "person";
+}
+function drawCounts(out, zones, lines) {
+  const admin = me.role === "admin", places = countPlaces(zones, lines);
   $("#countbox").hidden = !out.checks.length && !(admin && places.length);
   $("#counttools").hidden = !admin || !places.length;
   $("#countstart").onclick = () => startTally();
@@ -86,8 +98,9 @@ function drawCounts(out, zones) {
   if (key === countDrawn) return;  // not redrawn under a person who is on one of its buttons
   countDrawn = key;
   const pick = $("#countplace"), chosen = pick.value;
-  pick.replaceChildren(...places.map((p) => Object.assign(el("option", `${p[2]} (${p[0]}/${p[1]})`), { value: JSON.stringify(p) })));
+  pick.replaceChildren(...places.map((p) => Object.assign(el("option", `${p[3] ? `Line ${p[2]}, ${p[3]}` : p[2]} (${p[0]}/${p[1]})`), { value: JSON.stringify(p) })));
   if ([...pick.options].some((o) => o.value === chosen)) pick.value = chosen;
+  pick.onchange = countKinds; countKinds();
   $("#countnote").textContent = out.note;
   const items = out.checks.map((c) => countItem(c, admin)), older = el("details");
   older.append(el("summary", `${items.length - 5} older`), ...items.slice(5));
@@ -95,7 +108,7 @@ function drawCounts(out, zones) {
 }
 function countItem(check, admin) {
   const box = el("div", null, "countcheck"), head = el("p", null, "counthead"), zone = shownZone();
-  head.append(`${countTimes(check, zone)}, ${check.node_id}/${check.sensor_id}, ${COUNT_KINDS[check.kind] ?? check.kind} in ${check.zone}, tapped by ${check.by}`);
+  head.append(`${countTimes(check, zone)}, ${check.node_id}/${check.sensor_id}, ${COUNT_KINDS[check.kind] ?? check.kind} ${countWhere(check)}, tapped by ${check.by}`);
   if (check.simulated) head.append(" ", simBadge());
   box.append(head, ...sayCheck(check, zone).map((line, i) => el("p", line, i ? "muted" : "")));
   if (admin) {
@@ -118,8 +131,8 @@ async function countCall(path, options) {
 async function loadCounts() {
   const n = ++overviewGen;
   try {
-    const [out, zones] = await Promise.all([api("/api/countchecks"), api("/api/zones")]);
-    if (newest("counts", n)) drawCounts(out, zones);
+    const [out, zones, lines] = await Promise.all([api("/api/countchecks"), api("/api/zones"), api("/api/lines")]);
+    if (newest("counts", n)) drawCounts(out, zones, lines);
   } catch (e) { rethrowSignedOut(e); }  // the view says it when the server does not answer
 }
 
@@ -133,19 +146,19 @@ const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
 async function startTally() {
   if (tally || !$("#countplace").value) return;
-  const [node, sensor, zone] = JSON.parse($("#countplace").value), mine = tally = { taps: tapList() };
+  const [node, sensor, name, way] = JSON.parse($("#countplace").value), mine = tally = { taps: tapList() };
   $("#countmsg").textContent = "Starting…"; $("#countstart").disabled = true;
   const asked = performance.now();
   try {
     const { id } = await api("/api/countchecks", { method: "POST", signal: AbortSignal.timeout(10000),
-      body: JSON.stringify({ node, sensor, zone, kind: $("#countkind").value }) });
+      body: JSON.stringify({ node, sensor, ...(way ? { line: name, way } : { zone: name }), kind: $("#countkind").value }) });
     const waited = performance.now() - asked;
     if (waited > 2000 || document.hidden) {  // when the server started is not known well enough, or nobody is looking
       await api(`/api/countchecks/${id}`, { method: "DELETE", signal: AbortSignal.timeout(COUNT_ANSWER_MS) }).catch(rethrowSignedOut);
       throw new LoadError("The connection is too slow just now, so nothing was started. Try again.");
     }
     if (tally !== mine) return;
-    Object.assign(mine, { id, zero: asked + waited / 2, zone });
+    Object.assign(mine, { id, zero: asked + waited / 2, name, way });
     $("#countmsg").textContent = "";
     openTally(mine);
     keepContact(mine);
@@ -156,13 +169,20 @@ async function startTally() {
 }
 const sinceStart = (t) => Math.max(0, Math.round(performance.now() - t.zero));
 
+// What the tapping page says of a zone, or of one way of a line
+const tallyWords = (name, way) => (way
+  ? { title: `Counting at line ${name}, ${way}`, tap: `One went ${way} over ${name}`,
+    how: `Tap each time one passes over the line going ${way}; the arrow on the map points to "in". Do not tap for the other way. Two together are two taps. One who turns back on the line is none. Keep this page open.` }
+  : { title: `Counting in ${name}`, tap: `One entered ${name}`,
+    how: "Tap each time one enters the zone. Two together are two taps. Out and straight back in is one. Keep this page open." });
 function openTally(t) {
   const page = t.page = el("dialog", null, "tally"), row = el("div", null, "tallyrow");
   const button = (text, act, cls) => { const b = el("button", text, cls); b.type = "button"; b.onclick = act; return b; };
   t.count = el("p", "0 tapped", "tallycount"); t.count.setAttribute("role", "status");
   t.time = el("p", null, "muted"); t.said = el("p", null, "tallysaid"); t.said.setAttribute("role", "status");
   const changed = () => { t.count.textContent = `${t.taps.count} tapped`; t.undo.disabled = !t.taps.count; };
-  t.big = button(`One entered ${t.zone}`, () => {
+  const words = tallyWords(t.name, t.way);
+  t.big = button(words.tap, () => {
     if (t.stopping) return;
     if (t.taps.full) { t.said.textContent = "This check is full. Stop it to see the result."; return; }
     t.taps.add(Math.min(sinceStart(t), MOST_MS)); changed();
@@ -171,8 +191,8 @@ function openTally(t) {
   t.undo.disabled = true;
   t.stop = button("Stop", () => stopTally(t), "quiet");
   row.append(t.undo, t.stop);
-  const title = el("h2", `Counting in ${t.zone}`); title.id = "tallytitle"; page.setAttribute("aria-labelledby", title.id);
-  page.append(title, el("p", "Tap each time one enters the zone. Two together are two taps. Out and straight back in is one. Keep this page open."),
+  const title = el("h2", words.title); title.id = "tallytitle"; page.setAttribute("aria-labelledby", title.id);
+  page.append(title, el("p", words.how),
     t.count, t.time, t.said, row, t.big);
   page.addEventListener("keydown", (ev) => { if (ev.repeat) ev.preventDefault(); });  // a key held down is one tap
   page.addEventListener("cancel", (ev) => ev.preventDefault());  // Escape does not end it

@@ -1141,7 +1141,7 @@ async function overview() {
     const walk = await api("/api/walktests");
     if (newest("walk", n)) drawWalk(walk);
     const counts = await api("/api/countchecks");
-    if (newest("counts", n)) drawCounts(counts, zones);
+    if (newest("counts", n)) drawCounts(counts, zones, lines);
     const home = await api("/api/presence");
     if (newest("presence", n)) {
       $("#presencecard").hidden = !home.length;
@@ -1280,6 +1280,8 @@ async function activity() {
   table($("#zones"), zones ? ["Zone", "Visits", "Watched", "Changes"] : ["Zone", "Visits"], names.map((z) => (zones
     ? [z, count(s.zones[z] ?? 0, zones[z]), sayShare(zones[z]), sayZone(cover, z, atNow()) || "none known"] : [z, s.zones[z]])), noneStored("visits", cover));
   drawLineTable("#lines", s, atNow());
+  const byWeek = lineWeeks(s);
+  if (byWeek.rows.length) table($("#lineweeks"), byWeek.head, byWeek.rows, ""); else $("#lineweeks").replaceChildren();
   const heat = $("#heatmap"), max = Math.max(1, ...s.heatmap.flat());
   heat.replaceChildren();
   const head = el("tr"); head.append(el("th", s.timezone));
@@ -2029,7 +2031,7 @@ function forget(keepAddress) {
     "#watchday", "#watchgone", "#watchmsg", "#watchperiod", "#rfwatched", "#histwatched",
     "#chain", "#audit", "#lab", "#privacy", "#levelpick", "#levelmsg", "#consents", "#consentmsg", "#forgetmsg", "#attention", "#attentionstatus", "#maintnode", "#maintmsg",
     "#timeline", "#nodemsg", "#diagnostic", "#forgotten",
-    "#linelist", "#linesaid", "#linecannot", "#linestoday", "#lines", "#linesonly",
+    "#linelist", "#linesaid", "#linecannot", "#linestoday", "#lines", "#lineweeks", "#linesonly",
     "#loadedat", "#loaderror", "#histtitle", "#histstatus", "#histnote", "#histrows", "#histmsg", "#histtype", "#histzone", "#histnode", "#histsensor"].forEach((s) => $(s).replaceChildren());
   document.querySelectorAll("#sweepcard, #presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, #maintenancetools, #forgottenbox, #linestodaycard, #linescard, .admin").forEach((n) => (n.hidden = true));
   $("#chain").className = "";

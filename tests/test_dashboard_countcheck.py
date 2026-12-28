@@ -195,3 +195,20 @@ globalThis.fetch = async (path) => { sent.push(path);
 def test_data_reaches_the_page_as_text_only():
     assert not any(word in SOURCE for word in ("innerHTML", "outerHTML", "insertAdjacentHTML", "eval(", "http:",
                                                "https:", "localStorage", "sessionStorage"))
+
+
+def test_what_is_said_of_a_line():
+    node("""
+const line = {zone: undefined, line: "Gate", way: "out"};
+assert.equal(countWhere({...done, ...line}), "going out at line Gate");
+assert.equal(countWhere(done), `in ${done.zone}`);
+assert.deepEqual(say({...line, state: "void", reason: "redrawn"}),
+  ["No result: the line was changed during the check. 20 passes tapped."]);
+assert.ok(say({...line, redrawn: "2026-12-25T10:00:00Z"}).some((l) =>
+  l.startsWith("The line has been changed since") && l.endsWith("its old place.")));
+const id = {node_id: "n", sensor_id: "s"};
+assert.deepEqual(countPlaces([{...id, zone: "Yard"}], [{...id, line: "Gate"}]),
+  [["n", "s", "Yard"], ["n", "s", "Gate", "in"], ["n", "s", "Gate", "out"]]);
+assert.equal(tallyWords("Gate", "out").tap, "One went out over Gate");
+assert.equal(tallyWords("Yard").tap, "One entered Yard");
+""")

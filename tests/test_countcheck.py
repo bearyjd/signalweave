@@ -1132,3 +1132,155 @@ def test_who_may_do_what(server):
                 *(c.post(f"/api/countchecks/{check}/{what}", json={}) for what in ("taps", "stop"))]
         assert [r.status_code for r in said] == [403] * 4
     assert client("operator").get("/api/countchecks").status_code == 200
+
+
+# -- lines (ADR-0038): one way of one line -----------------------------------------------------------------------------
+GATE, TURNED = [0.1, 0.6, 0.9, 0.6], [0.9, 0.6, 0.1, 0.6]
+LINES_SHOWN = {("n1", "porch"): ["Gate"]}
+
+
+def lines(site, when, points=GATE, *, name="Gate"):
+    """The camera's whole description, with its zones and one line, or (`points` None) with none."""
+    site.describe(when, "Walkway", "Drive")
+    site.put("sensor.lines", when, {"count": 1 if points else 0})
+    if points:
+        site.put("sensor.lines", when, {"points": points}, zone=name)
+
+
+def at_line(site, second, way="in", kind="person", line="Gate"):
+    site.put(f"vision.{kind}.crossed_{way}", START + second * S, {}, zone=line)
+
+
+def tally_line(site, taps, way="in", kind="person"):
+    checks = CountChecks(site.core)
+    check = checks.start("n1", "porch", "Gate", kind, START, "ann", way)["id"]
+    checks.stop(check, said(100, taps), START + 100 * S, "ann")
+    return check
+
+
+def line_results(site, now=START + 30 * M):
+    CountChecks(site.core).tidy(now)
+    return CountChecks(site.core).results(now, SHOWN, LINES_SHOWN)
+
+
+@pytest.fixture
+def gate(site):
+    lines(site, at(1))
+    site.look(5)
+    return site
+
+
+def test_a_line_is_compared_with_its_passages_of_the_chosen_way(gate):
+    check = tally_line(gate, [20, 40, 60])
+    at_line(gate, 21)
+    at_line(gate, 41, "out")  # counted the wrong way round: a miss
+    at_line(gate, 61)
+    at_line(gate, 80)  # nobody tapped
+    at_line(gate, 81, "out")  # the other way is not this check's
+    at_line(gate, 82, kind="vehicle")
+    at_line(gate, 83, line="Back")
+    person(gate, 84)  # a visit to a zone is no passage
+    report(gate)
+    [got] = line_results(gate)
+    assert (got["id"], got["line"], got["way"], got["state"]) == (check, "Gate", "in", "done") and "zone" not in got
+    assert (got["passes"], got["hits"], got["misses"], got["false"]) == (3, 2, 1, 1)
+
+
+def test_the_way_out_is_a_check_of_its_own_and_two_can_run_at_one_line(gate):
+    checks = CountChecks(gate.core)
+    checks.start("n1", "porch", "Gate", "person", START, "ann", "in")
+    checks.start("n1", "porch", "Gate", "person", START, "bob", "out")
+    with pytest.raises(Busy, match="at this line"):
+        checks.start("n1", "porch", "Gate", "vehicle", START, "cleo", "out")
+
+
+def test_each_passage_counts_also_of_one_who_comes_again(gate):
+    tally_line(gate, [20, 60], "out")
+    at_line(gate, 21, "out")
+    at_line(gate, 61, "out")
+    report(gate)
+    [got] = line_results(gate)
+    assert (got["hits"], got["misses"], got["false"]) == (2, 0, 0)
+
+
+@pytest.mark.parametrize("points", [TURNED, [0.1, 0.5, 0.9, 0.5], None])
+def test_a_line_that_was_turned_moved_or_taken_away_during_the_check_gives_no_result(gate, points):
+    tally_line(gate, [20])
+    lines(gate, START + 50 * S, points)
+    report(gate)
+    CountChecks(gate.core).tidy(START + 30 * M)
+    [got] = json.loads(row(gate))
+    assert got["reason"] == "redrawn" and "taps" not in got
+
+
+def test_a_result_says_that_the_line_was_turned_since_and_is_listed_only_while_it_is_reported(gate):
+    tally_line(gate, [20])
+    at_line(gate, 21)
+    report(gate)
+    assert line_results(gate)[0]["redrawn"] is None
+    lines(gate, START + H, TURNED)
+    gate.beats(START + H, START + 2 * H)
+    gate.look(START + 90 * M)
+    assert line_results(gate, START + 90 * M)[0]["redrawn"] == format_ts(START + H)
+    checks = CountChecks(gate.core)
+    assert checks.results(START + 90 * M, {("n1", "porch"): ["Gate"]}) == []  # it is no zone
+    assert checks.results(START + 90 * M, SHOWN, {}) == []
+
+
+@pytest.mark.parametrize("what, gone", [
+    ({"prefix": "vision.person."}, True), ({"prefix": "vision.person.crossed_in"}, True),
+    ({"prefix": "vision.person.crossed_out"}, False), ({"prefix": "vision.person.entered"}, False),
+    ({"prefix": "vision.vehicle."}, False)])
+def test_deleting_the_passages_deletes_the_check_of_the_line(gate, what, gone):
+    tally_line(gate, [20])
+    report(gate)
+    line_results(gate)
+    gate.core.delete_events(START + H, "ann", since=format_ts(START - H), until=format_ts(START + H), **what)
+    assert (line_results(gate, START + H) == []) is gone
+
+
+@pytest.mark.parametrize("change", [{"way": "over"}, {"way": None}, {"kind": "package"}])
+def test_a_record_of_a_line_that_cannot_be_read_goes(gate, change):
+    tally_line(gate, [20])
+    [stored] = json.loads(row(gate))
+    gate.core.db.execute(gate.core.storage.upsert_setting_sql, ("countchecks", json.dumps([{**stored, **change}])))
+    CountChecks(gate.core).tidy(START + 101 * S)
+    assert json.loads(row(gate)) == []
+
+
+LINE_ASK = {"node": "n1", "sensor": "porch", "line": "Gate", "way": "in", "kind": "person"}
+
+
+@pytest.fixture
+def server_with_line(server):
+    site, client = server
+    now = datetime.now(timezone.utc)
+    lines(site, now - 5 * M)
+    return site, client
+
+
+def test_a_check_of_a_line_over_the_routes(server_with_line):
+    _, client = server_with_line
+    ann, operator = client("ann"), client("operator")
+    assert operator.post("/api/countchecks", json=LINE_ASK).status_code == 403
+    assert client("viewer").get("/api/countchecks").status_code == 403
+    out = ann.post("/api/countchecks", json=LINE_ASK)
+    assert out.status_code == 200, out.text
+    [got] = operator.get("/api/countchecks").json()["checks"]
+    assert (got["line"], got["way"], got["state"]) == ("Gate", "in", "running") and "zone" not in got
+
+
+@pytest.mark.parametrize("change, code", [
+    ({"line": "Walkway"}, 404), ({"line": "Nowhere"}, 404), ({"line": None}, 422), ({"way": "both"}, 422),
+    ({"way": None}, 422), ({"kind": "package"}, 422), ({"zone": "Walkway"}, 422)])
+def test_a_check_of_a_line_that_cannot_be_made_is_refused(server_with_line, change, code):
+    site, client = server_with_line
+    assert client("ann").post("/api/countchecks", json={**LINE_ASK, **change}).status_code == code
+    assert site.core.db.execute("SELECT 1 FROM settings WHERE key='countchecks'").fetchone() is None
+
+
+def test_a_line_is_no_zone_and_a_zone_has_no_way(server_with_line):
+    _, client = server_with_line
+    ann = client("ann")
+    assert ann.post("/api/countchecks", json={**ASK, "zone": "Gate"}).status_code == 404
+    assert ann.post("/api/countchecks", json={**ASK, "way": "in"}).status_code == 422
