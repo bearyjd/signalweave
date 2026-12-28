@@ -64,9 +64,16 @@ def test_strangers_are_counted_with_nothing_about_them_and_are_not_touched(node)
     assert STRANGER not in sent and OTHER not in sent and "192.168" not in sent
     assert STRANGER not in repr(vars(a))
     table.write_text(line(PHONE) + line(STRANGER, "STALE", 500))
-    assert set(answers(run(a, 60, 600))) == {(True, 2)}
+    assert answers(run(a, 60, 600)) == []  # nothing is recorded from memory
     assert not nudged
-    assert answers(run(a, 600, 900))[-1] == (False, 0)
+    assert answers(run(a, 600, 900))[0] == (False, 0)
+
+
+def test_a_persons_ref_does_not_turn_into_own_equipment(tmp_path):
+    store = Enrollments(str(tmp_path / "e.json"))
+    store.add("phone", PHONE, "me")
+    with pytest.raises(ValueError):
+        store.add("phone", PHONE, "me", own_equipment=True)
 
 
 def test_none_is_said_only_after_watching_a_working_table(node):
@@ -119,6 +126,16 @@ def test_stretches_and_where_the_node_was(tmp_path):
         ("2026-01-05T12:00:00Z", "2026-01-05T12:05:00Z", 3, 10.0)]
     assert [(p["lat"], p["count"]) for p in got["points"]] == [(10.0, 1), (10.5, 3)]
     assert sightings(core, at(60 * 48), 24) == {"stretches": [], "points": [], "more": False}
+
+
+def test_a_long_quiet_time_does_not_push_old_sightings_out(tmp_path):
+    core = CoreService(str(tmp_path / "core.db"))
+    now = at(60 * 24 * 10)
+    assert core.ingest(seen(at(0), 1), at(0)) == "accepted"
+    for n in range(1, 2300):
+        assert core.ingest(seen(at(n * 5), 0), at(n * 5)) == "accepted"
+    got = sightings(core, now, 24 * 30)
+    assert [s["most"] for s in got["stretches"]] == [1] and got["more"] is False
 
 
 def test_only_operators_read_it(tmp_path):

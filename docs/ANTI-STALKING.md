@@ -32,7 +32,8 @@ It may still be telling somebody where it is, and so where you are.
   sign in or uses an access token.
 
 One thing does look at other devices: the sensor for your own devices reads the list of addresses on your local
-network, compares each with your registered ones by a keyed hash, and discards the rest at once.
+network, compares each with your registered ones by a keyed hash, and discards the rest at once. If you turn it on, it keeps how
+many there were.
 
 The reason for these limits: a system that can follow other people's devices for a person who is followed can follow
 anybody who passes by. The rules are in [AGENTS.md](../AGENTS.md) and [PRIVACY.md](PRIVACY.md).

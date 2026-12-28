@@ -1,8 +1,8 @@
 """Presence of ENROLLED household devices on the local network.
 
 Reads the kernel neighbour table and compares each address with the keyed hashes of enrolled
-devices. Everything else is discarded at once: unknown addresses are never stored, counted,
-logged or emitted. Events carry only the label chosen at enrollment.
+devices. Every other address is discarded at once: none is stored, logged or emitted. Events carry the label chosen at
+enrollment and, only if `report_unrecognized` is set, how many other devices there were.
 
 A cached ("stale") entry does not prove a device is still there, so presence needs a recent
 confirmation. For enrolled devices only, a stale entry is nudged with an empty UDP datagram to the
@@ -72,6 +72,8 @@ class Enrollments:
             raise ValueError("ref must be a short lower-case label, not an identifier")
         if not consent.strip():
             raise ValueError("record who consented and when")
+        if own_equipment and ref in self.devices and not self.devices[ref].get("own_equipment"):
+            raise ValueError("this ref is a person's device: withdraw it first, or use another ref")
         self.devices[ref] = {"digest": self.digest(mac), "consent": consent.strip(),
                              "at": datetime.now(timezone.utc).date().isoformat(),
                              **({"own_equipment": True} if own_equipment else {})}
@@ -120,7 +122,7 @@ class PresenceAdapter(SensorAdapter):
         self._seen: dict[str, datetime] = {}
         self._state: dict[str, bool] = {}  # what core was last told
         self._announced: set[tuple[str, str]] = set()
-        self._unknown: list[tuple[datetime, int]] = []  # how many were not enrolled, per reading; never which
+        self._unknown_at: datetime | None = None  # when something not enrolled was last there; never what
         self._unknown_said: tuple[int, datetime] | None = None
         self._started: datetime | None = None
         self._last: datetime | None = None
@@ -128,7 +130,7 @@ class PresenceAdapter(SensorAdapter):
     def capabilities(self) -> Capabilities:
         unknown = ("presence.unrecognized",) if self.config.get("report_unrecognized") is True else ()
         return Capabilities(("presence.enrolled_device", *unknown), timestamp_precision_ms=60_000.0,
-                            notes="enrolled devices only")
+                            notes="enrolled devices; of others only how many, if set")
 
     def _table(self) -> str:
         if path := self.config.get("table"):
@@ -189,21 +191,21 @@ class PresenceAdapter(SensorAdapter):
                 self._state[ref] = present
                 events.append(event({"enrollment_ref": ref, "present": present}))
         if self.config.get("report_unrecognized") is True:
-            self._unknown = [(not_after(at, now), n) for at, n in self._unknown if seconds_since(now, at) <= away_after]
-            if strangers:
-                self._unknown.append((now, len(strangers)))
-            most, said = max((n for _, n in self._unknown), default=0), self._unknown_said
-            # "none" only after watching long enough, and only while something enrolled is seen: a table that shows
-            # nothing at all may just as well not be working
-            watching = seconds_since(now, self._started) > away_after and any(
-                seconds_since(now, seen) <= away_after for seen in self._seen.values())
-            due = said is None or said[0] != most or not 0 <= (now - said[1]).total_seconds() < 300
-            if (most or watching) and due:
-                self._unknown_said = (most, now)
+            n, said = len(strangers), self._unknown_said
+            self._unknown_at = now if n else not_after(self._unknown_at, now)
+            # A number is sent only from a reading that found them, so that no time and no position is recorded from
+            # memory. "none" waits `away_after_s` after the last one, and is said only while something enrolled is
+            # seen: a table that shows nothing at all may just as well not be working.
+            quiet = (seconds_since(now, self._started) > away_after
+                     and (self._unknown_at is None or seconds_since(now, self._unknown_at) > away_after)
+                     and any(seconds_since(now, seen) <= away_after for seen in self._seen.values()))
+            due = said is None or said[0] != n or not 0 <= (now - said[1]).total_seconds() < 300
+            if (n or quiet) and due:
+                self._unknown_said = (n, now)
                 events.append(make_event(
                     sensor_id=self.sensor_id, node_id=self.node_id, event_type="presence.unrecognized", when=now,
                     adapter=self.adapter_name, privacy_class="sensitive", retention_category="standard",
-                    timestamp_uncertainty_ms=60_000.0, metadata={"present": most > 0, "count": most}))
+                    timestamp_uncertainty_ms=60_000.0, metadata={"present": n > 0, "count": n}))
         self.health.events_emitted += len(events)
         return events
 

@@ -1074,14 +1074,21 @@ shows where the node was then (ADR-0048). Tried with made-up tables only.
 2. Add `report_unrecognized = true` to the `[[adapter]]` block of the presence sensor and restart the node.
 3. For positions, the node's GPS has to send them (`position = true` in its block; off by default on new nodes) and have a fix. The store then
    holds where the node was.
-4. Operators and admins read it on **Timeline**, under Unrecognized devices: a table of times, and a map of the node's positions with no streets
+4. Operators and admins (and an access token with the operator's view, through the events) read it. It is on **Timeline**, under Unrecognized devices: a table of times, and a map of the node's positions with no streets
    (nothing is fetched from outside). The records are ordinary events: kept as long as standard data, deleted and exported with the rest, and
    in a handover bundle.
 
 **What it misses.** The node only knows devices that have exchanged something with it: one that joined the network and never talked to the node
-is not noticed, and the node does not go looking. Devices that are only nearby, or on another network, are not seen at all, so a node that is
+is not noticed, and the node does not go looking. A connected device that goes quiet (a sleeping phone) stops being counted within minutes, so
+one visit can show as several times: a gap or a "To" does not show that it left. "To" is the last time a number was sent, at most 5 minutes
+before the last sighting. Devices that are only nearby, or on another network, are not seen at all, so a node that is
 away from a network with others on it records nothing. It does not tell devices apart: two times are not known to be the same device. Phones
 that use a new address count like any other.
+
+**What else it counts.** Every interface of the node's computer: containers or virtual machines on a bridge, a second router, the gateway of a
+phone's hotspot. Enroll such things as your own equipment. A person who withdraws consent loses their history, and from then on their device
+counts as unregistered, with times and positions like any other: nothing is kept that could leave it out. Somebody who lives there should know
+that before they withdraw.
 
 ### Timeline (experimental)
 The Timeline tab (operators and admins) shows one period, 6 hours, 24 hours or 7 days, in 96 equal cells (ADR-0049):

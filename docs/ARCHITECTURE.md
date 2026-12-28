@@ -2574,7 +2574,7 @@ track everybody who comes near.
    operator registered, the box's own movement, and records for handover.
 2. No identifier of an unregistered device is kept, counted, sent, followed over time or taken from another tool. The
    presence sensor reads the addresses on the local network, compares each with the registered ones by a keyed hash and
-   discards the rest at once; nothing else looks at one. The check on incoming data knows fields and formats, not every
+   discards the rest at once (how many there were is kept, if ADR-0048 is turned on); nothing else looks at one. The check on incoming data knows fields and formats, not every
    way of writing a value ([PRIVACY.md](PRIVACY.md), limits).
 3. Where unregistered devices are told at all, it is as one yes or no, of which only the latest is kept: no history that
    could be laid beside counts of people or vehicles. **Replaced by ADR-0048** (2026-12-28): the times and the number are kept.
@@ -2645,7 +2645,8 @@ so. A server older than this refuses `rf.sweep`.
 
 **Decision.**
 1. The presence sensor, when `report_unrecognized` is set, counts in each reading of its neighbour table what is not enrolled, and sends
-   `presence.unrecognized` with `present` and `count` (the most at once within the last `away_after_s`) on a change and every 5 minutes.
+   `presence.unrecognized` with `present` and `count` of that reading, on a change and every 5 minutes; "none" only `away_after_s` after the
+   last one was found.
    It holds no address and no hash of one between readings. It says "none" only after watching and only while something enrolled is seen.
 2. These are ordinary events with `standard` retention, read by operators and admins, deleted and exported like other events, and never
    sent out by an alert rule.
