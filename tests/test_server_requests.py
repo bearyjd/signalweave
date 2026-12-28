@@ -127,7 +127,7 @@ def test_prepare_refuses_what_no_click_may_do(server):
     with open(server.tmp / "signalweave.env", "a") as f:
         f.write("SW_PULL=never\n")
     code, text = do(server, "prepare")
-    assert code == 1 and "upgrade --bundle" in text and not state(server, "prepared.json")
+    assert code == 1 and "prepare --bundle" in text and not state(server, "prepared.json")
 
 
 def test_prepare_refuses_an_older_version(server):

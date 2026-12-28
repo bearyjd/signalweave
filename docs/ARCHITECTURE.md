@@ -2514,6 +2514,11 @@ the container that listens to the network must not have it.
    `server_upkeep.py prepare` built here), `back` (from the last upgrade that was asked for there, for 7 days). `prepare` is typed at the server. It notes the image's id, the
    id of the version it is for, and checksums of the compose file, the broker's and edge's settings, the scripts and the settings file. If any of
    it is different later, the helper refuses. It builds nothing, downloads nothing and deletes nothing.
+   *A server from a bundle* (added 2026-12-28, experimental, tested with a stand-in for podman only): `prepare --bundle DIR` checks the bundle as
+   `upgrade --bundle` does, loads its two images, gives the running broker a local name for the way back and notes the new broker's name and id.
+   The switch reads no bundle: it takes that note, looks again at both images, the folder, the settings and the version that runs, and writes
+   `SW_IMAGE`, `SW_BROKER_IMAGE` and `SW_PULL=never`. `after` in the note is the checksum of the settings as the switch leaves them, so that the
+   way back is still offered. The browser brings no code: the bundle is carried to the server and prepared in a terminal.
 5. *Two records in core's settings are the whole exchange*: `server_request`, one at a time, and `server_helper`, what the page shows. The helper reads and
    writes them every 15 seconds with `podman exec` and a fixed script. No new table: the schema stays, there is no list to fill, and the record that is kept is the
    audit log (`server.request` from the API with the actor, `server.result` from the helper).
@@ -2538,7 +2543,7 @@ removes the edge, core and the dashboard and makes the edge first; `run` makes a
 through an upgrade. A table of requests, as the plan had it: an upgrade of the schema for one row. Letting the dashboard name an image: any image on the machine would do. Fetching versions: that needs a signing
 key and a source.
 
-**Limits.** SQLite only. A podman-compose that goes on after its command was killed is not waited for. An edge that lost its power several times in 30 minutes waits some minutes before it starts, by its own rule. A server that was installed from a bundle and still runs without internet cannot `prepare`. What is stopped less than about a minute before a reboot is started again. A checkout
+**Limits.** SQLite only. A podman-compose that goes on after its command was killed is not waited for. An edge that lost its power several times in 30 minutes waits some minutes before it starts, by its own rule. A server that was installed from a bundle and still runs without internet prepares only from a bundle (`--bundle`). What is stopped less than about a minute before a reboot is started again. A checkout
 of a version without this script ends the unit's work until another checkout. Whoever controls core's database can have the one prepared version started, the way back taken, and a backup made, within those limits:
 some minutes without a dashboard each hour. The checksums tell a change, not who made it.
 
