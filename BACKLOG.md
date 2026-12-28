@@ -230,7 +230,7 @@
     in none of 12 on 3.54.1 (2026-12-22, one amd64 machine under load). The image now installs Debian forky's 3.54.1-2, pinned by sha256
     (docs/RELEASING.md).
   - [ ] SQLite pin: the arm64 package is hashed and built in CI under QEMU but never run; the other two-host scenarios
-    were not run on the new image (CI runs the compose and plugin smoke tests); no tool updates the pin; servers without containers use the host's
+    were not run on the new image (CI runs the compose smoke tests and the container plugin test); no tool updates the pin; servers without containers use the host's
     SQLite and core does not warn about an affected version.
   - [x] The edge spool records what core answered for each event (`outcome`: accepted, duplicate, rejected, other).
   - [ ] After the link goes silent the edge needs 15 to 30 s to notice, depending on when the next keepalive ping is
