@@ -60,6 +60,7 @@ from signalweave_core import (
     opsmetrics,
     privacy_surface,
     storagewatch,
+    timeline,
 )
 from signalweave_core.alertrules import ACTIVITY_TYPES, COOLDOWNS, MAX_RULES, AlertRules, TooManyRules
 from signalweave_core.arrivals import COUNTED, arrivals, coverage_json, known_only, lines_json, periods, totals
@@ -1255,6 +1256,12 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if key not in strips:
             strips[key] = time.monotonic(), nodecare.timeline(c, ref, **may)
         return strips[key][1]
+
+    @app.get("/api/timeline")
+    def period_timeline(hours: int = Query(24, ge=1, le=24 * 7), who=Depends(operator),
+                        c: CoreService = Depends(core)):
+        """Movement, radio levels, camera counts and registered devices of a period, side by side (ADR-0049)."""
+        return timeline.timeline(c, reference(c), hours)
 
     @app.get("/api/presence")
     def presence(who=Depends(operator), c: CoreService = Depends(core)):
