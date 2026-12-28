@@ -564,6 +564,13 @@ class CoreService:
         self._buckets[node] = (tokens - admitted, now)
         return admitted
 
+    def _give_back(self, node: str) -> None:
+        """The token of an event that is put off for its timestamp: it is offered again and again, and would
+        otherwise use up what the node's newer events need."""
+        if node in self._buckets:
+            tokens, last = self._buckets[node]
+            self._buckets[node] = (min(self.node_burst, tokens + 1), last)
+
     def _ingest(self, payload: bytes | str, now: datetime, source_node: str | None) -> str:
         if source_node is not None:
             self._heard_again(source_node, now)
@@ -594,6 +601,8 @@ class CoreService:
             return self._refuse(now, d, reason, kind)
         if parse_ts(d["timestamp"]) > now + self.max_future:
             # a forged or broken clock must not outlive retention or move the dashboard's "now"
+            if source_node is not None:
+                self._give_back(source_node)
             return self._defer(now, d["node_id"], "future_timestamp", event_type=kind)
         presence = d["event_type"] == "presence.enrolled_device"
         if presence and d["metadata"].get("withdrawn") is not True:

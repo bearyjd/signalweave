@@ -289,9 +289,9 @@ def node_for(adapter, **kw):
     spooled: list[dict] = []
     enqueue = spool.enqueue
 
-    def note(event):
+    def note(event, **how):
         spooled.append(event.to_dict())
-        enqueue(event)
+        enqueue(event, **how)
 
     spool.enqueue = note
     node.start()

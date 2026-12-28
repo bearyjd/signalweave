@@ -337,6 +337,9 @@ slow link turned into late data and missed polls.
 limit and its erasure of delivered content; the 15 s keepalive and the 15 to 30 s it takes to notice a dead link;
 QoS 1; the broker configuration; core; the rate limit per node (core still defers what exceeds it, and the edge still
 retries). Arrival order was never guaranteed, because retries already reorder events, and nothing in core depends on it.
+(Amended 2026-12-28: the spool offers rows that were never published first, then those tried longest ago, so rows that
+core keeps deferring do not stand in front of newer ones; an event deferred for its timestamp costs no rate token. A
+withdrawal notice and a repeated command answer are sent again even when their id is finished in the spool.)
 
 **Consequences.**
 - On a link with a 600 ms round trip the edge can deliver up to a window per round trip instead of one event.

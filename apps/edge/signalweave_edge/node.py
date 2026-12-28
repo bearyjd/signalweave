@@ -219,7 +219,10 @@ class EdgeNode:
             self.spool.confirm(self.transport.drain_acks())
             waiting = self.spool.backlog()
         for e in self.privacy.apply(collected, now):
-            self.spool.enqueue(e)
+            # Both have the same id each time, and core may have lost what it once confirmed (a restore): a withdrawal
+            # notice is said at every start, a command's answer whenever core asks again.
+            self.spool.enqueue(e, again=e.event_type == "node.command" or (
+                e.event_type == "presence.enrolled_device" and e.metadata.get("withdrawn") is True))
         if report:  # built after the filter, so that the counts include this tick
             status = self._status_event(now, started=self._status_at is None, backlog=waiting)
             self._status_at = now

@@ -17,6 +17,9 @@ A file that fails never stops the node (ADR-0025). No method here raises for a f
 * Not readable, though SQLite does not call it damaged: events stay in memory until every waiting row can be read again.
   Moving them into a file that cannot be read would lose them without a word.
 
+Waiting rows go out in this order: those never published, oldest first, then those tried longest ago. So rows that
+core keeps deferring (a timestamp ahead of its clock) take their turn and do not stand in front of newer ones.
+
 Held events have negative numbers where rows of the file have positive ones.
 """
 from __future__ import annotations
@@ -90,7 +93,7 @@ class Spool:
         self.dropped = 0  # events dropped from memory, since the process started
         self.set_aside = 0  # damaged files set aside, since the process started
         self.losses = LossRecord(None if path == ":memory:" else f"{path}.losses")  # both, since the install
-        self._held: OrderedDict[int, list] = OrderedDict()  # -n -> [event id, payload, published_at]
+        self._held: OrderedDict[int, list] = OrderedDict()  # -n -> [event id, payload, published_at, again]
         self._held_ids: dict[str, int] = {}
         self._held_size = self._held_count = 0
         self._late: dict[int, list] = {}  # row -> [published_at, done, outcome], not written to the file yet
@@ -122,6 +125,7 @@ class Spool:
             if column not in columns:
                 self.db.execute(f"ALTER TABLE spool ADD COLUMN {column} {kind}")
         self.db.execute("CREATE INDEX IF NOT EXISTS ix_spool_sent ON spool(sent, seq)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS ix_spool_due ON spool(sent, published_at)")  # for `pending`
         (self._rows,) = self.db.execute("SELECT COUNT(*) FROM spool").fetchone()
 
     def _close(self, *, damaged: bool = False) -> None:
@@ -298,8 +302,10 @@ class Spool:
         for token, _ in batch:
             self._release(token)
 
-    def _insert(self, rows: list[tuple[str, str, float | None]]) -> None:
-        for row in rows:
+    def _insert(self, rows: list[tuple[str, str, float | None, bool]]) -> None:
+        for *row, again in rows:
+            if again:  # the finished row makes way; one that still waits is left as it is
+                self._rows -= self.db.execute("DELETE FROM spool WHERE event_id=? AND sent=1", (row[0],)).rowcount
             self._rows += self.db.execute(
                 "INSERT OR IGNORE INTO spool(event_id, payload, published_at) VALUES (?, ?, ?)", row).rowcount
         lost = self._evict() if self._rows > self.max_rows else 0
@@ -320,12 +326,12 @@ class Spool:
         return lost
 
     # -- memory ------------------------------------------------------------------------------------------
-    def _hold(self, event_id: str, payload: str) -> None:
+    def _hold(self, event_id: str, payload: str, again: bool) -> None:
         if event_id in self._held_ids:
             return
         self._held_count += 1
         token = -self._held_count
-        self._held[token] = [event_id, payload, None]
+        self._held[token] = [event_id, payload, None, again]
         self._held_ids[event_id] = token
         self._held_size += len(payload)
         lost = 0
@@ -368,10 +374,12 @@ class Spool:
             self.losses.add(lost=lost)
 
     # -- what the node calls -----------------------------------------------------------------------------
-    def enqueue(self, e: Event) -> None:
+    def enqueue(self, e: Event, *, again: bool = False) -> None:
+        """An id that is known already is ignored. `again`: send it once more although it is finished, for what core
+        may no longer have (a withdrawal notice, the answer to a command it repeats)."""
         row = (e.event_id, json.dumps(e.to_dict(), separators=(",", ":")))
-        if not (self._ready() and self._try(lambda: self._insert([(*row, None)]))[0]):
-            self._hold(*row)
+        if not (self._ready() and self._try(lambda: self._insert([(*row, None, again)]))[0]):
+            self._hold(*row, again)
 
     def pending(self, limit: int = 500, retry_after: float = 0.0) -> Iterable[tuple[int, str]]:
         early, late = time.time() - retry_after, time.time() + 5  # later than `late`: the clock stepped back
@@ -379,12 +387,24 @@ class Spool:
         def due(at: float | None) -> bool:
             return not isinstance(at, (int, float)) or at <= early or at > late
 
-        def read() -> list[tuple[int, str]]:
+        def turn(at: float | None) -> float:  # never published goes first, and so does a time that cannot be right
+            return at if isinstance(at, (int, float)) and at <= late else float("-inf")
+
+        def read() -> list[tuple[float, int, str]]:
             if not self._late:
-                return [_checked(*row) for row in self.db.execute(
-                    "SELECT seq, event_id, payload FROM spool WHERE sent=0 AND (published_at IS NULL OR published_at<=?"
-                    " OR published_at>?) ORDER BY seq LIMIT ?", (early, late, limit)).fetchall()]
-            out, leading = [], True
+                out: list[tuple[float, int, str]] = []
+                # one query for each group, each in the order of an index: nothing sorts the whole backlog
+                for where, order, args in (("published_at IS NULL", "seq", ()),
+                                           ("published_at>?", "published_at, seq", (late,)),
+                                           ("published_at<=?", "published_at, seq", (early,))):
+                    if len(out) >= limit:
+                        break
+                    out += [(turn(at), *_checked(seq, event_id, payload)) for seq, event_id, payload, at in
+                            self.db.execute(
+                                "SELECT seq, event_id, payload, published_at FROM spool WHERE sent=0 AND "
+                                f"{where} ORDER BY {order} LIMIT ?", (*args, limit - len(out))).fetchall()]
+                return out
+            fresh, tried, leading = [], [], True
             cursor = self.db.execute("SELECT seq, event_id, payload, published_at FROM spool WHERE sent=0 AND seq>?"
                                      " ORDER BY seq", (self._done_to,))
             for seq, event_id, payload, at in cursor:
@@ -394,20 +414,18 @@ class Spool:
                         self._done_to = seq
                     continue
                 leading = False
-                if due(published or at):
-                    out.append(_checked(seq, event_id, payload))
-                    if len(out) >= limit:
+                if due(at := published or at):
+                    key = turn(at)
+                    (fresh if key == float("-inf") else tried).append((key, *_checked(seq, event_id, payload)))
+                    if len(fresh) >= limit:
                         break
             cursor.close()  # an open read would keep the journal from being reused
-            return out
+            return (fresh + sorted(tried))[:limit]
 
         rows = self._read(read) or []
-        for token, (_, payload, at) in self._held.items():
-            if len(rows) >= limit:
-                break
-            if due(at):
-                rows.append((token, payload))
-        return rows
+        rows += [(turn(at), token, payload) for token, (_, payload, at, _) in self._held.items() if due(at)]
+        rows.sort(key=lambda r: r[0])  # stable: the file before memory, each in its own order
+        return [(seq, payload) for _, seq, payload in rows[:limit]]
 
     def _read(self, work: Callable[[], Any]) -> Any:
         """The result of a read, or None if the file cannot be read."""
