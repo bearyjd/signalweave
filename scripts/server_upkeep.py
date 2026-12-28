@@ -1633,11 +1633,12 @@ class Upkeep:
         raise Stop(f"The server already runs this version, but its broker {fault}. Nothing was changed. To mend it: "
                    f"{way}")
 
-    def from_the_bundle(self, bundle: Path, parent: Path, env: dict[str, str], secrets: Path) -> \
+    def from_the_bundle(self, bundle: Path, parent: Path | None, env: dict[str, str], secrets: Path) -> \
             tuple[str, str, dict[str, str | None]]:
         """The server image to upgrade to, which is loaded, and for the way back the broker's image and the settings
-        that belong to it. A broker without a name of its own here, because the settings name none, gets one: this
-        folder can name a newer one already, and what goes back may not depend on a download."""
+        that belong to it. `parent` is where the backup goes, or None if no backup is made now. A broker without a name
+        of its own here, because the settings name none, gets one: this folder can name a newer one already, and what
+        goes back may not depend on a download."""
         named, before = env.get(si.BROKER_KEY), {k: env.get(k) for k in (si.BROKER_KEY, si.PULL_KEY)}
         if named and not BROKER_NAME.fullmatch(named):
             raise Stop(f"{self.env_file} names a broker that no bundle brought, SW_BROKER_IMAGE={named}. An upgrade "
@@ -1650,7 +1651,8 @@ class Upkeep:
             self.same_broker(bundle, env)
             return old, "", {}
         self.older_than_bundle(version, "The server that runs")
-        self.need_space(parent, self.room_for(self.probe(old)), "Give another place with --to.")
+        if parent:
+            self.need_space(parent, self.room_for(self.probe(old)), "Give another place with --to.")
         ran = "" if named else self.running_broker()
         if not named and not ran:
             raise Stop("The broker has no container, so it is not known which one to go back to. Nothing was changed. "
@@ -1672,13 +1674,16 @@ class Upkeep:
         image, name = str(ready.get("image")), str(ready.get("broker"))
         before = {k: env.get(k) for k in (si.BROKER_KEY, si.PULL_KEY)}
         _, ident = self.current_image(env)
-        if ident == ready.get("image_id"):
+        if ident == ready.get("image_id") == self.image_id(image):
             return image, "", {}
         if ready.get("root") != str(self.root) or ready.get("from") != ident or ready.get("along") != along(
                 self.root, env):
             raise Stop("The folder, the settings or the version that runs were changed since this version was "
                        "prepared. Run `prepare --bundle` again. Nothing was changed.")
         new = self.chosen(self.given_image(image))
+        if self.image_id(image) != ready.get("image_id"):
+            raise Stop(f"{image} is not the image that was prepared any more: another one has its name. Run `prepare "
+                       "--bundle` again. Nothing was changed.")
         self.have_prepared_broker(name, str(ready.get("broker_id")))
         named = env.get(si.BROKER_KEY)
         if named and not BROKER_NAME.fullmatch(named):
@@ -1773,7 +1778,7 @@ class Upkeep:
                            "changed.")
             self.say(f"Preparing a version for the project {self.project}:")
             if bundle:  # this also gives the broker that runs a name of its own, for the way back
-                new, _, _ = self.from_the_bundle(bundle, self.root / "backups", env, secrets)
+                new, _, _ = self.from_the_bundle(bundle, None, env, secrets)
             else:
                 new = self.chosen(self.build())
             _, old_id = self.current_image(env)

@@ -1454,17 +1454,26 @@ def test_prepare_from_a_bundle_and_the_switch_with_upgrade_image(h, case):
     assert code == 0 and is_at(h, case.old), text
 
 
-@pytest.mark.parametrize("wrong", ["broker gone", "settings changed"])
+@pytest.mark.parametrize("wrong", ["broker gone", "server image replaced", "settings changed"])
 def test_a_prepared_bundle_that_is_not_as_it_was_stops_nothing(h, case, wrong):
     assert cli(h, "prepare", "--bundle", case.bundle.path)[0] == 0
     if wrong == "broker gone":
         del h.images[case.new["SW_BROKER_IMAGE"]]
+    elif wrong == "server image replaced":
+        h.images[case.new["SW_IMAGE"]] = ("9" * 64, *h.images[case.new["SW_IMAGE"]][1:])
     else:
         with open(h.tmp / "signalweave.env", "a") as f:
             f.write("SW_EXTRA=1\n")
     before = look(h)
     code, text = cli(h, "upgrade", "--image", case.new["SW_IMAGE"])
     assert code == 1 and "prepare --bundle" in text and look(h) == before and "Nothing was changed" in text, text
+
+
+def test_prepare_from_a_bundle_needs_no_room_for_a_backup(h, case):
+    """It makes none, and the disk of this folder need not be the one that the backups go to."""
+    h.free_bytes = lambda path: 0 if Path(path).is_relative_to(case.root) else 1 << 40
+    code, text = cli(h, "prepare", "--bundle", case.bundle.path)
+    assert code == 0 and prepared(h)["image"] == case.new["SW_IMAGE"], text
 
 
 @pytest.fixture
