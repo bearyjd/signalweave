@@ -5,7 +5,7 @@ import os
 import sqlite3
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -37,7 +37,19 @@ class Site:
         self.core = CoreService(self.db)
         self.spool = Spool(str(self.root / "spool.db"))
         self.calls, self.restarted, self.count, self.down = [], 0, 0, False
+        self.fails = lambda argv, data: False  # a test makes single calls fail with it
+        self.env, self.state = {}, "active"
+        (tmp_path / "bin").mkdir()
+        self.systemctl = tmp_path / "bin/systemctl"
         self.on_restart = lambda: self.event(started=True)
+        self.earlier()
+
+    def earlier(self):
+        """A row published long before any window: the spool is older than what is looked at."""
+        e = self.event(deliver=False)
+        with self.spool.db:
+            self.spool.db.execute("UPDATE spool SET published_at=published_at-100*86400 WHERE event_id=?",
+                                  (e.event_id,))
 
     def event(self, *, deliver=True, answer=True, started=None):
         self.count += 1
@@ -46,7 +58,8 @@ class Site:
         metadata = {"temp_c": 1.0, "raining": False}
         if status:
             metadata = {"remote_settings": False, "commands_refused": 0, "started": started, "spool_held": 0,
-                        "events_lost": self.spool.losses.lost, "spool_damaged": 0, "spool_fault": "ok",
+                        "events_lost": self.spool.losses.lost, "spool_damaged": self.spool.losses.damaged,
+                        "spool_fault": "ok",
                         "instance": 1}
         e = make_event(
             sensor_id=f"{NODE}-supervisor" if status else "wx", node_id=NODE,
@@ -63,7 +76,7 @@ class Site:
 
     def run(self, argv, data):
         self.calls.append(argv)
-        if self.down:
+        if self.down or self.fails(argv, data):
             raise subprocess.CalledProcessError(255, argv, stderr="ssh: connect to host secret.example port 22")
         if argv[0] == "ssh":
             command = argv[-1]
@@ -78,8 +91,11 @@ class Site:
         return self._python(argv[5:], data)
 
     def _python(self, args, data):
+        self.systemctl.write_text(f"#!/bin/sh\necho ActiveState={self.state}\necho NRestarts=0\n")
+        self.systemctl.chmod(0o700)
         done = subprocess.run([sys.executable, *args], input=data, capture_output=True, text=True,
-                              env={"HOME": str(self.home), "PATH": "/nowhere"}, check=False)
+                              env={"HOME": str(self.home), "PATH": str(self.systemctl.parent), **self.env},
+                              check=False)
         assert done.returncode == 0, done.stderr
         return done.stdout
 
@@ -115,7 +131,7 @@ def test_lost_foreign_and_rejected(site):
     out = site.window()
     text = "\n".join(out["unexplained_list"])
     assert out["verdict"] == "unexplained" and out["unexplained"] == 3
-    assert f"{lost.event_id} row 2: LOST" in text and f"{bad.event_id} row 3: rejected, and core recorded" in text
+    assert f"{lost.event_id} row 3: LOST" in text and f"{bad.event_id} row 4: rejected, and core recorded" in text
     assert f"{'f' * 32} in core, never in the spool" in text
 
 
@@ -216,6 +232,165 @@ def test_watch_tries_its_last_round_again_and_keeps_a_waiting_row(site):
                             clock=lambda: now[0])
     assert out["rounds_that_failed"] == 2 and out["pending"] == 1 and out["spooled"] == 1
     assert out["verdict"] == "cannot_be_decided"
+
+
+def final_read(argv, data):
+    """The read of core that closes a run: no ids, and more than the look before anything begins."""
+    if argv[0] == "ssh":
+        return False
+    ask = json.loads(data)
+    return not ask["ids"] and ask["window_s"] > 1
+
+
+def run_watch(site, seconds, on_sleep, interval_s=10):
+    now, rounds = [0.0], []
+
+    def sleep(s):
+        now[0] += s
+        rounds.append(s)
+        on_sleep(len(rounds))
+
+    return site.script.watch(site.link(), seconds, interval_s=interval_s, settle_s=0, gap_s=7200, sleep=sleep,
+                             clock=lambda: now[0])
+
+
+def test_watch_keeps_its_tally_when_the_final_read_fails_once(site):
+    site.event(started=True)
+    failed = []
+    site.fails = lambda argv, data: final_read(argv, data) and not failed and not failed.append(1)
+    out = run_watch(site, 20, lambda n: n <= 2 and site.event())
+    assert failed and out["verdict"] == "all_accounted_for", out
+    assert out["spooled"] == 2
+
+
+def test_restarts_go_on_after_failed_polls_and_a_failed_closing_read(site):
+    site.event(started=True)
+    failed = []
+
+    def fails(argv, data):  # the first two polls, and the first read of the closing round
+        if argv[0] == "ssh":
+            return False
+        ask = json.loads(data)
+        polls = not ask["ids"] and ask["window_s"] > 1
+        if polls and len(failed) < 2 or ask["ids"] and "closing" not in failed:
+            failed.append("closing" if ask["ids"] else "poll")
+            return True
+        return False
+
+    site.fails = fails
+    out = site.script.restarts(site.link(), 2, pause_s=0, start_timeout_s=60, settle_s=0, gap_s=7200,
+                               sleep=lambda s: None)
+    assert failed == ["poll", "poll", "closing"] and out["verdict"] == "all_accounted_for", out
+    assert site.restarted == 2 and out["starts_reported"] == 2
+
+
+def test_restarts_reconcile_when_a_restart_cannot_be_made(site):
+    site.event(started=True)
+    site.fails = lambda argv, data: argv[-1].startswith("systemctl") and site.restarted == 1
+    ticks = iter(range(0, 10_000, 10))
+    out = site.script.restarts(site.link(), 3, pause_s=0, start_timeout_s=30, settle_s=0, gap_s=7200,
+                               sleep=lambda s: None, clock=lambda: float(next(ticks)))
+    assert out["verdict"] == "cannot_be_decided" and out["spooled"] == 1, out
+    assert any("could not be made" in why for why in out["incomplete"])
+
+
+def test_losses_counted_after_a_reset_of_the_record_are_not_hidden(site):
+    site.spool.losses.add(lost=5)
+    site.event(started=True)
+    site.spool.losses.lost = 0
+    site.spool.losses.add(lost=3)
+    out = site.window()
+    assert out["verdict"] == "unexplained" and out["events_lost"] == 3
+    assert any("reset" in why for why in out["incomplete"])
+
+
+def test_a_reset_without_new_losses_cannot_be_decided(site):
+    site.spool.losses.add(damaged=2)
+    site.event(started=True)
+    site.spool.losses.add(damaged=-2)
+    out = site.window()
+    assert out["verdict"] == "cannot_be_decided" and out["spool_damaged"] == 0, out
+
+
+def test_loss_rises(pr):
+    assert pr.loss_rises([(5, 0, 1), (5, 0, 1), (7, 1, 1)]) == (2, 1, False)
+    assert pr.loss_rises([(5, 0, 1), (0, 0, 1), (3, 0, 1)]) == (3, 0, True)
+    assert pr.loss_rises([(5, 0, 1), (6, 0, 2)]) == (6, 0, True)
+    assert pr.loss_rises([(5, 0, 0), (6, 0, 2)]) == (1, 0, False)  # the number was not known before
+
+
+def test_a_spool_younger_than_the_window_is_never_a_pass(site):
+    with site.spool.db:
+        site.spool.db.execute("DELETE FROM spool")
+        site.spool.db.execute("DELETE FROM sqlite_sequence")
+    site.event(started=True)
+    out = site.window(hours=72, gap_s=10**6)
+    assert out["verdict"] == "cannot_be_decided", out
+    assert any("reaches back past" in why for why in out["incomplete"])
+
+
+def test_a_service_that_is_not_active_is_never_a_pass(site):
+    site.event(started=True)
+    site.state = "failed"
+    out = site.window()
+    assert out["verdict"] == "cannot_be_decided" and out["service_state"] == "failed"
+
+
+def test_an_unclean_run_that_ended_in_the_window_is_counted(site):
+    site.event(started=True)
+    now = datetime.now(timezone.utc)
+    starts = [{"at": (now - timedelta(hours=h)).isoformat(), "clean": False} for h in (50, 0.5)]
+    (site.root / "spool.db.restarts").write_text(json.dumps({"starts": starts}))
+    assert site.window()["unclean_starts"] == 1
+
+
+def test_a_waiting_row_does_not_hold_back_the_rows_behind_it(site):
+    """They are checked while it waits, and a deletion later in the run is allowed for them too."""
+    site.event(started=True)
+
+    def on_sleep(n):
+        if n == 1:
+            site.event(deliver=False, answer=False)
+        if n == 3:
+            site.event(deliver=False)  # accepted, and deleted before the watch looks: longer ago than the last round
+            site.core.audit(datetime.now(timezone.utc) - timedelta(minutes=30), "data.deleted", {"by": "a"})
+
+    out = run_watch(site, 4000, on_sleep, interval_s=1000)
+    assert out["verdict"] == "cannot_be_decided" and out["missing_maybe_deleted"] == 1, out
+    assert out["pending"] == 1 and out["unexplained"] == 0 and out["spooled"] == 2
+
+
+def test_a_row_that_waited_is_checked_when_it_is_answered(site):
+    site.event(started=True)
+    held = []
+
+    def on_sleep(n):
+        if n == 1:
+            held.append(site.event(deliver=False, answer=False))
+            site.event()
+        if n == 2:
+            site.spool.confirm([(held[0].event_id, "accepted")])  # and core does not hold it
+
+    out = run_watch(site, 40, on_sleep)
+    assert out["verdict"] == "unexplained" and out["unexplained"] == 1 and out["spooled"] == 2, out
+
+
+def test_a_server_set_to_postgresql_is_refused(site, capsys):
+    site.event(started=True)
+    site.env = {"SW_DB_PATH": "postgresql://user:secretword@db.example/core"}
+    args = ["--host", "user@pi.example", "--node", NODE, "--container", "core", "--db", site.db]
+    assert site.script.main([*args, "window"], run=site.run) == 2
+    assert site.script.main([*args, "restarts"], run=site.run) == 2
+    said = capsys.readouterr()
+    assert "PostgreSQL" in said.err and "secretword" not in said.out + said.err
+    assert not site.restarted
+
+
+def test_the_database_core_is_set_to_is_read(site):
+    site.event(started=True)
+    site.env = {"SW_DB_PATH": site.db}
+    link = site.script.Link("user@pi.example", NODE, "core", run=site.run)
+    assert site.script.window(link, 3600, settle_s=0, gap_s=7200)["verdict"] == "all_accounted_for"
 
 
 def test_output_holds_no_address_and_nothing_is_written(site, capsys):

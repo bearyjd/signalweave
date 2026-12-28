@@ -14,11 +14,14 @@ For each row of the node's spool: what core answered (the `outcome` column), and
 recorded why it refused it. Also: events core holds that the spool never had, rows still waiting, losses the node
 counted, its starts, and stretches without any event. Both databases are opened read-only and no payload is read
 from either except the counters of `node.status`, so no position, address, serial number or secret can be printed.
-Event ids are printed only in the generated form (else a hash). SQLite core only.
+Event ids are printed only in the generated form (else a hash). SQLite core only: a server set to PostgreSQL is
+refused.
 
-Exit status: 0 every event is accounted for; 1 something is unexplained or was lost; 3 it cannot be decided (rows
-still waiting, the window reaches past what is still stored, or a deletion could explain what is missing); 2 it could
-not be run. What a node never spooled (held in memory when a process died, dropped by the privacy filter) cannot be
+Exit status: 0 every event is accounted for, which does not say that the run was unbroken (see `gaps`,
+`starts_reported` and `unclean_starts`); 1 something is unexplained or was lost; 3 it cannot be decided (rows still
+waiting, the window reaches past what is still stored, a deletion could explain what is missing, the node's loss
+counts were reset or its service is not active); 2 it could not be run.
+What a node never spooled (held in memory when a process died, dropped by the privacy filter) cannot be
 seen except through the node's own counters.
 """
 from __future__ import annotations
@@ -48,7 +51,8 @@ out = {"rows": db.execute("SELECT seq, event_id, sent, outcome, published_at FRO
        "service": {}}
 with contextlib.suppress(OSError, ValueError, KeyError):
     kept = json.loads((root / "spool.db.losses").read_bytes()[:128])
-    out["losses"] = {"lost": int(kept["lost"]), "damaged": int(kept["damaged"])}
+    out["losses"] = {"lost": int(kept["lost"]), "damaged": int(kept["damaged"]),
+                     "instance": int(kept.get("instance", 0))}
 with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
     for r in json.loads((root / "spool.db.restarts").read_text())["starts"]:
         out["starts"].append({"at": str(r["at"]), "clean": bool(r["clean"])})
@@ -62,16 +66,24 @@ with contextlib.suppress(OSError, subprocess.SubprocessError):
 print(json.dumps(out))
 """
 
-# Run in core's container. stdin: {"ids": [...], "window_s": n}. argv: node, database.
+# Run in core's container. stdin: {"ids": [...], "window_s": n, "audit_s": n}. argv: node, database ("": the one
+# core is set to).
 CORE_PROBE = """
-import hashlib, json, re, sqlite3, sys
+import hashlib, json, os, re, sqlite3, sys
 from datetime import datetime, timedelta, timezone
 node, path = sys.argv[1], sys.argv[2]
 ask = json.load(sys.stdin)
+target = os.environ.get("SW_DB_PATH", "")
+if target.lower().startswith(("postgres://", "postgresql://")):  # a SQLite file there is a stale one
+    print(json.dumps({"postgres": True}))
+    sys.exit(0)
+path = path or target or "/data/core.db"
 db = sqlite3.connect("file:" + path + "?mode=ro", uri=True, timeout=30)
 db.execute("BEGIN")  # one state for every read
 now = datetime.now(timezone.utc)
-since = (now - timedelta(seconds=ask["window_s"])).strftime("%Y-%m-%dT%H:%M:%S")
+def ago(seconds):
+    return (now - timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%S")
+since, audit_since = ago(ask["window_s"]), ago(ask["audit_s"])
 ids = ask["ids"]
 stored = []
 for i in range(0, len(ids), 400):
@@ -87,14 +99,14 @@ for kind, at, detail in db.execute("SELECT kind, at, detail FROM audit WHERE kin
     d = json.loads(detail)
     if d.get("event_id") in wanted:
         rejected[wanted[d["event_id"]]] = kind
-    if node in (d.get("node"), d.get("source")) and at >= since:
+    if node in (d.get("node"), d.get("source")) and at >= audit_since:
         turned_away[kind] = turned_away.get(kind, 0) + 1
         consent = consent or kind == "reject.consent_ended"
 deleting = dict(db.execute(
     "SELECT kind, count(*) FROM audit WHERE at >= ? AND kind IN ('data.deleted', 'privacy.forgotten', "
     "'presence.withdrawn', 'retention.sweep', 'retention.changed', 'retention.level', 'retention.shortened') "
-    "GROUP BY kind", (since,)).fetchall())
-STATUS = ("started", "events_lost", "spool_damaged", "spool_held", "spool_fault")
+    "GROUP BY kind", (audit_since,)).fetchall())
+STATUS = ("started", "events_lost", "spool_damaged", "spool_held", "spool_fault", "instance")
 def status(body):
     m = json.loads(body).get("metadata", {})
     return {k: m.get(k) for k in STATUS}
@@ -111,7 +123,7 @@ HOST = re.compile(r"(?:[a-z_][a-z0-9_-]*@)?[A-Za-z0-9][A-Za-z0-9.-]*")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 GENERATED = re.compile(r"(audit-)?[0-9a-f]{32}")
 SHOWN = 20  # unexplained ids and gaps that are listed; all are counted
-LAST_TRIES = 10  # of the closing round of `watch`, 30 s apart
+LAST_TRIES = 10  # of each read that closes a run, 30 s apart
 
 
 class CannotRun(Exception):
@@ -124,7 +136,7 @@ def execute(argv: list[str], data: str) -> str:
 
 
 class Link:
-    def __init__(self, host: str, node: str, container: str, *, engine: str = "podman", db: str = "/data/core.db",
+    def __init__(self, host: str, node: str, container: str, *, engine: str = "podman", db: str = "",
                  run=execute):
         check_node(node)
         if not HOST.fullmatch(host):
@@ -150,8 +162,13 @@ class Link:
     def edge(self) -> dict:
         return self._json([*self.ssh, f"python3 -I - {self.node}"], EDGE_PROBE, "reading the node over SSH")
 
-    def core(self, ids: list[str], window_s: float) -> dict:
-        return self._json(self.core_argv, json.dumps({"ids": ids, "window_s": window_s}), "reading core's database")
+    def core(self, ids: list[str], window_s: float, audit_s: float | None = None) -> dict:
+        """`window_s`: how far back events are listed; `audit_s`: deletions and refusals (the same if not given)."""
+        ask = {"ids": ids, "window_s": window_s, "audit_s": window_s if audit_s is None else audit_s}
+        out = self._json(self.core_argv, json.dumps(ask), "reading core's database")
+        if out.get("postgres"):
+            raise CannotRun("core is set to PostgreSQL, and this script reads SQLite only")
+        return out
 
     def restart(self) -> None:
         self._call([*self.ssh, f"systemctl --user restart signalweave-edge-{self.node}.service"], "",
@@ -168,8 +185,9 @@ def last_window(edge: dict, window_s: float) -> tuple[list, bool]:
     rows, cut = edge["rows"], edge["now"] - window_s
     first = next((r[0] for r in rows if r[2] and (r[4] or 0) >= cut), None)
     chosen = [r for r in rows if not r[2] or first is not None and r[0] >= first]
-    # trimming takes the oldest finished rows: a finished one before the window shows that none in it were taken
-    return chosen, first is None or first == 1 or any(r[2] and r[0] < first for r in rows)
+    # trimming takes the oldest finished rows: a finished one before the window shows that none in it were taken, and
+    # that the spool is as old as the window (the first row of a new spool shows neither)
+    return chosen, first is None or any(r[2] and r[0] < first for r in rows)
 
 
 def after_row(edge: dict, anchor: tuple[int, str | None]) -> tuple[list, bool]:
@@ -247,6 +265,21 @@ def starts_in(core: dict, old: frozenset = frozenset()) -> int:
     return sum(1 for e in core["events"] if e[2] == "node.status" and e[3]["started"] and e[0] not in old)
 
 
+def loss_rises(chain: list[tuple[int, int, int]]) -> tuple[int, int, bool]:
+    """(events lost, spools damaged, reset) over successive (lost, damaged, install) totals of the node. A total that
+    fell, or is another install's, was counted from zero again: all of it is new, and what came before it is unknown."""
+    rises, reset = [0, 0], False
+    last, install = chain[0], chain[0][2]
+    for now in chain[1:]:
+        other = bool(now[2] and install and now[2] != install)
+        for i in (0, 1):
+            fell = other or now[i] < last[i]
+            rises[i] += now[i] if fell else now[i] - last[i]
+            reset |= fell
+        last, install = now, now[2] or install
+    return rises[0], rises[1], reset
+
+
 def report(tally: Tally, core: dict, edge: dict, window_s: float, covered: bool, *, losses_before: dict | None,
            gap_s: float, restarts_asked: int = 0, old: frozenset = frozenset()) -> dict:
     """`core`: a look at the whole window. `losses_before`: the node's totals when it began, if they are known.
@@ -254,26 +287,40 @@ def report(tally: Tally, core: dict, edge: dict, window_s: float, covered: bool,
     statuses = sorted((e for e in core["events"] if e[2] == "node.status"), key=lambda e: e[1])
     starts = starts_in(core, old)
     cut = edge["now"] - window_s
-    unclean = 0
-    for start in edge["starts"][:-1]:  # the last one is the running process, not clean until it stops
-        at = datetime.fromisoformat(start["at"].replace("Z", "+00:00")).timestamp()
-        unclean += not start["clean"] and at >= cut
+    # an unclean run ended when the next one started (the last one is the running process: not clean until it stops)
+    unclean = sum(1 for run, after in zip(edge["starts"], edge["starts"][1:], strict=False) if not run["clean"]
+                  and datetime.fromisoformat(after["at"].replace("Z", "+00:00")).timestamp() >= cut)
     incomplete = set(tally.incomplete)
     if not covered:
         incomplete.add("the window reaches back past what the spool still holds")
+    if edge["service"].get("ActiveState") != "active":
+        incomplete.add("the node's service is not active, or its state cannot be read")
     if tally.counts["pending"]:
         incomplete.add("rows are still waiting for core's answer")
     if not tally.counts["spooled"]:
         incomplete.add("nothing was spooled in the window")
     if statuses and (statuses[-1][3]["spool_held"] or statuses[-1][3]["spool_fault"] not in (None, "ok")):
         incomplete.add("the node's last report says that its spool has a fault or holds events in memory")
+    def totals(m: dict) -> tuple[int, int, int]:
+        return int(m.get("events_lost") or 0), int(m.get("spool_damaged") or 0), int(m.get("instance") or 0)
+
+    def kept(m: dict) -> tuple[int, int, int]:
+        return m["lost"], m["damaged"], m.get("instance", 0)
+
+    reports = [totals(e[3]) for e in statuses if losses_before is None or e[0] not in old]
+    if losses_before:
+        before = kept(losses_before)
+    elif core["before"]:
+        before = totals(core["before"])
+    else:
+        before = reports[0] if reports else None
     lost = damaged = None
-    before = losses_before or core["before"] or (statuses[0][3] if statuses else None)
     if edge["losses"] is None or before is None:
         incomplete.add("the node's loss counts cannot be compared")
     else:
-        lost = edge["losses"]["lost"] - int(before.get("lost", before.get("events_lost")) or 0)
-        damaged = edge["losses"]["damaged"] - int(before.get("damaged", before.get("spool_damaged")) or 0)
+        lost, damaged, reset = loss_rises([before, *reports, kept(edge["losses"])])
+        if reset:
+            incomplete.add("the node's loss counts were reset in the window: what was lost before that is unknown")
     if any(t >= cut for t in edge["aside"]):
         incomplete.add("a damaged spool was set aside in the window: its rows are not in this one")
     failures = [f"{shown_id(i)} {why}" for i, why in tally.unexplained.items()]
@@ -294,7 +341,8 @@ def report(tally: Tally, core: dict, edge: dict, window_s: float, covered: bool,
         "deletions_in_core": core["deleting"],
         "events_lost": lost, "spool_damaged": damaged,
         "starts_reported": starts, "unclean_starts": unclean,
-        "service_state": edge["service"].get("ActiveState"), "service_auto_restarts": edge["service"].get("NRestarts"),
+        "service_state": edge["service"].get("ActiveState"), 
+        "service_auto_restarts_since_manual_start": edge["service"].get("NRestarts"),
         "gaps": len(quiet), "longest_gaps": sorted(quiet, key=lambda g: -g[1])[:SHOWN],
         "node_sqlite": edge["sqlite"],
         "unexplained": len(failures), "unexplained_list": failures[:SHOWN],
@@ -302,9 +350,9 @@ def report(tally: Tally, core: dict, edge: dict, window_s: float, covered: bool,
     }
 
 
-def collect(link: Link, pick, settle_s: float, window_s, *, sleep=time.sleep, clock=time.monotonic):
+def collect(link: Link, pick, settle_s: float, window_s, *, audit_s=None, sleep=time.sleep, clock=time.monotonic):
     """Choose rows, wait for core to answer those, then read core, then the spool again (so that whatever core holds
-    is in the second copy). `window_s`: a function, asked when core is read."""
+    is in the second copy). `window_s`, `audit_s`: functions, asked when core is read."""
     edge = link.edge()
     upto, deadline = top(edge["rows"]), clock() + settle_s
     while True:
@@ -314,7 +362,7 @@ def collect(link: Link, pick, settle_s: float, window_s, *, sleep=time.sleep, cl
             break
         sleep(2)
         edge = link.edge()
-    core = link.core([r[1] for r in chosen], window_s())
+    core = link.core([r[1] for r in chosen], window_s(), audit_s() if audit_s else None)
     return chosen, covered, link.edge(), core
 
 
@@ -342,21 +390,42 @@ def baseline(link: Link) -> tuple[tuple[int, str | None], frozenset, dict | None
     return anchor, frozenset(r[1] for r in rows), edge["losses"]
 
 
+def persist(work, say, sleep):
+    """`work` only reads. It closes a run that may have taken days, so one failure does not throw that away."""
+    for _ in range(LAST_TRIES - 1):
+        try:
+            return work()
+        except CannotRun as exc:
+            say(str(exc))
+            sleep(30)
+    return work()
+
+
 def restarts(link: Link, count: int, *, pause_s: float, start_timeout_s: float, settle_s: float, gap_s: float,
              say=lambda text: None, sleep=time.sleep, clock=time.monotonic) -> dict:
     """Restart the node `count` times, each after core has the start report of the one before; then reconcile."""
     began = clock()
     anchor, old, losses = baseline(link)
+    link.core([], 1)  # before anything is restarted: core must be readable
+    tally, asked = Tally(), count
 
     def elapsed():
         return clock() - began + 5
 
     for n in range(1, count + 1):
-        link.restart()
+        issued, read, started = True, False, n - 1
+        try:
+            link.restart()
+        except CannotRun as exc:  # it may have been done all the same: wait for the report
+            say(str(exc))
+            issued = False
         deadline = clock() + start_timeout_s
         while True:
-            core = link.core([], elapsed())
-            started = starts_in(core, old)
+            try:
+                started = starts_in(link.core([], elapsed()), old)
+                read = True
+            except CannotRun as exc:
+                say(str(exc))
             if started >= n:
                 break
             if clock() >= deadline:
@@ -365,44 +434,60 @@ def restarts(link: Link, count: int, *, pause_s: float, start_timeout_s: float, 
             sleep(5)
         say(f"restart {n} of {count}: {started} start reports in core")
         if started < n:
+            if not issued or not read:  # nothing shows that the node failed to report a start
+                asked = n if issued else n - 1
+                tally.incomplete.add(f"restart {n} of {count} could not be " +
+                                     ("checked" if issued else "made") + ", so no further ones were made")
             break
         sleep(pause_s)
-    rows, covered, edge, core = collect(link, lambda e: after_row(e, anchor), settle_s, elapsed,
-                                        sleep=sleep, clock=clock)
-    tally, span = Tally(), elapsed()
+    rows, covered, edge, core = persist(
+        lambda: collect(link, lambda e: after_row(e, anchor), settle_s, elapsed, sleep=sleep, clock=clock), say, sleep)
+    span = elapsed()
     tally.rows(rows, core, span)
     tally.foreign(core, {r[1] for r in edge["rows"]}, covered)
-    return report(tally, core, edge, span, covered, losses_before=losses, gap_s=gap_s, restarts_asked=count,
+    return report(tally, core, edge, span, covered, losses_before=losses, gap_s=gap_s, restarts_asked=asked,
                   old=old)
 
 
 def watch(link: Link, seconds: float, *, interval_s: float, settle_s: float, gap_s: float, say=lambda text: None,
           sleep=time.sleep, clock=time.monotonic) -> dict:
-    """Reconcile in rounds while the run goes on. A round checks the rows that core has answered, in order, up to the
-    first one that still waits. A round that cannot reach the node or core is skipped: the next one starts at the same
+    """Reconcile in rounds while the run goes on. A round checks the rows that core has answered; those still waiting
+    are kept for a later round. A round that cannot reach the node or core is skipped: the next one starts at the same
     row, and says so if that row is gone by then."""
     began = looked = clock()
     anchor, old, losses = baseline(link)
+    link.core([], 1)  # a server that cannot be read is found now, not at the end
     tally, covered, failed, again = Tally(), True, 0, LAST_TRIES
+    waiting: set[int] = set()  # rows up to the anchor that core has not answered yet
+
+    def pick(edge):
+        new, whole = after_row(edge, anchor)
+        held = [r for r in edge["rows"] if r[0] in waiting]
+        return held + new, whole and len(held) == len(waiting)
+
+    def run_s():  # deletions and refusals: since the run began, because a row may be checked long after it was made
+        return clock() - began + 60
+
     while True:
         sleep(max(0.0, min(interval_s, seconds - (clock() - began))))
         last = clock() - began >= seconds
         try:
             edge = link.edge()
-            chosen, whole = after_row(edge, anchor)
+            chosen, whole = pick(edge)
             if last:
-                chosen, whole, edge, core = collect(link, lambda e, row=anchor: after_row(e, row), settle_s,
-                                                    lambda since=looked: clock() - since + 60, sleep=sleep, clock=clock)
+                chosen, whole, edge, core = collect(link, pick, settle_s, lambda since=looked: clock() - since + 60,
+                                                    audit_s=run_s, sleep=sleep, clock=clock)
+                checked = chosen
             else:
-                waiting = next((i for i, r in enumerate(chosen) if not r[2]), len(chosen))
-                chosen = chosen[:waiting]
-                core = link.core([r[1] for r in chosen], clock() - looked + 60)
+                checked = [r for r in chosen if r[2]]
+                core = link.core([r[1] for r in checked], clock() - looked + 60, run_s())
                 edge = link.edge()
-            tally.rows(chosen, core, clock() - began)
+            tally.rows(checked, core, clock() - began)
             tally.foreign(core, {r[1] for r in edge["rows"]}, whole)
             covered &= whole
             looked = clock()
-            if chosen:
+            waiting = {r[0] for r in chosen if not r[2]}
+            if chosen and chosen[-1][0] > anchor[0]:
                 anchor = (chosen[-1][0], chosen[-1][1])
             say(f"checked {tally.counts['spooled']} rows, unexplained {len(tally.unexplained)}, "
                 f"spool reaches back: {'yes' if covered else 'NO'}")
@@ -419,7 +504,8 @@ def watch(link: Link, seconds: float, *, interval_s: float, settle_s: float, gap
         if last:
             break
     span = clock() - began + 5
-    out = report(tally, link.core([], span), edge, span, covered, losses_before=losses, gap_s=gap_s, old=old)
+    final = persist(lambda: link.core([], span), say, sleep)
+    out = report(tally, final, edge, span, covered, losses_before=losses, gap_s=gap_s, old=old)
     out["rounds_that_failed"] = failed
     return out
 
@@ -433,7 +519,7 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--node", required=True, help="the node's id")
     ap.add_argument("--container", required=True, help="core's container on this computer (podman ps)")
     ap.add_argument("--engine", choices=("podman", "docker"), default="podman")
-    ap.add_argument("--db", default="/data/core.db", help="core's database, inside the container")
+    ap.add_argument("--db", default="", help="core's database inside the container (default: what core is set to)")
     ap.add_argument("--settle", type=float, default=120, help="how long to wait for waiting rows, seconds")
     ap.add_argument("--gap", type=float, default=420,
                     help="report stretches without any event longer than this, seconds (a node reports every 300)")
