@@ -472,7 +472,7 @@ If the server went back after an [upgrade from a bundle](#update-from-a-bundle),
 ### Once in two years
 
 The server's certificate lasts 825 days, and the dashboard warns before it ends:
-`python3 scripts/signalweave_init.py --reissue-certs`. The CA certificate stays the same, so the Pis and browsers need nothing.
+`python3 scripts/signalweave_init.py --reissue-certs`. The CA certificate stays the same, and the new certificates keep the names the old ones have, so the Pis and browsers need nothing.
 
 ## 7. When something is wrong
 

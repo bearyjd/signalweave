@@ -1995,3 +1995,72 @@ def test_the_closing_words_go_by_the_broker(tmp_path):
     assert "no node on another machine" in checked(h, tmp_path)["text"]
     text = run_main(h, tmp_path, "--node", "porch", start=True)[1]
     assert "Nodes cannot connect" in text and "the broker listens on this computer alone" in text
+
+
+NAMES = ("myserver.lan", "sw.example.lan")
+
+
+def sans(h, tmp_path, crt):
+    return si.cert_names(h, tmp_path / "secrets" / crt)
+
+
+def reissuable(tmp_path):
+    h = FakeHost(tmp_path)
+    args = ["--secrets", str(tmp_path / "secrets"), "--env-file", str(tmp_path / "signalweave.env"), "--no-start"]
+    assert si.main([*args, "--host", NAMES[0], "--host", NAMES[1], "--node", "porch"], host=h, out=Tty(True)) == 0
+
+    def again(*extra):
+        out = Tty(True)
+        code = si.main([*args, "--reissue-certs", *extra], host=h, out=out)
+        return code, out.getvalue()
+    return h, again
+
+
+@needs_openssl
+@pytest.mark.parametrize("settings_file", ["as it is", "gone"])
+def test_a_reissue_without_host_keeps_every_name(tmp_path, settings_file):
+    """The documented renewal is the bare command."""
+    h, again = reissuable(tmp_path)
+    if settings_file == "gone":  # the certificates still say what was covered
+        (tmp_path / "signalweave.env").unlink()
+    code, text = again()
+    assert code == 0 and "no longer covered" not in text
+    for crt in ("broker.crt", "api.crt"):
+        assert set(NAMES) <= sans(h, tmp_path, crt), crt
+    assert set(NAMES) <= set(si.read_env(tmp_path / "signalweave.env")["SW_HOSTNAME"].split(","))
+
+
+@needs_openssl
+def test_a_reissue_drops_a_name_only_when_told_and_says_so(tmp_path):
+    h, again = reissuable(tmp_path)
+    code, text = again("--drop-host", NAMES[0])
+    assert code == 0 and f"no longer covered:        {NAMES[0]}\n" in text
+    assert NAMES[0] not in sans(h, tmp_path, "api.crt") and NAMES[1] in sans(h, tmp_path, "api.crt")
+    assert NAMES[0] not in si.read_env(tmp_path / "signalweave.env")["SW_HOSTNAME"]
+
+
+@needs_openssl
+def test_a_reissue_after_a_move_lets_the_old_address_go_and_says_so(tmp_path):
+    h, again = reissuable(tmp_path)
+    h.lan = "10.9.9.9"
+    code, text = again()
+    assert code == 0 and "no longer covered:        192.168.1.50\n" in text
+    covered = sans(h, tmp_path, "api.crt")
+    assert set(NAMES) | {"10.9.9.9"} <= covered and "192.168.1.50" not in covered
+
+
+@needs_openssl
+def test_a_reissue_leaves_out_a_name_it_cannot_put_in_a_certificate(tmp_path):
+    h, again = reissuable(tmp_path)
+    env = tmp_path / "signalweave.env"
+    env.write_text(env.read_text().replace("SW_HOSTNAME=", "SW_HOSTNAME=not a name,"))
+    code, text = again()
+    assert code == 0 and "no longer covered:        not a name\n" in text
+    assert set(NAMES) <= sans(h, tmp_path, "api.crt")
+
+
+@pytest.mark.parametrize("extra", [["--drop-host", "a.lan"], ["--reissue-certs", "--drop-host", "a.lan",
+                                                             "--host", "a.lan"]])
+def test_drop_host_goes_only_with_a_reissue_and_not_with_the_same_host(extra):
+    with pytest.raises(SystemExit):
+        si.parse(extra)
