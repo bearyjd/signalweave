@@ -595,3 +595,24 @@ def test_a_crossing_is_lost_not_called_stationary_when_boxes_stop_overlapping():
     assert crossing(2, 0.3) == [] and crossing(1, 0.15) == []
     # and a walk across in under about 1.8 s ends before the first track is confirmed (min_hits over the span)
     assert crossing(8, 0.8) == []
+
+
+def test_a_clock_set_back_while_somebody_is_in_view_gives_no_negative_dwell():
+    tr = Tracker(parse_zones([FRAME]), min_hits=2, max_age_s=5)
+    box = [Detection("person", (0.4, 0.4, 0.5, 0.9), 0.9, None, None)]
+    out = []
+    for s in (0, 1, 2, -3600, -3599, -3598):
+        out += tr.update(box, at(s))
+    for s in range(1, 10):
+        out += tr.update([], at(-3598 + s))
+    entered, exited = out
+    assert (entered.action, exited.action) == ("entered", "exited")
+    assert exited.dwell_s == 2.0 and exited.at == at(-3598)  # counted anew from the step
+
+
+def test_a_clock_set_back_by_less_than_a_second_gives_no_negative_dwell():
+    tr = Tracker(parse_zones([FRAME]), min_hits=1, max_age_s=5)
+    box = [Detection("person", (0.4, 0.4, 0.5, 0.9), 0.9, None, None)]
+    out = tr.update(box, at(10)) + tr.update(box, at(9.5))
+    out += tr.update([], at(20))
+    assert out[-1].action == "exited" and out[-1].dwell_s == 0.0

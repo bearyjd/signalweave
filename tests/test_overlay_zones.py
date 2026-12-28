@@ -52,6 +52,7 @@ def camera(tmp_path, **cfg):
     spy = Script()
     cam = CameraAdapter("cam", "n", {"source": "x.avi", "min_hits": 2, "max_age_s": 3, "zones": [
         {"name": "frame", "polygon": [[0, 0], [1, 0], [1, 1], [0, 1]]}], **cfg}, detector=spy)
+    cam.protected_zones = frozenset()  # as the node sets it: none masked
     return cam, spy
 
 
@@ -167,6 +168,65 @@ def test_no_sidecar_without_a_preview(tmp_path):
     cam, spy = camera(tmp_path)
     visit(cam, spy, 0, GATE, DOOR)
     assert list(tmp_path.iterdir()) == []
+
+
+NEIGHBOUR = {"name": "neighbour", "polygon": [[0, 0.5], [0.3, 0.5], [0.3, 1], [0, 1]]}
+ROAD = {"name": "road", "polygon": [[0.5, 0], [1, 0], [1, 1], [0.5, 1]]}
+
+
+def stands(cam, spy, t, x, y, seconds=300):
+    spy.next = [person(x, y)]
+    for _ in range(seconds):
+        cam._process(FRAME, at(t)); t += 1
+    spy.next = []
+    for _ in range(5):
+        cam._process(FRAME, at(t)); t += 1
+    return t
+
+
+def total(cam, t):
+    g = cam._coverage.snapshot(at(t))
+    return sum(sum(g[k]) for k in ("starts", "stops", "dwell"))
+
+
+def test_a_masked_zone_adds_no_count_no_box_and_no_suggestion(tmp_path):
+    cam, spy = camera(tmp_path, zones=[NEIGHBOUR, ROAD], preview_path=str(tmp_path / "p.jpg"), preview_period_s=0)
+    cam.protected_zones = frozenset({"neighbour"})  # as the node sets it
+    t = stands(cam, spy, 0, 0.15, 0.8)
+    assert total(cam, t) == 0
+    assert suggest_zones(cam._coverage.snapshot(at(t)), [ROAD["polygon"]]) == []
+    spy.next = [person(0.15, 0.8), person(0.7, 0.5)]
+    cam._process(FRAME, at(t))
+    side = json.loads(open(f"{tmp_path / 'p.jpg'}{SIDECAR}").read())
+    assert [b["box"][0] > 0.3 for b in side["boxes"]] == [True]
+    t = stands(cam, spy, t + 1, 0.7, 0.5, 20)
+    assert total(cam, t) > 0  # elsewhere it still counts
+
+
+def test_counts_are_dropped_when_their_place_becomes_a_masked_zone(tmp_path):
+    cam, spy = camera(tmp_path, zones=[ROAD])
+    cam.protected_zones = frozenset({"neighbour"})
+    t = stands(cam, spy, 0, 0.15, 0.8, 20)
+    t = stands(cam, spy, t, 0.7, 0.3, 20)
+    before = total(cam, t)
+    cam.apply_remote("zones", [NEIGHBOUR, ROAD])  # refused: the name is protected, so it is not added
+    assert total(cam, t) == before
+    cam.tracker.zones = parse_zones([NEIGHBOUR, ROAD])
+    cam.protected_zones = frozenset({"neighbour"})
+    cam._process(FRAME, at(t))
+    g = cam._coverage.snapshot(at(t))
+    assert all(g[k][cell_of(0.15, 0.8)] == 0 for k in ("starts", "stops", "dwell"))
+    assert g["starts"][cell_of(0.7, 0.3)] == 1 and 0 < total(cam, t) < before
+
+
+def test_a_camera_not_told_which_zones_are_masked_counts_and_boxes_nothing(tmp_path):
+    cam, spy = camera(tmp_path, preview_path=str(tmp_path / "p.jpg"), preview_period_s=0)
+    del cam.protected_zones  # as for an isolated one
+    t = stands(cam, spy, 0, 0.5, 0.5, 20)
+    spy.next = [person(0.5, 0.5)]
+    cam._process(FRAME, at(t))
+    assert total(cam, t) == 0
+    assert json.loads(open(f"{tmp_path / 'p.jpg'}{SIDECAR}").read())["boxes"] == []
 
 
 # -- the heuristic ----------------------------------------------------------------------------------------------

@@ -16,9 +16,10 @@ frames, default 0), max_fps (live sources only), view_checks (any of "frozen", "
 sources only, EXPERIMENTAL: view.py).
 
 With `preview_path` set, a sidecar `<preview_path>.tracks.json` is written beside each preview frame
-(EXPERIMENTAL, W10): the boxes of the latest detections (class, normalised corners; boxes touching a privacy
-mask are left out) for the zone editor's overlay, and the coarse start/stop/dwell counts that the
-suggested-zones heuristic reads (coverage.py). Numbers only, replaced atomically, removed when the camera closes.
+(EXPERIMENTAL, W10): the boxes of the latest detections (class, normalised corners) for the zone editor's overlay, and
+the coarse start/stop/dwell counts that the suggested-zones heuristic reads (coverage.py). Boxes touching a privacy mask
+or a masked zone are left out, and all of them if the camera was not told which zones are masked. Numbers only, replaced
+atomically, removed when the camera closes.
 """
 from __future__ import annotations
 
@@ -287,6 +288,7 @@ class CameraAdapter(SensorAdapter):
         hidden = [z for z in zones if z.name in self.protected_zones]
         self.tracker.guess = told and not hidden
         self.tracker.lines.hidden = self.masks + hidden if told else None
+        self._coverage.hide(self.tracker.lines.hidden)
 
     def _look_for_hidden_lines(self) -> None:
         """Said here and nowhere else: a refusal, or a word to the server, could be used to feel for the masks."""
@@ -535,8 +537,9 @@ class CameraAdapter(SensorAdapter):
             self._coverage.observe(
                 self.tracker.tracks, [t for t in old if id(t) not in alive], when,
                 [t for t in self.tracker.tracks if t.confirmed and not before.get(id(t), False)])
-            self._boxes = [(d.kind, d.box) for d in detections
-                           if not box_masked(self.masks, d.box)][:MAX_BOXES]
+            hidden = self.tracker.lines.hidden  # None: not told which zones are masked, so that each may be one
+            self._boxes = [] if hidden is None else [
+                (d.kind, d.box) for d in detections if not box_masked(hidden, d.box)][:MAX_BOXES]
             self._queue(transitions)
         self._write_preview(masked, when, cancel)
 
