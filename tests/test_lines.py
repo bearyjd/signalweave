@@ -67,13 +67,16 @@ def test_a_passage_says_which_line_and_which_way_and_nothing_more():
 
 def test_the_report_of_a_line_has_a_name_and_two_points_or_only_says_how_many():
     points = [0.1, 0.6, 0.9, 0.6]
-    for meta, zone in (({"points": points}, "Gate"), ({"count": 0}, None), ({"count": 4}, None)):
+    for meta, zone in (({"points": points}, "Gate"), ({"count": 0}, None), ({"count": 4}, None), ({"zones": 0}, None),
+                       ({"zones": 12}, None)):
         assert violation(event("sensor.lines", meta, zone)) is None
     for meta, zone in (({"points": points}, None), ({"points": points[:3]}, "Gate"), ({"points": [*points, 1]}, "Gate"),
                        ({"points": None}, "Gate"), ({"count": 1}, "Gate"), ({"count": 5}, None), ({"count": -1}, None),
                        ({"count": True}, None), ({"count": 1.0}, None), ({}, None), ({}, "Gate"),
                        ({"count": 1, "points": points}, "Gate"), ({"count": 1, "points": points}, None),
-                       ({"points": ["a", 1, 1, 1]}, "Gate")):
+                       ({"points": ["a", 1, 1, 1]}, "Gate"), ({"zones": -1}, None), ({"zones": 1.0}, None),
+                       ({"zones": True}, None), ({"zones": 1001}, None), ({"zones": 1}, "Gate"),
+                       ({"count": 1, "zones": 1}, None)):
         assert violation(event("sensor.lines", meta, zone)) == "unregistered_metadata", (meta, zone)
 
 
@@ -137,13 +140,20 @@ def seen(events):
 
 
 def lines_said(events):
-    return [(e["zone"], e["metadata"]) for e in events if e["event_type"] == "sensor.lines"]
+    """Without the number of zones, which travels as an event of this type too."""
+    return [(e["zone"], e["metadata"]) for e in events
+            if e["event_type"] == "sensor.lines" and "zones" not in e["metadata"]]
+
+
+def zones_said(events):
+    return [e["metadata"]["zones"] for e in events if "zones" in e["metadata"]]
 
 
 def test_a_camera_tells_a_passage_with_the_name_of_the_line_and_the_time_of_the_step():
     rig = Rig(lines=[GATE])
     first = rig.tick()
     assert lines_said(first) == [(None, {"count": 1}), ("Gate", {"points": [0.1, 0.6, 0.9, 0.6]})]
+    assert zones_said(first) == [1]
     assert all(e["retention_category"] == "standard" and e["privacy_class"] == "operational" for e in first
                if e["event_type"] == "sensor.lines")
     got = rig.walk(kind="vehicle") + rig.over()
@@ -360,6 +370,7 @@ def test_a_masked_name_never_leaves_the_node_not_even_as_a_number():
     got = rig.tick() + rig.walk() + rig.over()
     assert lines_said(got) == [(None, {"count": 1}), ("Gate", {"points": [0.1, 0.6, 0.9, 0.6]})]
     assert len(seen(got)) == 1 and "Private" not in json.dumps(got)
+    assert set(zones_said(got)) == {len({e["zone"] for e in got if e["event_type"] == "sensor.zones"})}
     only = Rig(lines=[{**GATE, "name": "Private"}])
     assert lines_said(only.tick()) == lines_said(Rig().tick()) == [(None, {"count": 0})]
 
@@ -936,12 +947,12 @@ def test_a_sensor_that_cannot_name_its_places_does_not_stop_the_node(tmp_path, m
     assert again.tick() and again.state.lines["cam"]
 
 
-def test_how_many_lines_there_are_comes_before_the_zones(site):
+def test_how_many_lines_and_zones_there_are_comes_before_the_zones(site):
     """So a report that is cut off after its first zone does not look like that of a camera without lines."""
     rig = Rig(lines=[GATE])
     kinds = [e["event_type"] for e in rig.tick() if e["event_type"] in ("sensor.adapter", "sensor.zones",
                                                                         "sensor.lines")]
-    assert kinds == ["sensor.adapter", "sensor.lines", "sensor.zones", "sensor.lines"]
+    assert kinds == ["sensor.adapter", "sensor.lines", "sensor.lines", "sensor.zones", "sensor.lines"]
 
 
 def test_the_queue_treats_lines_as_zones():

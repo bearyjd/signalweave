@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
 from zoneinfo import ZoneInfo
@@ -411,12 +412,24 @@ class AlertRules:
         return first is not None and parse_ts(began) - parse_ts(first[0]) > REPORT_LAG
 
     def _said(self, node: str, sensor: str, report: _Report) -> dict[str | None, dict]:
-        """The events of a report by the name of the zone or line; None: the one that says how many lines there are."""
+        """The events of a report by the name of the zone or line; None: what those that say how many lines and how
+        many zones there are say, as one."""
         rows = [json.loads(body) for (body,) in self.db.execute(
             f"SELECT body FROM events WHERE node_id=? AND sensor_id=? AND ts=? AND event_type IN ({REPORTS}) "
             "ORDER BY rowid", (node, sensor, report.ts))]
-        return {e["zone"]: e for e in rows if e["event_type"] == "sensor.zones" and e["zone"]
-                or e["event_type"] == "sensor.lines"}
+        out = {e["zone"]: e for e in rows if e["event_type"] == "sensor.zones" and e["zone"]
+               or e["event_type"] == "sensor.lines" and e["zone"]}
+        if numbers := [e for e in rows if e["event_type"] == "sensor.lines" and not e["zone"]]:
+            out[None] = {**numbers[-1], "metadata": {k: v for e in numbers for k, v in e["metadata"].items()}}
+        return out
+
+    @staticmethod
+    def _all_here(said: dict[str | None, dict]) -> bool:
+        """Whether a report has as many lines and as many zones as it says. A node too old to say has them all."""
+        numbers = said[None]["metadata"] if None in said else {}
+        here = Counter(e["event_type"] for name, e in said.items() if name)
+        return all(here[kind] >= (numbers.get(key) or 0)
+                   for kind, key in (("sensor.lines", "count"), ("sensor.zones", "zones")))
 
     def _fast(self, start: datetime) -> set[str]:
         """Nodes of which core has put off events stamped too far ahead. What they stamped then may come at any time."""
@@ -434,9 +447,9 @@ class AlertRules:
         certain. A report settles it if it came when it was made (it has the latest stamp, core received it within
         `LIVE` of that, and the node's clock has not been ahead) and all that came after it say the same, shapes
         included. Else they must have said the same for `HELD`. If it is not certain, the events are all that the
-        reports of the last hours name, each as it came last. A report with fewer lines than it says there are is never
-        certain. A camera silent for `REPORT_LAG` by both clocks has none here, which does not say that it has
-        none: see `heard_lately`."""
+        reports of the last hours name, each as it came last. A report with fewer lines or zones than it says there
+        are is never certain. A camera silent for `REPORT_LAG` by both clocks has none here, which does not say that
+        it has none: see `heard_lately`."""
         start, since = self._zones_from(now), now - REPORT_LAG
         reports, out = self._reports(start, arrived=True), {}
         gone, fast = self.core.zone_reports_gone(), self._fast(start) if reports else set()
@@ -447,9 +460,9 @@ class AlertRules:
 
             def shapes(events: dict[str | None, dict]) -> dict[str | None, dict]:
                 # "no lines" says no more than a node does that is too old to say it
-                return {name: e["metadata"] for name, e in events.items() if name or e["metadata"].get("count")}
-            whole = sum(e["event_type"] == "sensor.lines" for name, e in zones.items() if name) >= (
-                zones[None]["metadata"].get("count") or 0 if None in zones else 0)
+                return {name: e["metadata"] if name else e["metadata"]["count"]
+                        for name, e in events.items() if name or e["metadata"].get("count")}
+            whole = self._all_here(zones)
             right = redact(node)[:64] not in fast and all(parse_ts(r.ts) - parse_ts(r.received) <= LIVE for r in listed)
             certain, same = False, []
             for r in reversed(listed):  # as far back as it takes, while they say the same as the last
@@ -474,8 +487,9 @@ class AlertRules:
 
     def heard_lately(self, now: datetime) -> dict[tuple[str, str], tuple[datetime, bool]]:
         """Of each camera that said within `REPORT_LAG` which zones and lines it has: when it made its last report,
-        and whether that is all here. It may not be if it names less than the one before and the node has sent nothing
-        since. Of any other camera it is not known: it may have some, and none is shown."""
+        and whether that is all here. It is not if it has fewer lines or zones than it says, and may not be if it
+        names less than the one before and the node has sent nothing since. Of any other camera it is not known: it may
+        have some, and none is shown."""
         out = {}
         for (node, sensor), by_time in self._reports(self._zones_from(now), arrived=True).items():
             listed = sorted(by_time.values(), key=lambda r: r.last)
@@ -484,8 +498,8 @@ class AlertRules:
                 continue
             less = len(listed) > 1 and not (
                 self._said(node, sensor, listed[-2]).keys() <= self._said(node, sensor, last).keys())
-            whole = not less or self.db.execute("SELECT 1 FROM events WHERE node_id=? AND rowid>? LIMIT 1",
-                                                (node, last.last)).fetchone() is not None
+            whole = self._all_here(self._said(node, sensor, last)) and (not less or self.db.execute(
+                "SELECT 1 FROM events WHERE node_id=? AND rowid>? LIMIT 1", (node, last.last)).fetchone() is not None)
             # by the node's clock, by which it judges whether a command ran out; not later than it came, because a
             # clock that was ahead may have been put back since
             out[node, sensor] = min(parse_ts(last.ts), parse_ts(last.received)), whole
@@ -497,7 +511,8 @@ class AlertRules:
         said = {}
         for key, by_time in self._reports(self._zones_from(now), arrived=True).items():
             last = max(by_time.values(), key=lambda r: r.last)
-            said[key] = None in self._said(*key, last)
+            numbers = self._said(*key, last).get(None)
+            said[key] = bool(numbers) and "count" in numbers["metadata"]
         return {key for key, yes in said.items() if yes}
 
     def _zones(self, now: datetime, viewer: bool) -> tuple[set[tuple[str, str, str]] | None, set[str]]:

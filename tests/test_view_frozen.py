@@ -23,7 +23,7 @@ from signalweave_edge.node import EdgeNode
 from signalweave_edge.privacy import PrivacyFilter, PrivacyPolicy
 from signalweave_edge.spool import Spool
 from signalweave_edge.transport import MemoryTransport
-from signalweave_events.privacy import EVENT_TYPES
+from signalweave_events.privacy import EVENT_TYPES, violation
 from view_scenes import Show, noisy, scene
 
 ALL = ((0, 0), (1, 0), (1, 1), (0, 1))
@@ -507,6 +507,10 @@ def test_an_older_core_takes_the_reports(cam, show, site, monkeypatch):
     reported = [e for e in frozen_hour(cam, show).sent if e["event_type"].startswith("sensor.")]
     assert {e["event_type"] for e in reported} == {
         "sensor.health", "sensor.adapter", "sensor.zones", "sensor.lines"}
+    with monkeypatch.context() as older:  # a core from before the number of zones refuses that event, not the zones
+        older.setitem(EVENT_TYPES, "sensor.lines", {"count": "number", "points": "numbers"})
+        refused = [e for e in reported if violation(e)]
+    assert refused and all(set(e["metadata"]) == {"zones"} for e in refused)
     monkeypatch.delitem(EVENT_TYPES, "sensor.lines")
     for e in reported:
         got = site.core.ingest(json.dumps(e), made_at(e) + timedelta(seconds=2))

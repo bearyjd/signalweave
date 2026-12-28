@@ -173,6 +173,7 @@ const NAMES = {
     "token.refused": "Refused an API token",
     "token.revoked": "Revoked an API token",
     "token.used": "First use of an API token that day",
+    "metrics.used": "First use of the metrics token that day",
     "walktest.started": "Started a walk test",
     "walktest.stopped": "Stopped a walk test"
   },

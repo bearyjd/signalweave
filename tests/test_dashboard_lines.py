@@ -279,3 +279,19 @@ def test_no_two_scripts_of_the_page_give_the_same_name():
              for name in re.findall(r"^(?:async )?(?:const|let|function|class) (\w+)",
                                     (STATIC / script).read_text(), re.M)]
     assert len(names) > 300 and [n for n, times in Counter(names).items() if times > 1] == []
+
+
+def test_the_corners_of_a_zone_can_be_placed_by_keyboard():
+    assert "ok" in node("""
+let pen = [0.5, 0.5], points = [];
+const press = (key, shift) => { const got = penKey(pen, points, key, shift); ({ pen, points } = got); };
+press("Enter"); press("ArrowRight", true); press("ArrowDown"); press(" "); press("ArrowUp", true); press("Enter");
+assert.deepEqual(points, [[0.5, 0.5], [0.55, 0.51], [0.55, 0.46]]);
+press("Backspace");
+assert.equal(points.length, 2);
+const same = points; press("ArrowLeft"); assert.equal(points, same);  // only the pen moved
+for (let i = 0; i < 30; i++) { press("ArrowLeft", true); press("ArrowUp", true); }
+assert.deepEqual(pen, [0, 0]);
+for (const key of ["Tab", "Escape", "a"]) assert.equal(penKey(pen, points, key, false), null);
+console.log("ok");
+""")

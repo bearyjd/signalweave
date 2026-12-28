@@ -903,3 +903,34 @@ def test_the_report_of_another_camera_that_is_still_arriving_is_no_hindrance(sit
     seq = push(admin, {"lines": {"a-cam": [SIDE]}}, 200)["seq"]
     prev, = site.core.db.execute("SELECT previous FROM node_command_meta WHERE seq=?", (seq,)).fetchone()
     assert json.loads(prev) == {"lines": {"a-cam": [{"name": "Gate", "points": [POINTS[:2], POINTS[2:]]}]}}
+
+
+@pytest.mark.parametrize("before", [0, 1])
+def test_a_report_of_zones_that_broke_off_is_not_taken_for_all_of_them(tmp_path, monkeypatch, before):
+    """The camera's first report, or one with a zone more than the one before: without the number of zones core took
+    what had come for all of them, and a change sent then could be reverted only to that part."""
+    now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    stop_clock(monkeypatch, now)
+    s = Site(tmp_path, now)
+    if before:
+        s.report(20, "Drive")
+        s.store("sensor.lines", 20, zones=1)
+    s.report(1)
+    s.store("sensor.lines", 1, zones=2)
+    s.store("sensor.zones", 1, zone="Drive", polygon=SQUARE)
+    s.ok(0)
+    rules = AlertRules(s.core)
+    assert rules.heard_lately(s.now)["pi", "a-cam"][1] is False
+    said, certain = rules.zones_described(s.now)["pi", "a-cam"]
+    assert [e["zone"] for e in said] == ["Drive"] and certain is False
+    assert rules.lines_offered(s.now) == set()  # a number of zones is no word about lines
+    change = {"zones": {"a-cam": [{"name": "Door", "polygon": [[0, 0], [1, 0], [1, 1]]}]}}
+    s.status(0)
+    assert "not certain which zones" in push(s.client("admin"), change, 409)["detail"]
+    s.store("sensor.zones", 1, zone="Yard", polygon=SQUARE)  # the rest arrives
+    assert rules.heard_lately(s.now)["pi", "a-cam"][1] is True
+    assert rules.zones_described(s.now)["pi", "a-cam"][1] is True
+    sent = push(s.client("admin"), change, 200)
+    [command] = [c for c in s.client("admin").get("/api/commands").json() if c["seq"] == sent["seq"]]
+    assert command["no_previous"] is False, command
+    s.core.close()

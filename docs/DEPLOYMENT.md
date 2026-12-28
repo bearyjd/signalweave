@@ -794,10 +794,12 @@ rest:
 - Backups and snapshots have no tokens: after a restore, make new ones. An upgrade or a rollback that keeps the accounts file keeps them. A version from
   before this one refuses them, and they work again after the next upgrade.
 - If nobody can sign in, on the server: `podman exec signalweave_api_1 python -m signalweave_api.users tokens` lists them, and the same with
-  `revoke-token <id>` revokes one (the container's name may differ: `podman ps`). That is not in the audit log.
+  `revoke-token <id>` revokes one (the container's name may differ: `podman ps`). The audit log says that a command on the server did it. If it cannot be
+  written, the command says so, and the API writes the record when it can.
 - A token is not limited to places: it reads what every viewer sees, or an operator.
 
-These tokens do not open `/metrics`, and the metrics token opens nothing else.
+These tokens do not open `/metrics`, and the metrics token opens nothing else. The audit log records the first use of the metrics token from each address
+each day, at most 5 addresses (experimental). The scrape is answered whether or not that record can be written.
 
 ## When the edge keeps crashing (the loop guard)
 The service manager restarts a crashed edge; the edge slows its own crash loop. It keeps a small file next to the spool

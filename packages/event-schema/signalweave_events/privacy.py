@@ -71,6 +71,7 @@ ATTENTION_SEVERITIES = frozenset({"error", "warning"})
 OPTION_TYPES = frozenset({"camera", "gpsd", "sdr", "sim-vision", "sim-gps", "sim-sdr", "sim-weather"})
 
 MAX_LINES = 4  # that one camera counts at (ADR-0038)
+MAX_ZONES_SAID = 1000  # in the number of zones of a report: a config file may have more than a settings command takes
 
 _TRACKED = {"track_id": TRACK, "direction": DIRECTIONS, "dwell_s": NUM}
 _VEHICLE = {**_TRACKED, "category": VEHICLES, "color": COLORS}
@@ -106,8 +107,9 @@ EVENT_TYPES: dict[str, dict[str, Any]] = {
     "sensor.adapter": {"adapter": LABEL, "version": VERSION, "synthetic": BOOL, "requires_hardware": BOOL,
                        "timestamp_precision_ms": NUM, "vision_events": BOOL, "vehicle_events": BOOL},
     "sensor.zones": {"polygon": NUMS},
-    # the lines it counts at, if it has any: how many there are, without a name, and the two points of each
-    "sensor.lines": {"count": NUM, "points": NUMS},
+    # the lines it counts at, if it has any: how many there are, without a name, and the two points of each. And how
+    # many zones the report names, on an event of its own: an older core refuses that one event and keeps the zones
+    "sensor.lines": {"count": NUM, "points": NUMS, "zones": NUM},
     # how the view of a camera compares with how it was. `for_s`: how long it had been so. `learned`: the first "ok"
     # after the view was learned anew, at the start of the node, because a person said that
     # it is right, or because the check had failed for a while
@@ -216,11 +218,13 @@ def _polygon_ok(event: dict[str, Any]) -> bool:
 
 
 def _line_ok(event: dict[str, Any]) -> bool:
-    """A line has a name and two points; how many there are has no name."""
+    """A line has a name and two points; how many lines there are, or how many zones, has no name."""
     metadata = event.get("metadata", {})
     if event.get("zone"):
         points = metadata.get("points")
         return set(metadata) == {"points"} and isinstance(points, list) and len(points) == 4
+    if set(metadata) == {"zones"}:
+        return type(metadata["zones"]) is int and 0 <= metadata["zones"] <= MAX_ZONES_SAID
     return set(metadata) == {"count"} and type(metadata["count"]) is int and 0 <= metadata["count"] <= MAX_LINES
 
 

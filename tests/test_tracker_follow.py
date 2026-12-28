@@ -855,7 +855,7 @@ def test_what_did_not_change_the_clearest_view_the_five_seconds_and_a_clock_set_
     tr = follow(*[(i / 2, 0.1) for i in range(9)])
     assert tr.update([], at(-60)) == []
     [left] = tr.update([], at(-50))
-    assert (left.at, left.dwell_s) == (at(-60), 0)
+    assert (left.at, left.dwell_s) == (at(-60), None)  # how long it was there is not known, which is not 0
     tr = Tracker([], max_age_s=0.5)
     tr.update([person(0.1)], at(0))
     tr.update([], at(-60))

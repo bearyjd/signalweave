@@ -805,6 +805,32 @@ def test_the_token_of_the_metrics_and_these_open_nothing_of_each_other(tmp_path)
     s.core.close()
 
 
+BY_COMMAND = {"by": "a command on the server"}
+
+
+def test_use_of_the_metrics_token_is_recorded_once_a_day_for_each_address(site):
+    site.app = create_app(site.db, site.auth, secure_cookie=False, metrics_token="m-token")
+    for ip in ["192.0.2.1"] * 3 + [f"192.0.2.{n}" for n in range(2, 12)]:
+        assert reader(site, "m-token", ip).get("/metrics").status_code == 200
+        recorded()
+    said = audited(site, "metrics.used")
+    assert said == [("metrics.used", {"from": f"192.0.2.{n}"}) for n in range(1, tokens_module.ADDRESSES + 1)]
+    assert reader(site, "wrong", "192.0.2.99").get("/metrics").status_code == 404
+    recorded()
+    assert audited(site, "metrics.used") == said
+
+
+def test_a_revocation_on_the_server_that_could_not_be_recorded_is_recorded_later(site, tmp_path, monkeypatch, capsys):
+    token = make(site.client("admin"), "my tool")
+    monkeypatch.setattr(sys, "argv", ["users", "revoke-token", token.id, "--db", site.auth,
+                                      "--core-db", str(tmp_path / "not-there.db")])
+    users.main()
+    assert "not in the audit log yet (FileNotFoundError)" in capsys.readouterr().out
+    assert not audited(site, "token.revoked") and not (tmp_path / "not-there.db").exists()
+    Tokens(AuthStore(site.auth)).tell(lambda detail: site.core.audit(site.now, "token.revoked", detail))
+    assert audited(site, "token.revoked") == [("token.revoked", BY_COMMAND | {"id": token.id, "name": "my tool"})]
+
+
 # -- the secret ----------------------------------------------------------------------------------------------------
 def test_the_secret_is_shown_once_and_is_nowhere_else(site, caplog, tmp_path):
     caplog.set_level(logging.DEBUG)
@@ -1254,12 +1280,24 @@ def test_the_command_lists_and_revokes_without_the_secret(site, monkeypatch, cap
         return capsys.readouterr().out
     assert re.fullmatch(rf"{token.id}  active +operator, single events  my tool  by admin, ends \d{{4}}-\d\d-\d\d\n",
                         run("tokens"))
-    assert run("revoke-token", token.id) == "" and "revoked" in run("tokens")
-    assert reader(site, token.token).get("/api/range").status_code == 401
+    assert run("revoke-token", token.id, "--core-db", "none").startswith("The token is revoked.")
+    assert "revoked" in run("tokens") and reader(site, token.token).get("/api/range").status_code == 401
     for args in (["revoke-token", "00000000"], ["revoke-token"], ["delete"], ["add"]):
         with pytest.raises(SystemExit) as end:
             run(*args)
         assert end.value.code
+
+
+@pytest.mark.sqlite_only("the command looks for the file of the events database")
+def test_a_revocation_on_the_server_is_in_the_audit_log_once(site, monkeypatch, capsys):
+    token = make(site.client("admin"), "my tool")
+    monkeypatch.setattr(sys, "argv", ["users", "revoke-token", token.id, "--db", site.auth, "--core-db", site.db])
+    users.main()
+    assert capsys.readouterr().out == "The token is revoked. The audit log has a record of it.\n"
+    users.main()
+    assert capsys.readouterr().out.startswith("The token was revoked before.")
+    assert audited(site, "token.revoked") == [
+        ("token.revoked", {"by": "a command on the server", "id": token.id, "name": "my tool"})]
 
 
 @pytest.fixture

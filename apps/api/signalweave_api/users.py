@@ -28,19 +28,36 @@ from .secondstep import RULES, SecondStep
 from .tokens import Tokens
 
 
+def write(core: str, *records: tuple[str, dict]) -> None:
+    """The audit records as they are, into the events database if it is there."""
+    if "://" not in core and not os.path.isfile(core):
+        raise FileNotFoundError(core)
+    from signalweave_core import CoreService
+    c = CoreService(core, backfill=False)
+    try:
+        first, *more = records
+        c.audit(datetime.now(timezone.utc), *first, *more)
+    finally:
+        c.close()
+
+
+def revoked_record(tokens: Tokens, core: str) -> str:
+    """Writes what the audit log does not have yet of revocations, each with who did it. What fails is kept with the
+    accounts, and the API writes it when it can."""
+    try:
+        tokens.tell(lambda detail: write(core, ("token.revoked", detail)))
+    except KeyboardInterrupt:  # it can wait 10 seconds for that database
+        return "Stopped before the audit log had it. The API writes it while it runs."
+    except Exception as exc:  # noqa: BLE001 - whatever is wrong with it, the token is revoked
+        return f"This is not in the audit log yet ({type(exc).__name__}). The API writes it when it can."
+    return "The audit log has a record of it."
+
+
 def recorded(core: str, *records: tuple[str, dict]) -> str:
     """Writes audit records from here, if the events database is there. What was done stands either way: this command
     is for the day on which nothing else works."""
     try:
-        if "://" not in core and not os.path.isfile(core):
-            raise FileNotFoundError
-        from signalweave_core import CoreService
-        c = CoreService(core, backfill=False)
-        try:
-            first, *more = [(kind, {**detail, "by": names.THE_COMMAND}) for kind, detail in records]
-            c.audit(datetime.now(timezone.utc), *first, *more)
-        finally:
-            c.close()
+        write(core, *((kind, {**detail, "by": names.THE_COMMAND}) for kind, detail in records))
     except KeyboardInterrupt:  # it can wait 10 seconds for that database
         return "Stopped before the audit log had it, so perhaps it is not there. The change is made."
     except Exception as exc:  # noqa: BLE001 - whatever is wrong with it, the change is made
@@ -211,8 +228,11 @@ def run() -> None:
                   f"by {t['maker']}, ends {datetime.fromtimestamp(t['expires'], timezone.utc):%Y-%m-%d}")
         return
     if a.action == "revoke-token":
-        if Tokens(store).revoke(a.name) is None:
+        tokens = Tokens(store)
+        ended = tokens.revoke(a.name, by=names.THE_COMMAND)
+        if ended is None:
             sys.exit("there is no token with this id")
+        print("The token is revoked." if ended else "The token was revoked before.", revoked_record(tokens, a.core_db))
         return
     if a.action == "second-steps":
         rule, listed = SecondStep(store).accounts()

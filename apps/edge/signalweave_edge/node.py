@@ -722,8 +722,11 @@ class EdgeNode:
             # how many there are goes before the zones and the lines: core can tell then that a part is missing
             # 0 is said too: that is how the server knows that this camera can count at lines
             out += [make("sensor.lines", {"count": len(lines)})] if "lines" in a.remote_settings else []
-            out += [make("sensor.zones", {"polygon": polygon}, zone=name)
-                    for name, polygon in a.describe_zones() if name not in masked]
+            zones = [z for z in a.describe_zones() if z[0] not in masked]
+            # and how many zones, by name, so that a report that broke off is not taken for all of them
+            if "zones" in a.remote_settings:
+                out += [make("sensor.lines", {"zones": len({name for name, _ in zones})})]
+            out += [make("sensor.zones", {"polygon": polygon}, zone=name) for name, polygon in zones]
             return out + [make("sensor.lines", {"points": points}, zone=name) for name, points in lines]
         except Exception as exc:  # noqa: BLE001 - isolation boundary
             log.debug("sensor %s could not describe itself: %s", a.sensor_id, type(exc).__name__)
