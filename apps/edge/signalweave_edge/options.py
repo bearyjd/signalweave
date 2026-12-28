@@ -235,5 +235,7 @@ def sensors_and_options(cfg: EdgeConfig, instance: int = 0, **kw: Any) -> tuple[
                 if meant not in block and difflib.get_close_matches(meant, block, cutoff=0.75):
                     log.warning("a camera in edge.toml has an entry that looks like %r but is spelled differently: it "
                                 "does nothing", meant)
-    options = SensorOptions(cfg, instance, **kw) if cfg.options else None
+    options: SensorOptions | None = SensorOptions(cfg, instance, **kw)
+    if not cfg.options and not options.sensors():  # nothing prepared, and no radio that offers a scan of itself
+        options = None
     return options, build_adapters(options.installed(cfg) if options else cfg, instance, strict=False)
