@@ -239,6 +239,59 @@ With no page open, nobody is told, unless an admin set up [sending](ALERTS.md) t
 says that alerts could not be checked. A rule about a zone that no sensor reports any more says so and cannot match until it is
 edited.
 
+## Reconcile every event of an installed node (experimental)
+
+`scripts/pi_reconcile.py` checks, event by event, that what a node queued is what the server holds. Run it on the
+computer that runs the server's containers, with SSH access to the Pi. `--container` is core's container (`podman ps`,
+or `--engine docker`). SQLite core only: a container whose `SW_DB_PATH` is a PostgreSQL address is refused.
+
+```sh
+NODE="--host user@pi.local --node garden --container signalweave_core_1"
+python3 scripts/pi_reconcile.py $NODE window --hours 24                 # once, over the last 24 hours
+python3 scripts/pi_reconcile.py $NODE watch --seconds 259200            # in rounds, over a run of 72 hours
+python3 scripts/pi_reconcile.py $NODE restarts --count 10               # restarts the node's service 10 times
+```
+
+For each row of the node's spool it compares what core answered with what core holds, or with the reason core recorded
+for refusing it. It also reports rows still waiting, events core holds that the spool never had, the losses the node
+counted, its starts, and stretches without any event (`--gap`, 420 s). The result is JSON. The exit status is 0 if
+every event is accounted for, 1 if something is unexplained or was lost, 3 if it cannot be decided, and 2 if it could
+not be run.
+
+**Exit 0 does not mean that the run was unbroken.** It says that what the node queued is in core or has a recorded
+reason. Stops and restarts show in `gaps`, `starts_reported`, `unclean_starts` (of the last 20 starts the node keeps)
+and `service_auto_restarts_since_manual_start` (systemd's count, which starts again when the service is started or
+restarted by hand). A service that is not active at the end makes the result "cannot be decided".
+
+- `window` and `watch` change nothing. `restarts` restarts the node's service and nothing else: use it on a trial node,
+  or when a few short breaks do no harm. It waits for core to hold each start report before the next restart. It reads
+  core before the first restart. If a restart cannot be made or checked, it makes no more and reconciles what there is.
+- The node keeps only its newest 10,000 finished rows. A window that reaches back further than the spool does, because
+  rows were trimmed or because the install is younger, is "cannot be decided", never a pass. For a long or busy run
+  start `watch` at its beginning and leave it running. It keeps nothing on disk. A round that fails is skipped, and
+  the reads that close the run are tried 10 times, 30 s apart; if they all fail, the run's result is lost.
+- Data deleted on the server during the window (for `watch`: at any time during the run), or removed by retention in a
+  window of more than a day, makes missing events "cannot be decided".
+- If the node's loss totals fell or its install number changed, they were counted from zero again: what is counted
+  since is reported as lost, and otherwise the result is "cannot be decided". A reset that no status report shows
+  cannot be seen.
+- What a node never queued cannot be seen, except through its own loss counts.
+- No payload is read except the counters of the node's status reports, so no position, address or serial number is in
+  the output. Event ids are.
+
+## Measure the spool's writes on the Pi (experimental)
+
+`scripts/bench_spool.py` (benchmark B8) writes synthetic events through the edge's own spool in a new directory in the
+home directory, then removes it. It does not open the node's spool, but it shares the disk and the processor with it.
+
+```sh
+ssh user@pi.local 'python3 -B - --release ~/.local/share/signalweave/garden/current' < scripts/bench_spool.py
+```
+
+It prints events a second, time per event, the largest size of the write-ahead log and of the file, the bytes written
+to the disk, and events lost. `--rate 10` offers ten events a second instead of as many as the disk takes. Not yet run
+on a Pi.
+
 ## Commission the inputs (experimental)
 
 Run these from a checkout of SignalWeave on the Pi, in a Python that has the packages, after
