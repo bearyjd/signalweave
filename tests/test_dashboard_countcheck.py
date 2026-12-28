@@ -22,7 +22,8 @@ pytestmark = pytest.mark.skipif(not shutil.which("node"), reason="requires Node"
 
 
 def node(script: str) -> str:
-    scripts = "".join((STATIC / name).read_text() for name in ("places.js", "names.js", "coverage.js")) + HELP + SOURCE
+    before = ("places.js", "names.js", "coverage.js", "lines.js")
+    scripts = "".join((STATIC / name).read_text() for name in before) + HELP + SOURCE
     out = subprocess.run(["node", "-e", scripts + script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
     return out.stdout
@@ -195,3 +196,26 @@ globalThis.fetch = async (path) => { sent.push(path);
 def test_data_reaches_the_page_as_text_only():
     assert not any(word in SOURCE for word in ("innerHTML", "outerHTML", "insertAdjacentHTML", "eval(", "http:",
                                                "https:", "localStorage", "sessionStorage"))
+
+
+def test_what_is_said_of_a_line():
+    node("""
+const line = {zone: undefined, line: "Gate", way: "out"};
+assert.equal(countWhere({...done, ...line}), "going out at line Gate");
+assert.equal(countWhere(done), `in ${done.zone}`);
+assert.deepEqual(say({...line, state: "void", reason: "redrawn"}),
+  ["No result: the line was changed during the check. 20 passes tapped."]);
+assert.ok(say({...line, redrawn: "2026-12-25T10:00:00Z"}).some((l) =>
+  l.startsWith("The line has been changed since") && l.endsWith("its old place.")));
+const id = {node_id: "n", sensor_id: "s"};
+assert.deepEqual(countPlaces([{...id, zone: "Yard"}], [{...id, line: "Gate"}]),
+  [["n", "s", "Yard"], ["n", "s", "Gate", "in"], ["n", "s", "Gate", "out"]]);
+assert.equal(tallyWords("Gate", "out").tap, "One went out over Gate");
+assert.equal(tallyWords("Yard").tap, "One entered Yard");
+// which way is meant is said in words: the tapping page covers the map
+const points = [[0.1, 0.6], [0.9, 0.6]];  // level, so "in" is downwards
+assert.equal(sayWayTowards(points, "in", 640, 360), "in, towards the bottom of the camera's picture.");
+assert.equal(sayWayTowards(points, "out", 640, 360), "out, towards the top of the camera's picture.");
+const how = tallyWords("Gate", "out", sayWayTowards(points, "out", 640, 360)).how;
+assert.ok(how.includes("going out, towards the top of the camera's picture.") && !how.includes("arrow"));
+""")
