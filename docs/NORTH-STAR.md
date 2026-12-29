@@ -1,6 +1,6 @@
 # SignalWeave | North Star and Codex execution prompt
 
-**Version 1.1 · 29 December 2026 · Authoritative project direction**  
+**Version 1.1 · 29 December 2026 · Authoritative project direction**
 **Repository** [bearyjd/signalweave](https://github.com/bearyjd/signalweave) · **License** AGPL-3.0-or-later
 
 ## Owner change log

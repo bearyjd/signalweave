@@ -3664,8 +3664,9 @@ def api_tokens(page, tab) -> str:
     page.set_viewport_size({"width": 390, "height": 844})
     page.focus("#tokenform input[name=name]")  # by keyboard alone, on a narrow page
     page.keyboard.type("smoke tool")
-    for _ in range(4):
+    for _ in range(5):  # view, duration, single events, limited places, password
         page.keyboard.press("Tab")
+    expect(page.locator("#tokenform input[name=password]")).to_be_focused()
     page.keyboard.type(PASSWORD + "-wrong")
     page.keyboard.press("Enter")
     expect(said).to_contain_text("Not confirmed")
