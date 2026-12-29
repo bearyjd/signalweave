@@ -7,14 +7,17 @@ import tomllib
 from datetime import timedelta
 from html import escape
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import perf_counter_ns
 
 root = Path(__file__).resolve().parents[1]
 paths = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["pytest"]["ini_options"]["pythonpath"]
 sys.path[:0] = [str(root / p) for p in paths]
 
+from signalweave_analytics.journey import Journey  # noqa: E402
 from signalweave_events import format_ts, parse_ts  # noqa: E402
 from signalweave_sdk import seconds_since  # noqa: E402
-from signalweave_sim.journey import START, demo, replay  # noqa: E402
+from signalweave_sim.journey import START, checkpoint, demo, open_journal, replay, restore  # noqa: E402
 
 FILES = ("review.json", "index.html", "sensor-events.jsonl")
 LABELS = {
@@ -78,9 +81,35 @@ def manifest(folder):
     return "".join(f"{hashlib.sha256((folder / name).read_bytes()).hexdigest()}  {name}\n" for name in FILES)
 
 
+def benchmark():
+    """Synthetic start-to-commit latency on this machine. No media or RF."""
+    samples = []
+    with TemporaryDirectory() as tmp:
+        journal = open_journal(Path(tmp) / "bench.db")
+        try:
+            trip = Journey()
+            trip.control(0, "start")
+            start = perf_counter_ns()
+            for at in range(1, 101):
+                source = f"mark-{at}"
+                before = perf_counter_ns()
+                trip.report(source, at, "mark")
+                checkpoint(journal, trip, source)
+                samples.append((perf_counter_ns() - before) / 1e6)
+            elapsed = (perf_counter_ns() - start) / 1e6
+            if restore(journal).reports != trip.reports:
+                raise RuntimeError("mark recovery mismatch")
+        finally:
+            journal.close()
+    samples.sort()
+    return {"provenance": {"synthetic": True}, "marks": len(samples), "elapsed_ms": elapsed,
+            "latency_ms": {f"p{p}": samples[p - 1] for p in (50, 95, 99, 100)}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--benchmark", action="store_true", help="measure 100 synthetic local mark commits")
     actions.add_argument("--out", type=Path, help="new folder for review files")
     actions.add_argument("--verify", type=Path, help="check the review files against their manifest")
     actions.add_argument("--replay", type=Path, help="replay minimized synthetic JSONL at the demo clock")
@@ -95,6 +124,9 @@ def main():
         return
     if args.dry_run:
         parser.error("--dry-run requires --replay")
+    if args.benchmark:
+        print(json.dumps(benchmark()))
+        return
     if args.verify:
         try:
             if (args.verify / "MANIFEST.sha256").read_bytes() != manifest(args.verify).encode():

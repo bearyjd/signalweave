@@ -80,3 +80,11 @@ def test_interrupted_mark_is_atomic(tmp_path):
     restored = restore(journal)
     assert restored.paused and list(restored.reports) == ["button"]
     journal.close()
+
+
+def test_benchmark(tmp_path):
+    raw = subprocess.check_output([sys.executable, str(DEMO), "--benchmark"], cwd=tmp_path)
+    result = json.loads(raw)
+    assert result["provenance"]["synthetic"] and result["marks"] == 100
+    times = result["latency_ms"]
+    assert 0 <= times["p50"] <= times["p95"] <= times["p99"] <= times["p100"] <= result["elapsed_ms"]

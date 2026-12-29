@@ -88,3 +88,12 @@ envelope or database migration. Older servers reject events that include them. R
 the producers first, drain outstanding messages on the newer server, and keep the newer
 reader for labeled history. Test both stores and restore a disposable backup before release.
 Require independent review and green CI. Keep outbound contact and recording off.
+
+## Synthetic commit check
+
+`TMPDIR="$PWD/.venv" .venv/bin/python scripts/journey_demo.py --benchmark` uses a temporary
+SQLite file on the checkout filesystem. It measures 100 successive owner marks, including
+rule input and local commit, and checks recovery. On 29 December 2026, on an i9-12900H
+workstation with ext4 while tests ran, the batch took 365 ms. Median 3.37 ms,
+p95 5.15 ms, p99 6.69 ms, maximum 7.22 ms. This excludes UI, media, network and device
+latency. The two-second end-to-end field target remains unverified.
