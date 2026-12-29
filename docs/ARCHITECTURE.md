@@ -964,8 +964,8 @@ disk, usually), and waiting for space (the sensors would go unread).
 node's own names, never the live spool, a link, or a set that is not finished (`-part`). The age is not taken from the
 clock or from the file's times: a Pi's clock can be wrong, and a file's times say when it was written, not when it was set
 aside. The node adds up, in `<spool>.aside`, the monotonic time it runs and, from one start to the next, what the clock
-says, at most a day. So a wrong clock cannot delete a fresh file, and the price is that a node that is off keeps the files
-longer than 30 calendar days. Rejected: the clock alone (one jump ahead deletes everything), and trusting it when the
+says, at most a day. So a wrong clock adds at most a day for each start, and the price is that a node that is off keeps
+the files longer than 30 calendar days. Rejected: the clock alone (one jump ahead deletes everything), and trusting it when the
 system says it is synchronised (differs between systems and containers). The counts do not change: `spool_damaged` counts
 files that were set aside, and `events_lost` never counted what was in them.
 
@@ -1111,8 +1111,8 @@ who moved where, with a retention, a deletion and an export of its own.
    a report made with a fast clock while the edge was cut off, that arrives within 5 minutes of its stamp, counts until
    the next one.
 
-**Not in it.** Delivery outside the open dashboard and browser push are owner decisions. No feedback on alerts is stored,
-and the clock used for gaps stays as built (decided by the owner on 2026-12-29). Of system problems that are over, only faults and silence are listed: a clock warning, a duplicate node or
+**Not in it.** Delivery outside the open dashboard and browser push are owner decisions. No feedback on unusual hours is
+stored, and the clock used for gaps stays as built (decided by the owner on 2026-12-29). Of system problems that are over, only faults and silence are listed: a clock warning, a duplicate node or
 a refused settings change is listed while it stands.
 
 **Cost.** `scripts/bench_alerts.py --runs 20` on 2026-12-22, SQLite, a simulated 90-day database of 659,615 events, on a

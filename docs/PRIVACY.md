@@ -159,11 +159,13 @@ was computed from. It is not exported: the events are.
   location and camera events, also ones that core confirmed afterwards. Until the node deletes it, retention, deletion,
   forgetting a node and withdrawal of consent do not reach it. The dashboard says that there is one (`spool_damaged`, for
   7 days); a person can delete it on the node at once, and should when a consent is withdrawn.
-  **The 30 days can be longer, not shorter.** They are the time the node can vouch for, because its clock can be wrong:
-  the time it runs, and for each start at most one day of the time before it. A node that is stopped, or often switched off,
+  **The 30 days are usually longer on the calendar.** They are the time the node can vouch for, because its clock can be wrong:
+  the time it runs, and for each start at most one day of the time before it, so a clock that is wrong at a start can make them
+  up to a day shorter for that start. A node that is stopped, or often switched off,
   keeps the files longer, and a node that is never started again keeps them for good. Files from before this rule have
   their 30 days from the first start with it. A file that was changed starts again. Only the node's own names are
-  deleted: a copy under another name, a link and a file whose set-aside was not finished (`-part`) stay. A deletion that
+  deleted: a copy under another name, a link and a file whose set-aside was not finished (`-part`) stay. So does everything if
+  `SW_SPOOL_PATH` is itself a link: what is set aside is then the link, and the data behind it stays. A deletion that
   fails is logged and tried every hour. It is an ordinary deletion: see the next points on what may remain.
 - Forgetting deletes events, not the camera's preview frame or its sidecar file (boxes, and coarse start/stop/stand-still
   counts of up to 72 hours); the Forget result says so. The login throttle keeps a hash of a typed user name, never the name.

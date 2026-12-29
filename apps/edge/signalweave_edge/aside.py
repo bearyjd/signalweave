@@ -6,8 +6,8 @@ A set that is still being set aside (`-part`), a link and anything that is not a
 
 The 30 days are not read from the clock, because a node's clock can be wrong (a Pi has no battery for it). The node
 adds up the time it can vouch for, in `<spool>.aside`: while it runs, the monotonic clock; from one start to the next,
-what the clock says has passed, but at most a day. So a clock that jumps ahead makes a file look at most a day older for
-each start, and a node that was switched off keeps its files longer, never shorter. A file's own times are not used:
+what the clock says has passed, but at most a day. So a wrong clock adds at most one day for each start, and a node that
+was switched off keeps its files longer. A file's own times are not used:
 they say when it was last written, which can be long before it was set aside. A file that was changed, or a new one
 under an old number, starts again from nothing.
 
@@ -76,6 +76,8 @@ class AsideFiles:
                           type(exc).__name__, name)
                 continue
             if file is None and journal is None:
+                if n in self._sets and self._index_left(name):
+                    continue  # tried again at the next look
                 self._sets.pop(n, None)
                 continue
             if any(s is not None and not stat.S_ISREG(s.st_mode) for s in (file, journal)):
@@ -93,6 +95,16 @@ class AsideFiles:
                 self._delete(n, name)
         self._last = mono
         self._write()
+
+    def _index_left(self, name: str) -> bool:
+        """An index that could not go with its set holds no event, but keeps the number taken: it is deleted later."""
+        try:
+            os.unlink(name + "-shm")
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return True
+        return False
 
     def _delete(self, n: int, name: str) -> None:
         failed = None
@@ -133,7 +145,7 @@ class AsideFiles:
             self._sets = sets
         except FileNotFoundError:
             pass
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        except (OSError, ValueError, OverflowError, KeyError, TypeError, AttributeError, RecursionError):
             log.warning("the ages of the damaged spools cannot be read: they are counted from nothing again")
 
     def _write(self) -> None:

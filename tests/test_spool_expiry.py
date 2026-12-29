@@ -223,13 +223,14 @@ def test_a_deletion_that_fails_is_said_once_tried_again_and_stops_nothing(tmp_pa
     assert len(said) == 1
     broken[0] = False
     run_days(node_start(tmp_path, now, off=60), now, 1)  # also after a restart, without another 30 days
-    assert there(tmp_path) == ([] if stuck != "-shm" else ["spool.db.damaged-1-shm"])  # an index holds no event
+    assert there(tmp_path) == []  # also the index, which holds no event but would keep the number taken
 
 
 @pytest.mark.parametrize("body", [b"", b"garbage", b"[]", b'{"1": {}}', b'{"x": 1}',
                                   b'{"1": {"age": NaN, "seen": 0, "file": null, "journal": null}}',
                                   b'{"1": {"age": -5, "seen": 0, "file": null, "journal": null}}',
-                                  b"[" * 4000])
+                                  b"[" * 4000,
+                                  b'{"1": {"age": 1' + b"0" * 400 + b', "seen": 0, "file": null, "journal": null}}'])
 def test_a_record_that_cannot_be_read_only_makes_deletion_later(tmp_path, now, body):
     put(tmp_path, *SET)
     (tmp_path / "spool.db.aside").write_bytes(body)
