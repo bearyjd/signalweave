@@ -1842,7 +1842,8 @@ LINE_WORDS = """({kind, count, editing}) => {
     const lines = sets[kind]().map((points, i) => ({ node_id: "n", sensor_id: "s",
       line: names[(n + i) % names.length], points, ...(n % 7 ? {} : { uncertain: true }) }));
     const zones = n % 3 ? [] : [{ node_id: "n", sensor_id: "s", zone: pick(names), polygon: zone() }];
-    if (editing) zoneDraft = { node: "n", sensor: "s", points: [], zones, lines, others: [], can: "yes" };
+    if (editing) zoneDraft = { node: "n", sensor: "s", points: [], pen: [0.5, 0.5], zones, lines,
+                               others: [], can: "yes" };
     else { [mapLines, mapZones] = [lines, zones]; drawMap(); }
     if (editing) drawZones();
     const s = document.querySelector("#zones-map svg"), say = JSON.stringify([lines, zones]);
@@ -5229,7 +5230,7 @@ def main() -> None:
         panel = page.locator("#attention").inner_text()
         check("overview: the needs-attention panel is shown first",
               page.locator("#attentiontitle").inner_text() == "Needs attention"
-              and page.evaluate("() => document.querySelector('#attentioncard').nextElementSibling.id") == "stats"
+              and page.evaluate("() => !!document.querySelector('#attentioncard + #placealerts[hidden] + #stats')")
               and (FLAGGED_NONE in panel or panel.count("What to do:") >= 1), panel[:80])
         attention_panel(page, tab, "admin")
         maintenance_panel(page, tab, "admin")
