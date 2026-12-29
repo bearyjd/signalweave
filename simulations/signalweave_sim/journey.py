@@ -1,7 +1,7 @@
 """Frozen synthetic journey with local restart and a lost acknowledgement."""
 import json
 import sqlite3
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -17,6 +17,29 @@ from signalweave_events.privacy import violation
 from signalweave_sdk import seconds_since
 
 START = datetime(2026, 12, 29, 14, tzinfo=timezone.utc)
+
+
+def open_journal(path):
+    journal = sqlite3.connect(path)
+    journal.execute("CREATE TABLE IF NOT EXISTS reports(source TEXT PRIMARY KEY, body TEXT NOT NULL)")
+    journal.execute("CREATE TABLE IF NOT EXISTS checkpoint(id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL)")
+    return journal
+
+
+def checkpoint(journal, trip, source=None):
+    """Commit before acknowledging a mark. One SQLite transaction covers both tables."""
+    state = asdict(replace(trip, reports={}))
+    with journal:
+        if source is not None:
+            journal.execute("INSERT OR IGNORE INTO reports VALUES (?,?)", (source, json.dumps(trip.reports[source])))
+        journal.execute("INSERT OR REPLACE INTO checkpoint VALUES (1,?)", (json.dumps(state),))
+
+
+def restore(journal):
+    state, = journal.execute("SELECT body FROM checkpoint WHERE id=1").fetchone()
+    trip = Journey(**json.loads(state))
+    trip.reports = {k: json.loads(v) for k, v in journal.execute("SELECT * FROM reports ORDER BY rowid")}
+    return trip
 
 
 def run(root: Path, concerns=True, *, capture=None):
@@ -44,8 +67,7 @@ def run(root: Path, concerns=True, *, capture=None):
             spool.enqueue(event)
 
     # Private reports use a separate local journal. They never enter household history.
-    journal = sqlite3.connect(root / "reports.db")
-    journal.execute("CREATE TABLE reports(source TEXT PRIMARY KEY, body TEXT NOT NULL)")
+    journal = open_journal(root / "reports.db")
     distance = 0
     for at in range(0, 1221, 10):
         now = START + timedelta(seconds=at)
@@ -67,26 +89,20 @@ def run(root: Path, concerns=True, *, capture=None):
                 raise ValueError("invalid receiver fixture")
             diagnostic, = receiver.poll(now)
             deliver(diagnostic)
+        source = None
         if concerns and at in (320, 530):
-            trip.report(f"mark-{at}", at, "mark")
+            source = f"mark-{at}"
+            trip.report(source, at, "mark")
         if concerns and at in (540, 550):
-            trip.report("phone-warning", at, "travel")
-        if concerns and at in (320, 530, 540, 550):
-            with journal:
-                journal.executemany("INSERT OR IGNORE INTO reports VALUES (?,?)",
-                                    [(k, json.dumps(v)) for k, v in trip.reports.items()])
+            source = "phone-warning"
+            trip.report(source, at, "travel")
+        checkpoint(journal, trip, source)
         if at == 340:
             journal.close()
-            journal = sqlite3.connect(root / "reports.db")
-            checkpoint = root / "checkpoint.json"
-            temp = checkpoint.with_suffix(".tmp")
-            temp.write_text(json.dumps({**asdict(trip), "reports": {}}))
-            temp.replace(checkpoint)
             spool.db.close()
             spool = Spool(str(root / "edge.db"))
-            trip = Journey(**json.loads(checkpoint.read_text()))
-
-            trip.reports = {k: json.loads(v) for k, v in journal.execute("SELECT * FROM reports")}
+            journal = open_journal(root / "reports.db")
+            trip = restore(journal)
 
     receiver.stop()
     for _seq, payload in list(spool.pending()):

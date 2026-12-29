@@ -52,3 +52,31 @@ def test_import_bounds():
     for data in (b"x" * (MAX_BYTES + 1), b"{}\n" * (MAX_ROWS + 1)):
         with pytest.raises(ValueError, match="batch limit"):
             replay(io.BytesIO(data), now=START)
+
+
+def test_interrupted_mark_is_atomic(tmp_path):
+    import sqlite3
+
+    from signalweave_analytics.journey import Journey
+    from signalweave_sim.journey import checkpoint, open_journal, restore
+
+    path = tmp_path / "journal.db"
+    trip = Journey()
+    journal = open_journal(path)
+    trip.control(0, "start")
+    checkpoint(journal, trip)
+    journal.execute("CREATE TRIGGER fail BEFORE INSERT ON checkpoint BEGIN SELECT RAISE(ABORT, 'full'); END")
+    trip.control(20, "pause")
+    trip.report("button", 21, "mark")
+    with pytest.raises(sqlite3.IntegrityError):
+        checkpoint(journal, trip, "button")
+    journal.close()
+    journal = open_journal(path)
+    previous = restore(journal)
+    assert previous.started and not previous.paused and not previous.reports
+    journal.execute("DROP TRIGGER fail")
+    checkpoint(journal, trip, "button")
+    checkpoint(journal, trip, "button")
+    restored = restore(journal)
+    assert restored.paused and list(restored.reports) == ["button"]
+    journal.close()
