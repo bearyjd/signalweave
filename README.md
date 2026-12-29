@@ -18,6 +18,8 @@ A local-first, self-hosted platform for property activity observation, environme
 longitudinal analytics and controlled RF privacy research. Licence: AGPL-3.0-or-later
 ([LICENSE](LICENSE), [ADR-0006](docs/ARCHITECTURE.md)).
 
+[Correlation and visualization](docs/CORRELATION-BOUNDARY.md) consume validated events. Optional plugins have a separate repository and release cycle.
+
 ## How it fits together
 
 ```mermaid

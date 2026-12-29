@@ -247,6 +247,11 @@ const change = (what, zone = null, when = "2026-12-21T10:02:00Z") => ({at: when,
 const c = day(0, 0, 86400, [], {changes: [change("zone_shape", "Porch"), change("zone_added", "Side")]});
 assert.equal(sayChanges(c, at)[0],
   "The zone Porch was redrawn on 21 December at 10:02. Counts before and after are not comparable.");
+for (const what of ["radio_settings", "radio_software"]) {
+  const line = simulated => sayChanges({...c, changes: [{...change(what), simulated}]}, at)[0];
+  assert.equal(line(true), "Simulated data · " + line(false));
+  assert.ok(!line(false).includes("Simulated"));
+}
 assert.equal(sayZone(c, "Side", at), "reported since 21 December");
 assert.equal(sayZone(c, "Porch", at), "redrawn on 21 December");
 for (const what of ["first_report", "returned", "removed", "zone_added", "zone_shape", "zone_not_reported", "detector",

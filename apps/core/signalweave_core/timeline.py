@@ -74,12 +74,11 @@ def timeline(core: CoreService, now: datetime, hours: int) -> dict:
             i, m = cell(parse_ts(e["timestamp"])), e["metadata"]
             if i is None:
                 continue
-            key = (e["node_id"], m["band"])
+            # A test plugin may use the same node, sensor and band labels as a live feed.
+            key = (e["node_id"], m["band"], bool(e["provenance"].get("synthetic")))
             heard.setdefault(key, set()).add(camera_list.named(e["node_id"], e["sensor_id"]))
             row = bands.setdefault(key, [None] * CELLS)
             row[i] = m["power_dbm"] if row[i] is None else max(row[i], m["power_dbm"])
-            if e["provenance"].get("synthetic"):
-                simulated.add(("band", *key))
 
         # the box: only reports of a receiver that had a fix say anything. Without one the node's `moving` is what it
         # held before (ADR-0046), and a report without `moving` is from a node that does not know yet.
@@ -123,11 +122,14 @@ def timeline(core: CoreService, now: datetime, hours: int) -> dict:
                     if e["provenance"].get("synthetic"):
                         simulated.add(key[:2])
         # radios: only what changed of their settings (their levels say for themselves when nothing was measured)
-        radios = coverage(core, start, now, now, Scope(("rf.band_power",), others=True))
-        retuned: dict[tuple, set] = {}  # radio -> cells
-        for c in radios.changes:
-            if c["what"] in RADIO_CHANGES and (i := cell(parse_ts(c["at"]))) is not None:
-                retuned.setdefault((c["node_id"], c["sensor_id"]), set()).add(i)
+        radio_changes = []
+        retuned: dict[tuple, set] = {}  # radio and source class -> cells
+        for synthetic in (False, True):
+            radios = coverage(core, start, now, now, Scope(("rf.band_power",), others=True, synthetic=synthetic))
+            for c in radios.changes:
+                if c["what"] in RADIO_CHANGES and (i := cell(parse_ts(c["at"]))) is not None:
+                    retuned.setdefault((c["node_id"], c["sensor_id"], synthetic), set()).add(i)
+                    radio_changes.append({**c, "simulated": synthetic})
 
         everything = coverage(core, start, now, now, Scope(COUNTED, any_kind=True))
         keys = {k for k in everything.sensors if k[0] not in gone} | {k[:2] for k in counted}
@@ -203,14 +205,15 @@ def timeline(core: CoreService, now: datetime, hours: int) -> dict:
               for x in storagewatch.recent_losses(core, now) if redact(x["node"])[:64] in shown]
 
     said = everything.as_json()
-    more = [c for c in radios.changes if c["what"] in RADIO_CHANGES and c not in said["changes"]]
+    more = [c for c in radio_changes if c not in said["changes"]]
     said["changes"] = sorted([*said["changes"], *more], key=lambda c: parse_ts(c["at"]), reverse=True)
 
     return {"coverage": {**said, "losses": losses},
             "start": since, "end": format_ts(now), "cell_s": step.total_seconds(),
             "moving": [{"node_id": n, "cells": row, "simulated": ("moving", n) in simulated}
                        for n, row in sorted(moving.items())],
-            "bands": [{"node_id": n, "band": b, "cells": row, "simulated": ("band", n, b) in simulated,
-                       "changed": sorted({i for radio in heard[n, b] for i in retuned.get(radio, ())})}
-                      for (n, b), row in sorted(bands.items())],
+            "bands": [{"node_id": n, "band": b, "cells": row, "simulated": synthetic,
+                       "changed": sorted({i for radio in heard[n, b, synthetic]
+                                          for i in retuned.get((*radio, synthetic), ())})}
+                      for (n, b, synthetic), row in sorted(bands.items())],
             "cameras": cameras, "devices": devices}

@@ -926,3 +926,25 @@ def test_a_name_with_an_identifier_in_it_is_told_as_the_log_tells_it():
 
 def test_the_beat_of_the_edge_is_well_under_the_gap():
     assert 2 * BEAT < 15 * M and D == 24 * H and format_ts(datetime(2026, 12, 1, tzinfo=timezone.utc)) == stamp(0)
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_shared_radio_names_keep_separate_settings_and_peaks(site, first):
+    from signalweave_core.timeline import timeline
+
+    for source, begin, changed, level in [(first, 1, 5, -30), (not first, 2, 7, -65)]:
+        site.health(begin, sensor="radio", synthetic=source)
+        for t, settings in ((begin, "set-ghijklmnopqr"), (changed, "set-vutsrqponmlk")):
+            site.put("sensor.adapter", t, dict(adapter="spectrum", version="1.0", settings=settings,
+                                               synthetic=source, vision_events=False, vehicle_events=False),
+                     sensor="radio", synthetic=source)
+        site.put("rf.band_power", 8, dict(band="example", center_hz=915e6, bandwidth_hz=2e6, power_dbm=level,
+                                          noise_floor_dbm=-90, occupancy=0.1), sensor="radio", synthetic=source)
+    result = timeline(site.core, at(24), 24)
+    rows = {r["simulated"]: r for r in result["bands"]}
+    assert rows[first]["cells"][32] == -30
+    assert rows[not first]["cells"][32] == -65
+    assert rows[first]["changed"] == [20]
+    assert rows[not first]["changed"] == [28]
+    changes = [c for c in result["coverage"]["changes"] if c["what"] == "radio_settings"]
+    assert [c["simulated"] for c in changes] == [not first, first]

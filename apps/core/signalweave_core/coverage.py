@@ -983,9 +983,12 @@ class _Reader:
     def _unlisted(self, key: Key) -> tuple[bool, Spans] | None:
         """A sensor that is no camera is on no list: it is expected from the first report that is stored, until its node
         is forgotten. None if there is no report."""
+        # A simulated sensor may reuse a live sensor's name. Scope its first heartbeat too.
+        source = self.scope.synthetic
+        clause = "" if source is None else f"AND synthetic={int(source)} "
         row = key in self.names and self.core.db.execute(
             "SELECT ts, synthetic FROM events WHERE event_type='sensor.health' AND node_id=? AND sensor_id=? "
-            "ORDER BY ts LIMIT 1", self.names[key]).fetchone()
+            f"{clause}ORDER BY ts LIMIT 1", self.names[key]).fetchone()
         if not row:
             return None
         first = parse_ts(row[0])

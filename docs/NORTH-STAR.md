@@ -13,6 +13,10 @@
   analysis supports retrospective review. Owners can configure recording, evidence retention
   and their own journey history. Authorized RF transmission requires a separate admin control.
   These are product requirements. See the [roadmap](../ROADMAP.md) for delivery status.
+- **29 December 2026 · Assignment update.** The owner maintains optional plugins
+  separately. The agent owns correlation and visualization of accepted observations.
+  This assignment supersedes the broader agent mandate below. Product milestones and
+  previous measurements remain recorded. See [ownership and integration](CORRELATION-BOUNDARY.md).
 
 ## 1. Mandate to Codex
 

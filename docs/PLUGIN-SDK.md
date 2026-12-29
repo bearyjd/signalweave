@@ -2,6 +2,9 @@
 
 Source: `packages/plugin-sdk/signalweave_sdk/adapter.py`. `SDK_API_VERSION = "1"`.
 
+The owner maintains optional plugins in the separate signalweave-plugins repository.
+See [integration and ownership](CORRELATION-BOUNDARY.md).
+
 ## Contract
 
 ```python

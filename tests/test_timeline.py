@@ -9,7 +9,7 @@ from signalweave_api.auth import AuthStore
 from signalweave_core import cameras
 from signalweave_core.service import CoreService
 from signalweave_core.timeline import CELLS, timeline
-from signalweave_events import make_event
+from signalweave_events import format_ts, make_event
 
 NOW = datetime(2026, 1, 5, 12, tzinfo=timezone.utc)
 
@@ -185,3 +185,37 @@ def test_presence_coverage_is_scoped_to_synthetic_sensors(core, monkeypatch):
     device, = timeline(core, NOW, 24)["devices"]
     assert device["simulated"] and device["present"][-1] is None
     assert scopes == [True]
+
+
+def test_radio_plugin_simulation_cannot_replace_live_peak(core, monkeypatch):
+    """Exercise both source classes in the read model without storing a live fixture."""
+    from signalweave_core import timeline as module
+
+    band(core, ago(hours=1), -20)
+    band(core, ago(hours=2), -10)
+    events = core.events
+    original = module.coverage
+
+    def mixed(kind, *args, **kwargs):
+        rows = events(kind, *args, **kwargs)
+        if kind == "rf.band_power" and rows:
+            sample = rows[-1]
+            rows.append({**sample, "provenance": {**sample["provenance"], "synthetic": False},
+                         "metadata": {**sample["metadata"], "power_dbm": -75}})
+        return rows
+
+    def scoped(core, start, end, now, scope, *args, **kwargs):
+        data = original(core, start, end, now, scope, *args, **kwargs)
+        if scope.types == ("rf.band_power",) and scope.synthetic is True:
+            data.changes.append(dict(node_id="n", sensor_id="rf", what="radio_settings", at=format_ts(ago(hours=1))))
+        return data
+
+    monkeypatch.setattr(core, "events", mixed)
+    monkeypatch.setattr(module, "coverage", scoped)
+    result = timeline(core, NOW, 24)
+    assert result["coverage"]["changes"][0]["simulated"] is True
+    live, demo = result["bands"]
+    assert not live["simulated"] and demo["simulated"]
+    assert live["cells"][at_cell(1)] == -75 and demo["cells"][at_cell(1)] == -20
+    assert live["cells"][at_cell(2)] is None and demo["cells"][at_cell(2)] == -10
+    assert live["changed"] == [] and demo["changed"] == [at_cell(1)]

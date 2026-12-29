@@ -2,6 +2,14 @@
 
 **[North Star v1.1](docs/NORTH-STAR.md)** governs product priorities and acceptance.
 
+## Assignment for correlation and visualization
+
+The owner maintains optional plugins in the independent signalweave-plugins repository.
+For this assignment, work on correlation and visualization of accepted events. Keep
+plugin implementations, dependencies and releases in the owner's repository. Use
+the documented event contract and synthetic fixtures for analysis tests.
+See [the ownership agreement](docs/CORRELATION-BOUNDARY.md).
+
 ## Hard rules (do not relax without an ADR and owner approval)
 - **Privacy**: never add code that retains MAC/BSSID/BLE address/IMSI/IMEI/TPMS ID/plate/face data
   in production profiles, builds identity graphs, or links unknown devices to people or vehicles.
