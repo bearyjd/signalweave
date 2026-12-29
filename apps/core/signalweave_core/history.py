@@ -47,7 +47,11 @@ class Selection:
     exclude: tuple[str, ...] = ()
     zones: tuple[tuple[str, str, str], ...] | Places | None = None
 
-    def where(self, after: tuple[str, int] | None = None, newest_first: bool = False) -> tuple[str, list[Any]]:
+    upper_color: str | None = None
+    lower_color: str | None = None
+
+    def where(self, after: tuple[str, int] | None = None, newest_first: bool = False, *,
+              storage=None) -> tuple[str, list[Any]]:
         """The condition, and what fills it in. `after`: only what follows this (ts, row) in the reading order. It takes
         the place of the bound it tightens: with both, SQLite starts at the looser one and steps over all it has read.
 
@@ -68,6 +72,12 @@ class Selection:
             if value is not None:
                 q += f" AND {column}=?"
                 args.append(value)
+        for key, value in (("upper_color", self.upper_color), ("lower_color", self.lower_color)):
+            if value is not None:
+                field = storage.jtext("body", "metadata." + key)
+                q += " AND event_type IN ('vision.person.detected','vision.person.entered','vision.person.exited')"
+                q += f" AND {field}=?"
+                args.append(value)
         only, names = _without(self.exclude, self.zones)
         return q + only + _only(self.synthetic), args + names
 
@@ -76,6 +86,8 @@ def watched(c: CoreService, sel: Selection, now: datetime, hours: tzinfo | None 
     """What was watched of the time of a list (ADR-0029): by all sensors, or those the filters leave. Call it within the
     same `c.snapshot()` as the reads it is for. `hours`: as in `Scope`."""
     types = (sel.event_type,) if sel.event_type else EVERYTHING
+    if sel.upper_color or sel.lower_color:
+        types = ("vision.person.entered", "vision.person.exited", "vision.person.detected")
     return coverage(c, parse_ts(sel.since), parse_ts(sel.until), now, Scope(
         types, others=True, node=sel.node, sensor=sel.sensor, zone=sel.zone, synthetic=sel.synthetic,
         viewer_zones=sel.zones, hours=hours))
@@ -99,14 +111,14 @@ class Page(NamedTuple):
 
 def _arrivals(c: CoreService, sel: Selection, above: int) -> tuple[int, int]:
     """How many matching events arrived after row `above`, and the newest arrival among them."""
-    q, args = sel.where()
+    q, args = sel.where(storage=c.storage)
     n, newest = c.db.execute(f"SELECT COUNT(*), MAX(rowid) FROM events WHERE {q} AND rowid>?",
                              (*args, above)).fetchone()
     return n, newest if n else max(above, 0)
 
 
 def _read(c: CoreService, sel: Selection, at: Position, limit: int, newest_first: bool) -> list[tuple]:
-    q, args = sel.where(None if at.ts is None else (at.ts, at.row), newest_first)
+    q, args = sel.where(None if at.ts is None else (at.ts, at.row), newest_first, storage=c.storage)
     q += " AND rowid>? AND rowid<=?"
     args += [at.low, at.high]
     way = "DESC" if newest_first else "ASC"
@@ -149,7 +161,7 @@ def batches(c: CoreService, sel: Selection, size: int = BATCH, *,
     tell: SQLite gives the numbers of the newest rows out again once those are deleted (so the newest must still be the
     same event at the end, also if it had been read), and in PostgreSQL an insert that began earlier can appear late
     with a lower number."""
-    q, args = sel.where()
+    q, args = sel.where(storage=c.storage)
     with c.snapshot():  # one state for all of it, and closed again before the first event leaves
         beside()
         *want, high = c.db.execute("SELECT COUNT(*), COALESCE(SUM(rowid % 1000000007), 0), COALESCE(SUM("
@@ -177,7 +189,7 @@ def batches(c: CoreService, sel: Selection, size: int = BATCH, *,
 def choices(c: CoreService, sel: Selection) -> dict[str, list]:
     """What a range holds to filter by: event types with their counts, zones, nodes and sensors. Only from events the
     selection may see: a sensor that sent nothing but excluded types is not named, and nothing excluded is counted."""
-    q, args = sel.where()
+    q, args = sel.where(storage=c.storage)
     rows = c.db.execute(f"SELECT event_type, node_id, sensor_id, zone, COUNT(*) FROM events WHERE {q} "
                         "GROUP BY event_type, node_id, sensor_id, zone", args).fetchall()
     types: dict[str, int] = {}

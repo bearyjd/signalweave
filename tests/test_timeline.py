@@ -157,3 +157,13 @@ def test_only_operators_see_it(tmp_path, core):
                headers={"X-SignalWeave": "1"})
         assert c.get("/api/timeline").status_code == status
     assert c.get("/api/timeline?hours=999").status_code == 422
+
+
+def test_enrollment_recurrence_requires_an_absence(core):
+    for h, present in [(20, True), (19, True), (7, True), (6, False), (5, True)]:
+        put(core, "presence.enrolled_device", ago(hours=h), sensor="lan", enrollment_ref="kit", present=present)
+    device, = timeline(core, NOW, 24)["devices"]
+    assert device["episodes"] == 2 and device["simulated"]
+    put(core, "presence.enrolled_device", ago(hours=4), sensor="lan", enrollment_ref="kit", present=False,
+        withdrawn=True)
+    assert timeline(core, NOW, 24)["devices"] == []

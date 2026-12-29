@@ -363,7 +363,8 @@ const SAY = {
   "node.command": (m) => joined(`change ${m.seq}: ${m.result === "applied" ? "applied" : "refused"}`, m.reason && spaced(m.reason)),
   "audit.privacy_drop": (m) => joined(plainName("drop", m.reason), m.dropped_event_type && eventName(m.dropped_event_type)),
 };
-const sayObject = (m) => joined([known(m.color), known(m.category)].filter(Boolean).join(" "), moving(m), stay(m.dwell_s));
+const sayObject = (m) => joined(m.upper_color && "Upper clothing " + m.upper_color, m.lower_color && "Lower clothing " + m.lower_color,
+  [known(m.color), known(m.category)].filter(Boolean).join(" "), moving(m), stay(m.dwell_s));
 // What an event says, in words. The random id of a visit and lists of numbers are never shown.
 function sayEvent(e) {
   const m = e.metadata, own = Object.hasOwn(SAY, e.event_type) ? SAY[e.event_type] : e.event_type.startsWith("vision.") ? sayObject : null;

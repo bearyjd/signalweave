@@ -636,3 +636,29 @@ def test_a_clock_set_back_by_less_than_a_second_gives_no_negative_dwell():
     out = tr.update(box, at(10)) + tr.update(box, at(9.5))
     out += tr.update([], at(20))
     assert out[-1].action == "exited" and out[-1].dwell_s == 0.0
+
+
+@pytest.mark.parametrize("protected", [None, [], ["private"]])
+def test_clothing_requires_known_clear_view(protected):
+    cam = CameraAdapter("cam", "n", {"source": "none.mp4", "zones": [
+        {"name": "private", "polygon": _box(0, 0, 0.2, 0.4)}, {"name": "frame", "polygon": _box(0, 0, 1, 1)}]})
+    if protected is not None:
+        cam.protected_zones = frozenset(protected)
+    boxes = [Detection("person", (0.1, 0.0, 0.9, 0.96), 0.9)]
+    cam._detector = type("D", (), {"detect": lambda self, frame: boxes})()
+    image = np.zeros((100, 100, 3), np.uint8)
+    image[:52, :, 0], image[52:, :, 2] = 240, 240
+    for i in range(8):
+        cam._process(image, at(i))
+    event, = cam._events
+    assert event.event_type == "vision.person.entered"
+    if protected == []:
+        assert (event.metadata["upper_color"], event.metadata["lower_color"]) == ("blue", "red")
+    else:
+        assert "upper_color" not in event.metadata and "lower_color" not in event.metadata
+
+
+def test_clothing_in_darkness():
+    from signalweave_adapter_vision.detector import clothing_colors
+
+    assert clothing_colors(np.zeros((80, 80, 3), np.uint8), (0, 0, 1, 1)) == ("unknown", "unknown")

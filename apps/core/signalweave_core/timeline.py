@@ -155,10 +155,9 @@ def timeline(core: CoreService, now: datetime, hours: int) -> dict:
         presence: dict[tuple, list] = {}
         for e in read(PRESENCE, None):  # all that is kept: the state at the start is from before
             m = e["metadata"]
-            presence.setdefault((e["node_id"], e["sensor_id"], m["enrollment_ref"]), []).append(
+            key = (e["node_id"], e["sensor_id"], m["enrollment_ref"], bool(e["provenance"].get("synthetic")))
+            presence.setdefault(key, []).append(
                 (parse_ts(e["timestamp"]), None if m.get("withdrawn") else m["present"]))
-            if e["provenance"].get("synthetic"):
-                simulated.add((PRESENCE, e["node_id"], m["enrollment_ref"]))
         running: dict[tuple, list] = {}
         if presence:
             first = min(at for said in presence.values() for at, _ in said)
@@ -167,7 +166,7 @@ def timeline(core: CoreService, now: datetime, hours: int) -> dict:
             running = {k: [(s.start, s.end) for s in v if s.state == "watched"] for k, v in ran.sensors.items()}
 
     devices = []
-    for (node, sensor, ref), said in sorted(presence.items()):
+    for (node, sensor, ref, synthetic), said in sorted(presence.items()):
         said.sort(key=lambda s: s[0])
         if said[-1][1] is None:  # withdrawn: nothing of it is shown
             continue
@@ -184,8 +183,15 @@ def timeline(core: CoreService, now: datetime, hours: int) -> dict:
                 cells[n] = True
             elif before and before[1] is False and _covers(ran, before[0], b):
                 cells[n] = False
-        devices.append({"node_id": node, "ref": ref, "present": cells,
-                        "simulated": (PRESENCE, node, ref) in simulated or (node, sensor) in simulated})
+        # Count reports of presence in this window. Silence never creates a second visit.
+        episodes, active = 0, False
+        for at, value in said:
+            if start <= at <= now:
+                if value and not active:
+                    episodes += 1
+                active = value is True
+        devices.append({"node_id": node, "sensor_id": sensor, "ref": ref, "present": cells,
+                        "episodes": episodes, "simulated": synthetic})
 
     # what any node of a row lost: lost events have no time of their own, so they are put in no cell
     shown = {redact(n)[:64] for n in [*moving, *(k[0] for k in bands), *(c["node_id"] for c in cameras),

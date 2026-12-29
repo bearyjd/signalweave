@@ -1969,10 +1969,11 @@ async function eventHistory() {
     me.places ? PLACES_READ : me.role === "viewer" ? VIEWERS_READ : ""].filter(Boolean).join(" ");
   addPage(page);
   // on the first page only; the list is of all kinds of sensors, unless it is filtered to what cameras see
-  const cover = page.coverage, seen = /^vision\./.test(kept.type || "");
+  const clothing = !!(kept.upper_color || kept.lower_color);
+  const cover = page.coverage, seen = clothing || /^vision\./.test(kept.type || "");
   if (!cover) return;
   if (!list.listed && cover.length_s && cover.state !== "watched") $("#histstatus").textContent += ` ${NOT_EMPTY}`;
-  drawLines("#histwatched", [...sayCoverage(cover, { ...atNow(), mixed: !kept.type }, seen), ...sayChanges(cover, atNow())]);
+  drawLines("#histwatched", [...sayCoverage(cover, { ...atNow(), mixed: !kept.type && !clothing }, seen), ...sayChanges(cover, atNow())]);
 }
 function drawChoices(c) {
   const fill = (id, any, items, name = String) => {
@@ -1984,6 +1985,9 @@ function drawChoices(c) {
   };
   const plain = (names) => names.map((v) => [v, v]);
   fill("#histtype", "All events", c.types.map((t) => [t.name, `${eventName(t.name)} (${t.count})`]), eventName);
+  const colors = clothingColors;
+  fill("#histupper", "Any color", plain(colors));
+  fill("#histlower", "Any color", plain(colors));
   fill("#histzone", "All zones and lines", plain(c.zones));
   fill("#histnode", "All nodes", plain(c.nodes));
   fill("#histsensor", "All sensors", plain(c.sensors));
@@ -2062,7 +2066,7 @@ function forget(keepAddress) {
     "#chain", "#audit", "#lab", "#privacy", "#levelpick", "#levelmsg", "#consents", "#consentmsg", "#forgetmsg", "#attention", "#attentionstatus", "#maintnode", "#maintmsg",
     "#timeline", "#nodemsg", "#diagnostic", "#forgotten",
     "#linelist", "#linesaid", "#linecannot", "#linestoday", "#lines", "#lineweeks", "#linesonly",
-    "#loadedat", "#loaderror", "#histtitle", "#histstatus", "#histnote", "#histrows", "#histmsg", "#histtype", "#histzone", "#histnode", "#histsensor"].forEach((s) => $(s).replaceChildren());
+    "#loadedat", "#loaderror", "#histtitle", "#histstatus", "#histnote", "#histrows", "#histmsg", "#histtype", "#histupper", "#histlower", "#histzone", "#histnode", "#histsensor"].forEach((s) => $(s).replaceChildren());
   document.querySelectorAll("#sweepcard, #presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, #maintenancetools, #forgottenbox, #linestodaycard, #linescard, .admin").forEach((n) => (n.hidden = true));
   $("#chain").className = "";
   mapDrawn = null;

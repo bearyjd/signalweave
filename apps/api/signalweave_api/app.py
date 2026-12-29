@@ -94,7 +94,7 @@ from signalweave_core.walktest import WALK_SECONDS, WalkTests
 from signalweave_core.workfiles import WorkFolder
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.commands import ABSENT, SAME_NAME, starts_real, validate_settings
-from signalweave_events.privacy import EVENT_TYPES, NAME, redact
+from signalweave_events.privacy import COLORS, EVENT_TYPES, NAME, redact
 from signalweave_events.regions import COUNTRIES
 from signalweave_events.zone_presets import ZONE_PRESETS
 from starlette.datastructures import Headers, MutableHeaders
@@ -1028,10 +1028,13 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return ts(since), ts(until), z
 
     def selection(type: Text = None, node: Text = None, sensor: Text = None, zone_name: Zone = None,
+                  upper_color: Text = None, lower_color: Text = None,
                   source: Source = "all", when=Depends(period), who=Depends(history_reader),
                   c: CoreService = Depends(core)) -> history.Selection:
+        if any(color is not None and color not in COLORS for color in (upper_color, lower_color)):
+            raise HTTPException(422, "unknown clothing color")
         return history.Selection(when[0], when[1], type or None, node or None, sensor or None, zone_name or None,
-                                 SOURCES[source], **allowed(c, who))
+                                 SOURCES[source], upper_color=upper_color, lower_color=lower_color, **allowed(c, who))
 
     @app.get("/api/range")
     def day_range(since: Day = None, until: Day = None, tz_override: str | None = Query(None, alias="tz"),
@@ -1051,7 +1054,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         that arrive meanwhile come at the end, marked `late`, and `next` still finds later ones after that. `limited`
         is there only for a viewer, who is not given every event. If the zones a viewer may see change, the list has to
         be loaded again. `coverage`, on the first page only: what was watched of the time of the list (ADR-0029)."""
-        context = json.dumps([who["role"], order, sel.where()])
+        context = json.dumps([who["role"], order, sel.where(storage=c.storage)])
         try:
             at = cursors.open(cursor, context) if cursor is not None else None
         except BadCursor:
@@ -2351,7 +2354,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 c.close()
 
         try:
-            what = {"by": who["name"], "since": sel.since, "until": sel.until, "format": format,
+            colors = {k: v for k, v in (("upper_color", sel.upper_color), ("lower_color", sel.lower_color)) if v}
+            what = {**colors, "by": who["name"], "since": sel.since, "until": sel.until, "format": format,
                     **privacy_surface.recorded_filters(c, since=sel.since, until=sel.until, node=sel.node,
                                                        sensor=sel.sensor, zone=sel.zone),
                     **({"type": sel.event_type if sel.event_type in EVENT_TYPES else True} if sel.event_type else {}),
@@ -2367,7 +2371,7 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         except BaseException:
             c.close()
             raise
-        first = [coverage_rows(watched, {
+        first = [coverage_rows(watched, {**colors,
             "type": sel.event_type, "node": sel.node, "sensor": sel.sensor, "zone": sel.zone,
             "source": {None: "all", False: "real", True: "simulated"}[sel.synthetic]}, when[2])] if rows else []
         out = chain(first, counted(chain([head] if head else [], batches)))

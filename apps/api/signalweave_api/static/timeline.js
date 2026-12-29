@@ -72,7 +72,8 @@ function drawPeriod(data) {
   if (data.devices.length) {
     head("Your registered devices");
     for (const d of data.devices) {
-      rows.push(tlStrip(`${d.node_id} ${d.ref}`, d.simulated, d.present, (v) => v === null ? ["none", null, "not known"]
+      const count = d.episodes === undefined ? "" : ` · ${d.episodes} reported presence episode${d.episodes === 1 ? "" : "s"}`;
+      rows.push(tlStrip(`${d.node_id} ${d.ref}${count}`, d.simulated, d.present, (v) => v === null ? ["none", null, "not known"]
         : v ? ["home", null, "there"] : ["away", null, "not there"], at));
     }
   }
