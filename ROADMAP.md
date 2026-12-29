@@ -12,11 +12,11 @@ events are kept by default, no video, and everything works on the site's own net
 
 | Area | Built and tested in software | Still open |
 |---|---|---|
-| Edge | Supervisor, spool that survives a full or damaged disk (experimental), acknowledgements, TLS, one command to install, update, check and remove a node ([guide](docs/INSTALL.md)), rehearsed on the Pi with simulated sensors | GPS with a fix, cable pull and power cycle, long runs |
-| Camera | Pipeline, masks, zones, tracking, zone editor, walk test, count check (experimental) | Accuracy. One person was counted live, in one trial; the detection rate and false counts are unmeasured |
+| Edge | Supervisor, spool that survives a full or damaged disk (experimental), acknowledgements, TLS, one command to install, update, check and remove a node ([guide](docs/INSTALL.md)); ran on a Pi with real sensors, and lost no event over ten restarts and a reboot | GPS with a fix, cable pull and power cycle, an unbroken 72-hour run |
+| Camera | Pipeline, masks, zones, lines, tracking, zone editor, walk test, count check (experimental) | Accuracy. One person was counted live, in one trial; the detection rate and false counts are unmeasured |
 | Dashboard | Setup checklist, phone layout, event history and export, needs-attention list, saved alerts, sending them to an address on the site's network ([guide](docs/ALERTS.md)) (experimental) | An alert on a real phone through Home Assistant; a real mail server |
 | Analytics | Typical hours, anomalies, incomplete periods, weekly totals, rain comparison | Weeks of real data; tested on synthetic data only |
-| Server | One-command backup, restore, upgrade and rollback (experimental, SQLite only); separate server and edge; a helper for the start after a reboot and for updates from the dashboard (experimental; tried on real podman in a container, never with a real reboot) | Upgrade with a real edge in the same stack, a host reboot, the helper on a real machine, arm64 |
+| Server | One-command backup, restore, upgrade and rollback (experimental, SQLite only); separate server and edge; a helper for the start after a reboot and for updates from the dashboard (experimental; tried on real podman in a container, never with a real reboot) | Upgrade with a real edge in the same stack, a host reboot, the helper on a real machine; arm64 is run in CI only |
 | Radio | Aggregate spectrum, waterfall (experimental, receive-only) | Calibration; 30 MSPS overflowed in the strict check |
 
 ## Next, in order
@@ -64,7 +64,7 @@ Software cannot replace these. Until they are measured, the claims stay `experim
 2. A 24-hour and then a 72-hour run on the Pi with camera and radio, with every event reconciled. A 24-hour run and a 72-hour span (not unbroken) with real sensors are recorded, without reconciliation by event. One later window of 24 hours, with 9 node starts in it, was reconciled event by event (`scripts/pi_reconcile.py`, experimental). An unbroken, reconciled 72 hours is still open.
 3. A cold boot, cable pull and power cycle of the Pi, and a reboot of the server. A reboot of the Pi and ten restarts of its node lost no event (2026-12-28); the rest needs hands.
 4. GPS with a sky view.
-5. The possible event loss after an edge restart: not reproduced in 72 restarts of containers, cause unknown. `scripts/pi_reconcile.py restarts` can repeat this on an installed node; not yet run on one.
+5. The possible event loss after an edge restart: not reproduced in 72 restarts of containers, cause unknown. `scripts/pi_reconcile.py restarts` repeats this on an installed node: one run of ten restarts on a Pi lost none (2026-12-28).
 
 "Proven" needs a dated entry in [the benchmark log](research/HARDWARE-BENCHMARKS.md): device, firmware, OS, method, result.
 

@@ -525,6 +525,10 @@ presence, every state becomes *unavailable* 10 minutes after core stops sending.
 started when core has been off for longer shows *unavailable*, not old values. If it is started within these 3 minutes, it shows the old values, and its 10 minutes begin
 anew: they can then be up to about 13 minutes old before they become unavailable. (Before 2026-12-26 it showed values of any age as new for 10 minutes.)
 
+A device's presence entity is removed from Home Assistant when the consent is withdrawn, or when Forget, Delete or retention
+leaves no stored event of it (the removal on deletion is tested in software only). An entity whose events were deleted before
+the server had this may stay on the broker.
+
 ### Presence does not end by itself
 If core stops, a presence entity **stays as it was, "on" too, without end**, also after a restart of Home Assistant: it means "was at home when core last said something",
 not "is at home". All other entities become *unavailable* after 10 minutes, so look at one of them. This automation says when core has gone quiet:
@@ -1440,6 +1444,9 @@ leaves a stopped server stopped. Nothing is confirmed after it, so nothing is lo
 
 ### Upgrade and roll back
 `signalweave_init.py` builds an image only if there is none, so running it after a source update keeps the old code. It says so.
+
+Upgrade the server before the nodes ([then each Pi](INSTALL.md#update)): an older core refuses what a newer node may send, such
+as lines, `moving`, sweeps, or the settings of a camera or radio.
 
 1. Update the source tree (`git pull` or a checkout of the version). Do not run `podman-compose build`.
 2. `python3 scripts/server_upkeep.py upgrade --dry-run`, then without `--dry-run`. It builds `signalweave:<version>-<commit>` while the

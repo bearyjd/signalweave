@@ -1,10 +1,13 @@
 # Backlog
 
 ## Needs hardware
-- [ ] Run benchmarks B1-B10 on the Pi 5 (research/HARDWARE-BENCHMARKS.md). Done 2026-12-14: B1, B2 (fails at 30 MSPS), B3, B9, B8/B10 broker stop and edge kill, partial B4. Left: B5 webcam (partial), B6 detector (partial), B7 GPS, cable pull and power cycle, B4 with camera and GPS.
-- [ ] bladeRF delivers 4.00x the requested rate (508 real samples, then 1524 held copies) and USB 3 caps at ~92 MSPS. The
+- [ ] Run benchmarks B1-B10 on the Pi 5 (research/HARDWARE-BENCHMARKS.md). Done 2026-12-14: B1, B2 (fails at 30 MSPS), B3, B9, B8/B10 broker stop and edge kill, partial B4; 2026-12-28: B8 spool write rate on the SD card. Left: B5 webcam (partial), B6 detector (partial), B7 GPS, B8 on an
+  SSD, cable pull and power cycle, B4 with camera and GPS.
+- [x] With the original radio stack (FPGA 0.14.0 with firmware 2.6.0) the bladeRF delivered 4.00x the requested rate (508 real samples, then 1524 held copies) and USB 3 capped at ~92 MSPS. The repetition is gone with a
+  matched stack (FPGA 0.16.0, libbladeRF 2.6.0, rebuilt SoapyBladeRF; 2026-12-20 to 21, short checks, benchmark log). The
   SDR adapter detects and removes the copies (`rate_corrected`, experimental; checked once on the radio).
-- [ ] SDR: the cause of the padded blocks is unknown (libbladeRF 2.5.0 with firmware 2.6.0? FPGA 0.14.0 vs a newer image?).
+- [x] SDR: cause of the padded blocks: the FPGA image (0.14.0) was older than firmware 2.6.0 needs. What follows was seen
+  with that image.
   Seen in libbladeRF's debug log (2026-12-14, metadata format, which SoapyBladeRF uses): a believable timestamp, 508
   higher than the last, on every fourth 2048-byte message; the three between carry none. Each read call then returns at
   most 508 samples and the reader cannot keep up (every read reports overflow).
@@ -12,7 +15,8 @@
   metadata format, 10 s per rate): each timestamped message is 508 counts after the one before. At 5, 10 and 20 MSPS
   (10 s each) all steps but two were 508: a jump at message 81 (next item) and one step of 507. Not checked against a
   known signal.
-- [ ] SDR: at 5 MSPS and above there is a jump after a stream starts (30 of 30 openings, by message 81, a gap of up to 47k samples at 20 MSPS; C probe
+- [ ] SDR (old FPGA image; the matched stack's 4 s checks saw no timestamp gap, the start of a stream was not probed the same way):
+  at 5 MSPS and above there is a jump after a stream starts (30 of 30 openings, by message 81, a gap of up to 47k samples at 20 MSPS; C probe
   with SoapyBladeRF's buffer numbers). Every read opens a new stream and the adapter discards only 8192 raw samples, so
   the jump lies inside what a measurement keeps.
 - [x] SDR: reads through SoapySDR stalled at 5 MSPS (2026-12-14, experimental). The adapter set the sample rate before
@@ -24,7 +28,8 @@
 - [ ] SDR: why setting the rate of a running stream times a USB transfer out is not known (libbladeRF, firmware or FPGA).
   Not tried: a newer libbladeRF or FPGA image. From the libbladeRF 2024.05 source, not proven by a test: a stream error
   that arrives while no read is waiting is never noticed by `bladerf_sync_rx`, which is why the handle did not recover.
-- [ ] SDR: every measurement through SoapySDR is flagged `overflow`. Cause found (2026-12-15), not in the adapter:
+- [x] SDR: with the old FPGA image every measurement through SoapySDR was flagged `overflow` (strict checks with the matched
+  stack passed at 1, 5, 10 and 20 MSPS). Cause found (2026-12-15), not in the adapter:
   the padding is in the radio's stream also with libbladeRF's plain format; in the metadata format, which SoapyBladeRF
   uses by default, the three padding messages carry no timestamp and libbladeRF reports an overrun on every read (one
   overflow return after every 508 samples). The adapter keeps the flag. Owner's choice: the stream argument
@@ -57,6 +62,8 @@
   (synthetic), because chance equalities stretch the held runs.
 - [ ] SDR: a few real measurements still come out `rate_suspect`, cause unknown (1 of 800 in the run above, 1 of 500
   with the previous code, 1 of 1415 in the earlier soak).
+- [ ] SDR with the matched stack: a cold boot, a calibrated reference, and 30 MSPS (failed the strict check four times with
+  overflow).
 - [ ] Monitor (QDTECH MPI7002): the Pi detects it at the right mode; the user reported that it needs its own power feed (not measured).
 - [ ] gpsd adapter against a real receiver; chrony offset/jitter as clock-quality input. Partly done 2026-12-19 (a connection check, not a
   measurement; nothing recorded in HARDWARE-BENCHMARKS.md): a u-blox 7 (USB 1546:01a7, `/dev/ttyACM0`, `/dev/gps0`) on the Pi 5 "pico" with gpsd 3.25
@@ -143,6 +150,23 @@
 - [x] Unrecognized devices: times, counts and a map of the node's positions (ADR-0048).
 - [ ] Try it on a real network with a GPS fix.
 - [ ] Try the moving node on the road, and the sweep with a real tracker.
+- Limit: unrecognized devices are only those that exchanged traffic with the node; a connected idle device stops being
+  counted.
+
+## Known minor defects and gaps from the merged work (2026-12-28 and 29)
+- [ ] Home Assistant: a presence entity whose events were deleted before core recorded what it published stays on the
+  broker; remove it by hand. Removal runs only while core runs with `SW_HOMEASSISTANT=1`. Not tried with a real broker.
+- [ ] Core accepts stage `audit` on any event type at ingest, and some readers skip that stage.
+- [ ] Camera: after the clock is set back an exit can carry an earlier time than its `entered` event.
+- [ ] A camera run as an isolated plugin is not told which zones are masked, so it gives no detection boxes and no zone
+  suggestions.
+- [ ] A rule for people, animals or packages on a motion-only camera says "could only see motion, not vehicles".
+- [ ] A line passage that the node tells only when a track ends, after a count check's result was fixed, shows as a miss.
+- [ ] Events stamped in the future are no longer bounded by the node's rate limit: each is parsed and checked, none stored
+  (THREAT-MODEL.md, T5).
+- [ ] The Radio page's and timeline's lists of changed radio settings were not tried in a browser.
+- [ ] Certificate reissue that keeps the names, and the rewrite of a node's switch installer: tested with stand-ins, not
+  tried on a Pi.
 
 ## Software
 
@@ -163,10 +187,11 @@
 - [ ] arm64 image: a CI job (`arm64`) builds it on a native arm64 runner and runs it with the three compose smoke tests.
   Never built or run on a Pi; the vision flavour and the plugin sandbox are not run on arm64 (docs/RELEASING.md).
 - [ ] Tools for the proofs on an installed node (docs/PI-OPERATIONS.md, experimental):
-  - [x] `scripts/pi_reconcile.py`: every event of a window reconciled by id (`window`, `watch`, `restarts`).
-  - [ ] Run `watch` over an unbroken 72 hours, and `restarts` on a trial node.
-  - [x] `scripts/bench_spool.py`: spool write rate and WAL size (B8).
-  - [ ] Run it on the Pi's SD card, and on an SSD.
+  - [x] `scripts/pi_reconcile.py`: every event of a window reconciled by id (`window`, `watch`, `restarts`). SQLite core only.
+  - [x] `restarts --count 10` and a reboot of a Pi, then `window`: no event lost (2026-12-28, benchmark log).
+  - [ ] Run `watch` over an unbroken 72 hours.
+  - [x] `scripts/bench_spool.py`: spool write rate and WAL size (B8). Run on the Pi's SD card (2026-12-28, benchmark log).
+  - [ ] Run it on an SSD.
 - [ ] Package hashes, image signing and pinned CI actions (ADR-0013, partly implemented):
   - [x] Hash-pinned `requirements-base.txt` / `requirements-vision.txt`, Dockerfile `--require-hashes` with a `FLAVOUR` argument; `scripts/check_hashes.py` (offline, also in ci_local.sh and ci.yml) and `tests/test_supply_chain.py`. CI's `image` job builds the base flavour from these files for amd64 and arm64; the vision flavour has not been built in CI.
   - [ ] Image signing: procedure written in docs/RELEASING.md, never executed; no image is published.
@@ -766,8 +791,7 @@
   whose retries ran out. Range delete and retention sweep now wait for locks and readers up to about 10 s in total, log a warning if the WAL is
   still in use, and go on trying in the background for about an hour while the process runs.
 - [ ] Owner: after such a warning the delete is still reported as done. Should the API answer or the audit log say that the rows are still in the WAL?
-- [ ] The same ignored result in the other callers of `_truncate_wal` (forget in `privacy_surface.py`, and the consent withdrawal in ingest in
-  `service.py`).
+- [ ] The same ignored result for a consent withdrawal in ingest (`service.py`, `_truncate_wal`). Forget now waits, as delete does.
 - [ ] Repeat `scripts/bench_delete.py` on an idle host for wall time and ingest wait. `ix_events_type_ts` and `ix_events_sensor` are prefixes of
   other indexes; dropping them would make deletes cheaper, after checking the query plans that use them (the event history's plan test names
   `ix_events_type_ts`).
@@ -1008,7 +1032,8 @@
   name it before it is shown. Zone reports expire by receipt, and a deletion records whether it took any. For operators a push of zones or a walk test is
   refused (409), and the editor stays closed, while it is not certain which zones the camera has. Hidden events no longer change a viewer's `simulated`
   count, and deleting a status report no longer removes an outage from a viewer's history.
-- [ ] A zone report cut off half way (the connection drops between its events) looks like removed zones, also to the zone editor.
+- [x] A zone report cut off half way (the connection drops between its events) looked like removed zones: the report now says
+  how many zones it has (experimental). One case is left ("Revert of zones" above).
 - [ ] A zone draft is not compared with a newer zone set of the camera when it is sent.
 - Limit: when simulated reports were deleted, a time in which the server received nothing is listed in the alert history as each real node's own silence.
 - [ ] Alerts: quiet hours that are changed while the server's clock is wrong, ahead or behind (by hours or days). A late event of earlier quiet hours can be sent, an alert
@@ -1174,8 +1199,8 @@
 - [ ] A command just below 16 KB can get too large through the list of its earlier numbers. It is then refused as too large.
 - [ ] A choice with a name that says too much ("anns-room") is reported as it is; nothing checks it but the person who writes it.
 - [ ] `pi_deploy.py add` works for a server with the usual project name only.
-- [ ] Not built: bringing a new version to the server from the dashboard (ROADMAP.md, item 3). Switching between prepared versions is built
-  (ADR-0043). Versions of a node: see ADR-0037 below.
+- [x] Owner decision (2026-12-28): a new version is brought to the server or a node by terminal; nothing is uploaded from the
+  browser. Switching between prepared versions is built (ADR-0043). Versions of a node: see ADR-0037 below.
 
 ### Read-only API tokens (2026-12-24, branch `feat/api-tokens`, experimental, ADR-0033)
 - [x] Tokens that only read, on 16 routes: `tokens.py`, `static/signin.js`, `/api/tokens`, two commands in `signalweave_api.users`. `tests/test_api_tokens.py`
@@ -1219,7 +1244,8 @@
 - [x] What a sensor had still to tell when the node stops (`last_events`) went lost at each stop, also a normal restart. It goes into the queue now, and the next run sends it.
 - [ ] Five minutes are a guess: not measured over WiFi, or with a long queue. A node with many waiting events can go back although the version is good.
 - [ ] `STATE_FORMAT` is raised by hand. No test notices that a change of the files needed it.
-- [ ] Not built: a check of anything but "an event arrived"; bringing a version to a node from the dashboard; signed versions.
+- [ ] Not built: a check of anything but "an event arrived"; signed versions. Bringing a version to a node stays with the
+  terminal (decided 2026-12-28).
 
 ### A Pi without internet (2026-12-25, branch `feat/offline-pi`, experimental, ADR-0039)
 - [x] `scripts/offline_bundle.py` (`make --nodes-only`, `check`), `pi_deploy.py --bundle`, `--wheels` with hashes and a camera. `tests/test_offline_bundle.py`,

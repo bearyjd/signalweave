@@ -21,6 +21,8 @@ class SensorAdapter(abc.ABC):
     ready = True                                # False: a quiet poll proves nothing yet (no "ok" or "recovered" for it)
     moving: bool | None = None                  # read only from an adapter with `motion = true` in its block (ADR-0046)
     def set_moving(self, moving)                # optional: told when the node moves or stands. In-process only
+    def settings_id(self) -> str | None         # optional: fingerprint(dict) of the settings that decide counts or
+                                                # levels, so that a change can be listed (experimental). In-process only
     health: AdapterHealth                       # state, last_error, consecutive_failures, events_emitted, resource
 ```
 
@@ -30,7 +32,9 @@ Rules for adapter authors:
 3. No identifiers in production event types. Identifier-class events are for the lab profile and need `provenance.synthetic=true`.
 4. RF adapters are **receive-only** and publish aggregates, not IQ, by default.
 5. Declare capabilities truthfully (`requires_hardware`).
-6. Use only the quality flags listed in [EVENT-SCHEMA.md](EVENT-SCHEMA.md#quality-flags). Any other flag
+6. `settings_id` returns `signalweave_sdk.fingerprint({...})`, a hash and never a setting. Leave out what names one
+   device (a driver string). A server older than the `settings` key refuses the whole `sensor.adapter` event.
+7. Use only the quality flags listed in [EVENT-SCHEMA.md](EVENT-SCHEMA.md#quality-flags). Any other flag
    gets the event dropped (`invalid_label`).
 
 ## Settings from the server

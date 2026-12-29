@@ -15,6 +15,7 @@
 - Python >= 3.11; `ruff` (line length 120); `pytest` under `tests/`.
 - New event types and metadata keys go in `signalweave_events/privacy.py` with a test, and in
   docs/EVENT-SCHEMA.md. Envelope changes need a new schema version and a migration.
+- An older core refuses an event with a type or metadata key it does not know: upgrade the server before the nodes.
 - Adapters implement `signalweave_sdk.SensorAdapter`; a failing adapter must never stop others, and
   `poll` must not block.
 - Timestamps are timezone-aware UTC, RFC 3339 with `Z`. Measure intervals with `seconds_since`.
@@ -39,7 +40,7 @@
   simulated and a real-marked install, one with gaps and one whose camera failed (names of kinds as arguments run only those). Plain names for new event types, bands and audit actions go in `static/names.js` (tested).
 - The CI workflow runs on GitHub (bearyjd/signalweave); its lint, test and image steps run locally with `scripts/ci_local.sh` (`PLATFORMS=amd64` skips arm64, `PLATFORMS=""` skips
   image builds, `AUDIT=1` needs network); see docs/RELEASING.md.
-- Mutation check of the W4-W11 modules: `.venv/bin/python scripts/mutants_new_modules.py [target ...]` (about 10 min for all on a busy
+- Mutation check of the modules in the script's `TARGETS`: `.venv/bin/python scripts/mutants_new_modules.py [target ...]` (about 10 min for all on a busy
   machine; `--list`, `--show KEY`, `--original-tests`). Exit 1 if a mutant survives that the script does not explain; a new module goes in
   `TARGETS`, a survivor that is behaviour gets a test (`tests/test_gaps_*.py`), one that is not goes in `EQUIVALENT` with the reason.
 - Recovery drills (temporary files, no containers): `.venv/bin/python scripts/recovery_drills.py`. Run after changing core ingest, the
@@ -64,6 +65,11 @@
   skipped. (podman, about 2 to 5 minutes each, use the ports 28101-28123; each cleans up its own `sw2h-` resources). Run them one at a time: five of them at once on one machine has tripped timing thresholds (a slow restart, a backlog of 8 against a limit of 5) that pass alone. Run after changing the broker config, transport, spool, core ingest or secrets.
 - Restart reconciliation: `RESTARTS=20 tests/two_host/edge_restart.sh` (one of the six) restarts the edge that many times and accounts for
   every event by id: spooled, what core answered, stored, rejected. The edge spool keeps core's answer in its `outcome` column.
+- Events of an installed node reconciled by id (experimental, SQLite core; run where the server's containers run):
+  `python scripts/pi_reconcile.py --host user@<pi> --node <node> --container <core container> window --hours 24` (`watch` is
+  also read-only; `restarts` restarts the node's service).
+- Spool write rate and journal size on a node's disk (synthetic events, its own directory; adds load to the node):
+  `ssh user@<pi> 'python3 -B - --release ~/.local/share/signalweave/<node>/current' < scripts/bench_spool.py`.
 - SQLite WAL-reset check of any image or Python: `python scripts/sqlite_wal_race.py [seconds]` (docs/RELEASING.md).
 - Pi hardware run (unattended, from the workstation over SSH): `python scripts/pi_overnight.py --host user@<pi>` (about 5.5 h;
   `--quick` rehearses it in about 10 min). Receive-only; records measurements to `research/overnight/<run id>/` and never edits
@@ -88,12 +94,11 @@
 - Containers verified only on amd64: rootless podman, and Docker in CI for the compose and plugin smoke tests. Delivery design is ADR-0002.
 - On Ubuntu, brokers cannot be stopped without the AppArmor override in docs/DEPLOYMENT.md.
 - research/EXISTING-PROJECTS.md: only licence and last activity are checked upstream.
-- The arm64 image has been built only in GitHub CI under QEMU (never run, never built here or on a Pi).
-- SDR (experimental): the bladeRF tried pads its stream with held sample blocks (cause unknown; by the radio's sample
-  counter the kept blocks are contiguous at 1 and 2 MSPS, with a jump shortly after each stream starts at 5 MSPS and
-  above; not checked against a known signal), and every measurement seen through SoapySDR, at 1 to 20 MSPS, was
-  flagged `overflow` (libbladeRF reports an overrun on every read of the padded stream in the metadata format that
-  SoapyBladeRF uses by default). `poll` does not wait for the radio (a worker thread reads it), but a driver call that never returns
+- The arm64 image has been built and run only in GitHub CI (natively in the `arm64` job, under QEMU in `image`), never here or on a Pi.
+- SDR (experimental): with its original FPGA image (0.14.0, firmware 2.6.0) the bladeRF tried padded its stream with held
+  sample blocks and every measurement through SoapySDR was flagged `overflow`. With a matched stack (FPGA 0.16.0, libbladeRF
+  2.6.0, rebuilt SoapyBladeRF) short checks saw neither up to 20 MSPS; 30 MSPS failed with overflow; no cold boot or
+  calibrated reference. `poll` does not wait for the radio (a worker thread reads it), but a driver call that never returns
   cannot be interrupted: the sensor turns degraded, then failed, until the call returns or the edge is restarted.
 - Stock Raspberry Pi OS has no Landlock, so isolated plugins refuse to start there with the default backend.
   `backend = "container"` (ADR-0014, experimental) is the alternative: tested on amd64 podman only, never on arm64, a Pi or a

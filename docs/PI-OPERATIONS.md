@@ -247,7 +247,8 @@ edited.
 
 `scripts/pi_reconcile.py` checks, event by event, that what a node queued is what the server holds. Run it on the
 computer that runs the server's containers, with SSH access to the Pi. `--container` is core's container (`podman ps`,
-or `--engine docker`). SQLite core only: a container whose `SW_DB_PATH` is a PostgreSQL address is refused.
+or `--engine docker`). SQLite core only: a container whose `SW_DB_PATH` is a PostgreSQL address is refused. `window` and
+`restarts` were each run on one Pi 5 (2026-12-28, [benchmark log](../research/HARDWARE-BENCHMARKS.md)).
 
 ```sh
 NODE="--host user@pi.local --node garden --container signalweave_core_1"
@@ -293,8 +294,8 @@ ssh user@pi.local 'python3 -B - --release ~/.local/share/signalweave/garden/curr
 ```
 
 It prints events a second, time per event, the largest size of the write-ahead log and of the file, the bytes written
-to the disk, and events lost. `--rate 10` offers ten events a second instead of as many as the disk takes. Not yet run
-on a Pi.
+to the disk, and events lost. `--rate 10` offers ten events a second instead of as many as the disk takes. Run once on a
+Pi 5 with an SD card (2026-12-28, [benchmark log](../research/HARDWARE-BENCHMARKS.md), B8).
 
 ## Commission the inputs (experimental)
 

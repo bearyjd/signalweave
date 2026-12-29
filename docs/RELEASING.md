@@ -1,7 +1,8 @@
 # Releasing
 
 No release has been made. The CI workflow (`.github/workflows/ci.yml`) has run on GitHub at https://github.com/bearyjd/signalweave:
-the first run on `main` passed all four jobs (dependencies, test, stack, image; 2026-12-16). This is the intended procedure.
+the first run on `main` passed all four jobs (dependencies, test, stack, image; 2026-12-16). It now also has lint, upkeep, offline,
+postgres and arm64. This is the intended procedure.
 
 1. Set `version` in `pyproject.toml` and note user-visible changes (event schema changes need a new
    schema version and a migration, see EVENT-SCHEMA.md).
@@ -148,7 +149,7 @@ uv pip compile pyproject.toml --extra mqtt --extra api --extra vision --universa
   --generate-hashes --no-header -c $D/constraints.txt -o $D/requirements-vision.txt
 python scripts/check_hashes.py     # offline: every entry hashed, versions equal constraints.txt, Dockerfile flags
 ```
-`scripts/check_hashes.py` also runs in `scripts/ci_local.sh` and the CI `test` job. CI's `image` job builds the base flavour from these files (arm64 under QEMU there, natively in the `arm64` job). 
+`scripts/check_hashes.py` also runs in `scripts/ci_local.sh` and the CI `lint` job. CI's `image` job builds the base flavour from these files (arm64 under QEMU there, natively in the `arm64` job).
 
 ### SQLite in the image
 Core and the API are two processes on one SQLite file in WAL mode. SQLite 3.7.0 to 3.51.2 has the "WAL-reset" bug
