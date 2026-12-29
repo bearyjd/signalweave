@@ -32,7 +32,7 @@ const NAMES = {
     "sensor.health": "Sensor check",
     "sensor.adapter": "Sensor description",
     "sensor.zones": "Camera zone",
-    "sensor.lines": "Camera line",
+    "sensor.lines": "Camera line or zone count",
     "sensor.view": "Camera view check",
     "sensor.option": "Choice for a sensor",
     "node.command": "Answer to a settings change",
@@ -173,6 +173,7 @@ const NAMES = {
     "token.refused": "Refused an API token",
     "token.revoked": "Revoked an API token",
     "token.used": "First use of an API token that day",
+    "metrics.used": "First use of the metrics token that day",
     "walktest.started": "Started a walk test",
     "walktest.stopped": "Stopped a walk test"
   },
@@ -354,7 +355,8 @@ const SAY = {
   "sensor.view": (m) => joined(plainName("view", m.view), stay(m.for_s).replace("stayed", "for"),
     m.learned && ({ person: "learned anew because somebody changed the camera's settings", error: "learned anew after the check had failed" }[m.learned] ?? "learned at the start")),
   "sensor.zones": (m) => `${m.polygon.length / 2} corners`,
-  "sensor.lines": (m) => (typeof m.count === "number" ? `counts at ${m.count} line${m.count === 1 ? "" : "s"}` : "where a line is"),
+  "sensor.lines": (m) => (typeof m.count === "number" ? `counts at ${m.count} line${m.count === 1 ? "" : "s"}`
+    : typeof m.zones === "number" ? `has ${m.zones} zone${m.zones === 1 ? "" : "s"}` : "where a line is"),
   "sensor.option": (m) => joined(choiceName(m), m.chosen && "in use", m.fallback && "given up"),
   "node.software": (m) => joined(m.active ? `runs ${m.active}` : "runs a version with its own name",
     m.last_switch && m.last_switch !== "none" && `last switch: ${spaced(m.last_switch)}`, m.reason && spaced(m.reason)),

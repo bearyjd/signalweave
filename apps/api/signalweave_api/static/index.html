@@ -172,7 +172,7 @@
         <p><button id="zoneedit" type="button">Edit zones and lines</button>
           <button id="walkstart" type="button">Start walk test</button></p>
         <div id="zonedraft" hidden>
-          <p class="muted">Click the map to place the corners of a zone, name it, then add it. Sending applies what you changed on the node at once.</p>
+          <p class="muted">Click the map to place the corners of a zone, or go to the map with Tab, move the pen with the arrow keys (with Shift in larger steps) and press Enter for each corner (experimental). Name the zone, then add it. Sending applies what you changed on the node at once.</p>
           <p><input id="zonename" maxlength="32" placeholder="Zone name" aria-label="Zone name">
             <button id="zoneadd" type="button">Add this zone</button> <button id="zoneundo" type="button" class="quiet">Undo corner</button></p>
           <p><select id="zonepreset" aria-label="Zone preset"></select> <button id="zonepresetplace" type="button">Place preset</button>
@@ -400,10 +400,13 @@
         <label>Ends after <select name="days"><option value="7">7 days</option><option value="30">30 days</option>
           <option value="90" selected>90 days</option><option value="365">365 days</option></select></label>
         <label><input type="checkbox" name="events"> Also single events, not only figures and states</label>
+        <label><input type="checkbox" name="limited"> Only some places</label>
+        <div id="tokenplaces" hidden><p class="muted">The tool reads only what was seen in the zones and lines that you tick, as an account that is limited to them would. It has a viewer's view, and no sensor list and no list of what needs attention. The places cannot be changed later.</p>
+          <div id="tokenplaceslist" role="group" aria-label="Places for the token, by node and camera"></div></div>
         <p class="muted">Without single events a tool reads totals, and how the sensors and the server are. With them it can copy everything its view shows, with the time of each event. With an operator's view as well, it reads who is at home and where the site is.</p>
         <label>Your password <input name="password" type="password" maxlength="256" autocomplete="current-password" required></label>
         <label class="codefield" hidden>Code from your app <input name="code" maxlength="64" autocomplete="one-time-code" autocapitalize="off" spellcheck="false"></label>
-        <button>Make the token</button>
+        <button id="tokenmake">Make the token</button>
       </form>
       <p id="tokenmsg" role="status"></p>
       <div id="tokennew" tabindex="-1" role="group" aria-label="The new token" hidden>

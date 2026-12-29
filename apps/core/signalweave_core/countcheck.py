@@ -76,7 +76,7 @@ TOTALS = {"hits", "misses", "false", "close", "not_judged", "range", "watched_s"
 # A zone that went and came back can have any shape, and in between it was not counted in.
 REDRAWN = ("zone_shape", "zone_added", "zone_not_reported")
 LINE_REDRAWN = ("line_shape", "line_added", "line_not_reported")  # turned round is a change of shape too
-CAMERA = ("software", "detector")  # another version or detector counts differently
+CAMERA = ("software", "detector", "detector_settings")  # another version or detector counts differently
 log = logging.getLogger("signalweave.core")
 
 
@@ -536,8 +536,15 @@ def _redrawn(check: dict[str, Any], records: dict[tuple[str, str], Any]) -> str 
     return None
 
 
+def _new_settings(was: dict[str, Any], new: dict[str, Any]) -> bool:
+    """Both named their detector settings, differently. A node that begins to name them has not changed them."""
+    return bool(was.get(cameras.SETTINGS) and new.get(cameras.SETTINGS)
+                and was[cameras.SETTINGS] != new[cameras.SETTINGS])
+
+
 def _other_software(check: dict[str, Any], records: dict[tuple[str, str], Any]) -> str | None:
     """When the camera first reported other software or another detector than during the check."""
     changes, _ = records.get(cameras.named(check["node"], check["sensor"]), ((), None))
     return next((change["at"] for change in changes if parse_ts(change["at"]) > parse_ts(check["started"])
-                 and any(change[key] != change["was"][key] for key in cameras.SAYS if key != "zones")), None)
+                 and (any(change[key] != change["was"][key] for key in cameras.SAYS if key != "zones")
+                      or _new_settings(change["was"], change))), None)

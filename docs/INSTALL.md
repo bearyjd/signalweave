@@ -428,6 +428,7 @@ the switch, the way back and a backup are then buttons.
 
 1. Once, on the server: `python3 scripts/server_helper.py install --updates`. It also starts the server [after a power cut](#after-a-power-cut).
 2. For each new version, on the server: `git pull`, then `python3 scripts/server_upkeep.py prepare`. The server runs on as it was.
+   A server [from a bundle](#update-from-a-bundle): bring the bundle, move the folder as shown there, then `server_upkeep.py prepare --bundle DIR`.
 3. In the dashboard, Admin, **Server**, press **Switch to**. It asks for your password, and for a code if you have a second step.
 
 A backup is made first. The dashboard is away for some minutes, the page waits for it, and the nodes keep their events. If the new version is not healthy, the
@@ -438,7 +439,7 @@ the way back is a command at the server: `server_upkeep.py rollback` with the di
 
 The backups are in `backups/`, or where `install --updates --to DIR` says. They hold personal data and all keys. The helper makes at most 8 and deletes
 none; when 8 are there, move or delete some. To end all this but the start after a reboot: `install --no-updates`.
-Not for a server [from a bundle](#update-from-a-bundle) that runs without internet, nor for PostgreSQL.
+A server [from a bundle](#update-from-a-bundle) is switched only to what `prepare --bundle` loaded (tried with a stand-in for podman only). Not for PostgreSQL.
 
 ### Back up
 
@@ -472,7 +473,7 @@ If the server went back after an [upgrade from a bundle](#update-from-a-bundle),
 ### Once in two years
 
 The server's certificate lasts 825 days, and the dashboard warns before it ends:
-`python3 scripts/signalweave_init.py --reissue-certs`. The CA certificate stays the same, so the Pis and browsers need nothing.
+`python3 scripts/signalweave_init.py --reissue-certs`. The CA certificate stays the same, and the new certificates keep the names the old ones have, so the Pis and browsers need nothing.
 
 ## 7. When something is wrong
 
@@ -730,6 +731,10 @@ An older bundle is refused, and so is one whose source does not have the version
 A server that was installed with internet can be updated in this way too, if its version is in the history of the bundle. From then on it downloads nothing without being asked.
 If that upgrade fails, or you go back later, the server has the broker and the settings of before again, and with them the right to download. The folder can name a newer broker than the one that then runs:
 the message says so, with the `git checkout` to do before you use the setup command. The bundle of the version that already runs changes nothing on such a server; the command says so.
+
+**With the switch in the dashboard** (experimental, tried with a stand-in for podman only; needs [the helper](#update-the-server-from-the-dashboard)): in place of
+the third and fourth line, `python3 scripts/server_upkeep.py prepare --bundle ~/signalweave-<new version>`. It checks the bundle, loads the images and leaves the server
+running as it is. Then press **Switch to** under Admin, Server. The bundle itself is not read again. Bringing it and moving the folder still need a terminal.
 
 If such a server was stopped after the folder was moved, the upgrade asks for a start first, and the folder names a broker that is not here yet. The message has the commands: the folder back, the start, the folder forward again.
 

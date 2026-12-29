@@ -337,6 +337,9 @@ slow link turned into late data and missed polls.
 limit and its erasure of delivered content; the 15 s keepalive and the 15 to 30 s it takes to notice a dead link;
 QoS 1; the broker configuration; core; the rate limit per node (core still defers what exceeds it, and the edge still
 retries). Arrival order was never guaranteed, because retries already reorder events, and nothing in core depends on it.
+(Amended 2026-12-28: the spool offers rows that were never published first, then those tried longest ago, so rows that
+core keeps deferring do not stand in front of newer ones; an event deferred for its timestamp costs no rate token. A
+withdrawal notice and a repeated command answer are sent again even when their id is finished in the spool.)
 
 **Consequences.**
 - On a link with a 600 ms round trip the edge can deliver up to a window per round trip instead of one event.
@@ -793,11 +796,13 @@ Home Assistant): not done. Instead the camera adapter, when `preview_path` is se
 frame, `<preview_path>.tracks.json`, replaced atomically with each frame, mode 0640, removed when the camera closes or is
 switched off (the same opt-in and lifetime as the frame). It holds only numbers and a class from a closed list:
 (1) the boxes of the latest frame's detections (`person|vehicle|animal|package|motion`, four numbers in 0..1; a box that
-touches a privacy mask is left out; at most 50); (2) three 16x12 grids of counts for tracks that were confirmed:
+touches a privacy mask or a masked zone (`masked_zones`) is left out; at most 50); (2) three 16x12 grids of counts for tracks that were confirmed:
 where they started, where they stopped, and seconds spent standing still. No id, category, colour, time of day, path or
 image. Counts are kept in hourly buckets in the adapter's memory for at most 72 hours and are lost on restart; cells under a
 mask count nothing. Ages use the clock passed to the adapter (`seconds_since`): a step back starts a new bucket, a long
-gap drops the old ones.
+gap drops the old ones. A grid cell that a privacy mask or a masked zone touches counts nothing, and loses what it
+holds if the zones change so that it is touched; so no suggestion is made from activity there. A camera that is not told
+which zones are masked (an isolated plugin) counts nothing and writes no box.
 
 **What the server does.** Both routes (`GET /api/preview/detections`, `GET /api/zones/suggestions`, operators) sit
 behind the same guard as `/api/preview`: no fresh frame, no answer. The file is untrusted input: size limit, strict
@@ -1246,7 +1251,7 @@ dashboard's export begins with the coverage rows unless a person unticks the box
    | | `off` | Switched off |
    | | `restarted` | From the last report to the first of a new run, up to 15 minutes. Longer is `silent`. The edge marks only the first healthy report as `started`, so a fault counts as the first report of a run if the report that ends it is marked |
    | | `silent` | Over 15 minutes between two reports, or before the first stored report of an expected camera. A node delivers in order (`apps/edge/signalweave_edge/spool.py:386`), so once a later report is here, nothing is normally still to come |
-   | | `motion_only` | For vehicle counts: the camera could not tell a vehicle |
+   | | `motion_only` | For vehicles: the camera could not tell a vehicle. For people, animals and packages alone: it could not, and had sent none of these under the same software |
    | `unknown` | `not_heard` | Nothing more since the last report. The node may be holding it back |
    | | `expired` | From before the time from which both the reports and the counted types are still stored |
    | | `deleted` | An admin deleted or forgot data of that time |
@@ -1386,7 +1391,7 @@ A viewer's zones are those that the cameras of the figure show them now (`Covera
 
 **What it cannot say.**
 - That the picture was usable: a covered or moved camera reads as watched, with a note beside it if its checks are on (ADR-0035), and so does a frozen one unless its check is on (ADR-0032).
-- That a detector's model, threshold or frame rate changed: the node does not report them, and a new metadata key would make an older core refuse the whole description (`packages/event-schema/signalweave_events/privacy.py:197-199`).
+- That the settings of a node's detector or radio changed before the node named them, or on a node that does not. Since this was built (experimental), `sensor.adapter` carries `settings`, a hash of them: a camera's change is recorded with its setup, a radio's is read from the descriptions that are still stored, so it ends with their retention (7 days). The switch of a moving node to other radio settings is not listed (those readings are marked `moving`), and `/api/rf/baseline` compares across a change without saying so. A server older than the key refuses a newer node's whole description, so the server is upgraded first.
 - That a clock was wrong by less than 5 minutes; that it was set wrong in the middle of a run that began live; or that a node booted offline with a clock that was less than 15 minutes behind.
 - Which hours lost events belong to.
 - That two installs share a node id: the reports of one hide the death of the other. The needs-attention list shows that conflict while it lasts (ADR-0016), and the counts of both are mixed anyway.
@@ -1404,13 +1409,15 @@ A viewer's zones are those that the cameras of the figure show them now (`Covera
 - That an event was deleted after a backup, if it was stamped before the backup but arrived after it: once the backup is restored, that time still reads as watched.
 - What was stored before a sweep under a shorter "long" retention, once that setting is long again: the sweep's record does not say whether a fault was among what it took, so that time reads as `expired`.
 - A clock that is wrong for days while single reports seem to come live is judged by the reports of about five days around the period, not by all that are stored. So an hour that was sent late, after such a clock was put right, can read as "not known" when it is asked for alone, and as watched in a longer period. If no report at all came live, all of that camera's reports are read, as for the longest period.
-- A message that was sent (ADR-0028) is not corrected when a backlog arrives, and says nothing of a changed zone or setting. `/api/events` and `/api/presence` answer with a bare list, which has no room for the object.
+- A message that was sent (ADR-0028) is not corrected when a backlog arrives, and says nothing of a changed zone or setting. `/api/events` and `/api/presence` answer with a bare list, which has no room for the object (see the additions below).
 
 **Added 2026-12-28** (experimental, made-up data only). Where a figure had no room for the whole object, it got one word of it:
 - Home Assistant: `vehicles_present` is unknown, not 0, unless the cameras are watching now (the newest stretch of the last 15 minutes: a fault earlier in them does not count). A number above 0 is sent as it is, as the dashboard shows it.
 - Walk test: a zone not seen says when the camera was not watching, or is not known to have been, for part of the walk.
 - `/api/presence`: each item has `watching`, the sensor's state now. The card says "not known now (last: ...)" otherwise.
 - `/api/unrecognized`: `coverage` of the presence sensors on record (a stored `presence.` event, or `sensor.adapter` saying `presence`), `no_answer` naming those with no stored answer about unrecognized devices, and a stretch ends at a time in which its sensor was not watching. Watched means that the sensor reported, not that it looked for unrecognized devices or could see every device. A sensor of which neither is stored any more is not listed, and one whose `report_unrecognized` was switched off cannot be told from a quiet one.
+- Only when asked for (`coverage=`), so that what the dashboard polls costs no more: `/api/events?coverage=header` sends `X-SignalWeave-Coverage: <state>; since=...; watched_s=...; length_s=...`, from the oldest event that `limit` selected (with none, 24 hours ago) to now, and none for a `type` or `prefix` of a kind that coverage is not told of, or if the oldest is stamped ahead of the server's clock. `/api/first-run?coverage=state` adds `coverage_24h`, and `/api/history/choices?coverage=state` adds `coverage`, each with `state`, `watched_s` and `length_s`. Each goes by what the account may read, as `/api/history` does.
+- `/metrics`: `signalweave_radio_coverage_seconds` and `signalweave_camera_setup_changes`, without names or other labels than the state. The radio metric takes only sensors known to send radio readings, unlike `/api/rf`, which also lists one of which nothing tells what it sends.
 - `/api/timeline`: `coverage` with the changes and, of every node with a row, the losses; `changed` cells for cameras, zones and lines.
 - Report: the last column `node_losses`, empty for a viewer. Lost events have no time, so it marks every row whose period began before core was last told of that kind of loss (lost events and a damaged store each have their own time), for as long as the loss is shown (7 days). The number is the total still shown.
 - Alerts: the history lists the changes; a banner of something that cameras see has `changes`, the kinds that fall in its cooldown, for a viewer only that a camera came or went.
@@ -1657,6 +1664,13 @@ the extra keys in `remote.json`.
    and then records, and a record that failed is made at a later look (`Tokens.tell`), however late.
 8. *New tables only.* With one more column in `users` the released version could not change a password, and its snapshot tool would refuse the file. Copies
    leave tokens out, as they do sessions: a restored copy must not bring back a revoked one.
+9. *A viewer's token can be limited to places* (experimental), chosen when it is made, among those that viewers are shown then, and never changed. They are
+   its own, not an account's. It reads what both a token and a limited account read (ADR-0041 9): `/api/events`, the history and its choices, `/api/range`,
+   the summary, digest, progress card, report and the alert history, with the same single-event and time-zone rules as any token. `reads` answers 403 on every
+   route that is not opened to limited accounts, and `require` 401 as before. `/api/alerts`, `/api/me` and `/api/first-run` take no token at all.
+   *No change may widen such a token:* its places are a new table, `token_places`, and the stored hash is SHA-256 of `limited:` and the secret. A version
+   without the table compares the plain hash and answers "not valid", as does this one if the rows are gone; a plain token that has got rows answers so too.
+   The mark has a character that a secret cannot have. As for accounts, this guards against ignorance and damage, not against a person who has the file.
 
 **Rejected.** A list of forbidden routes: a new one would be open. JWT: cannot be revoked without a list, and then has no advantage. Tokens for every user:
 nobody asked, and nobody would look at the list. A token that never ends.
@@ -1667,7 +1681,9 @@ past arrivals, and after a single visit how long it stayed; they are live, so a 
 began to be dark or blocked. Only the site's
 time zone is given without single events, and the last days begin on its hour: hours that begin at other minutes, or a period that moves by
 the second, would narrow that down. If less is kept than the days asked for (90 as delivered), the figures begin where the data does, and
-that moves by the second. The address in the log can be a gateway's. Revoking on the command line is not audited.
+that moves by the second. The address in the log can be a gateway's. Revoking on the command line is audited as done by a command on the server; a
+record that could not be written is made by the API at a later look. The fixed metrics token is no token of this kind: it does not end and is not revoked
+here, only its first use from an address each day is recorded (`metrics.used`, at most 5 addresses), beside the answer.
 
 **Cost of reversing.** Low: drop the module, the card and the two tables. Tools that use tokens then stop.
 
@@ -2351,7 +2367,7 @@ documentation says that a tmpfs hides what the image has in that folder, and not
 
 ### ADR-0041: An account can be limited to places, and every route is shut to it unless it is opened
 
-**Accepted** (2026-12-25), built except for tokens by place, experimental: `signalweave_api/places.py`, `Places` in core's `service.py`, `static/accounts.js`. Open are Overview, Activity (with the report), History and the saved alerts, read-only.
+**Accepted** (2026-12-25), built, experimental (tokens by place: ADR-0033 point 9): `signalweave_api/places.py`, `Places` in core's `service.py`, `static/accounts.js`. Open are Overview, Activity (with the report), History and the saved alerts, read-only.
 
 **Context.** Every viewer sees every zone that is not masked. A guest or a helper should see the gate and nothing else, "on every route and in every export".
 The filter for viewers is not enough for that: it lets pass what names no zone (radio, GPS, weather, health), and the coverage names every camera. Tried with two installs that differ only in
@@ -2392,7 +2408,7 @@ what was not given, 16 of 18 viewer requests gave different answers with only th
    Which name is drawn again is found in the page, against a list that it asks for when it opens the editor and again when it sends. The server does not refuse such a change, so another program that sends one is not warned. Only admins can send one, so operators are told nothing.
 
 9. *What is open*, each with `allowed` before anything is counted, never a filter over a finished answer: `/api/events`, `/api/history`, `/history/choices`, `/api/summary`, `/api/digest`, `/api/progress`,
-   `/api/first-run`, `/api/report`, `/api/me`, `/api/range`, `/api/alerts`, `/api/alerts/history` and the account's own sign-in. Everything else is refused: sensors and their timeline, the list of problems, changing or sending alerts, radio, `/api/privacy`, tokens, and all that operators and admins have.
+   `/api/first-run`, `/api/report`, `/api/me`, `/api/range`, `/api/alerts`, `/api/alerts/history` and the account's own sign-in. Everything else is refused: sensors and their timeline, the list of problems, changing or sending alerts, radio, `/api/privacy`, the list and making of tokens, and all that operators and admins have.
    - Totals are of the places. In the report the row `site` is that total, and `figures` says `places`. The page calls it "all your places".
    - Visits are missed only by a camera of which the account has a zone. One of which it has only a line counts for that line alone.
      This goes by time: while all that was given of a camera were lines, it can miss no visit and is not in the total, and while nothing given was a zone, the total is not known and never 0. So the total says at any time what follows from the zones alone, whatever period is asked for. In an hour of the digest of which only a part is known to be watched, the number stays and is marked `incomplete`, also when it is 0; it is left out only if nothing of the hour is known to be watched.
@@ -2424,7 +2440,7 @@ what was not given, 16 of 18 viewer requests gave different answers with only th
 | 4 | Limited people cannot sign in while an older version runs | yes; otherwise they would see everything |
 | 5 | No weather, radio or list of problems for them | yes: they are about the site, not about a place |
 | 6 | Start with the History only | done: Overview, Activity and the report followed |
-| 7 | Alerts and API tokens by place | the alerts in the dashboard are built, read only; tokens and sent alerts when somebody asks |
+| 7 | Alerts and API tokens by place | the alerts in the dashboard are built, read only, and tokens (ADR-0033 point 9); sent alerts when somebody asks |
 | 8 | "Site" | one server is one site. Two groups that must not know of each other get two servers |
 
 **Rejected.** *A new role word in `users`:* the older snapshot tool refuses such a file, so a rollback would put the older accounts back, without the limit. *Hiding in the page only. Rights to a whole
@@ -2523,6 +2539,11 @@ the container that listens to the network must not have it.
    `server_upkeep.py prepare` built here), `back` (from the last upgrade that was asked for there, for 7 days). `prepare` is typed at the server. It notes the image's id, the
    id of the version it is for, and checksums of the compose file, the broker's and edge's settings, the scripts and the settings file. If any of
    it is different later, the helper refuses. It builds nothing, downloads nothing and deletes nothing.
+   *A server from a bundle* (added 2026-12-28, experimental, tested with a stand-in for podman only): `prepare --bundle DIR` checks the bundle as
+   `upgrade --bundle` does, loads its two images, gives the running broker a local name for the way back and notes the new broker's name and id.
+   The switch reads no bundle: it takes that note, looks again at both images, the folder, the settings and the version that runs, and writes
+   `SW_IMAGE`, `SW_BROKER_IMAGE` and `SW_PULL=never`. `after` in the note is the checksum of the settings as the switch leaves them, so that the
+   way back is still offered. The browser brings no code: the bundle is carried to the server and prepared in a terminal.
 5. *Two records in core's settings are the whole exchange*: `server_request`, one at a time, and `server_helper`, what the page shows. The helper reads and
    writes them every 15 seconds with `podman exec` and a fixed script. No new table: the schema stays, there is no list to fill, and the record that is kept is the
    audit log (`server.request` from the API with the actor, `server.result` from the helper).
@@ -2547,7 +2568,7 @@ removes the edge, core and the dashboard and makes the edge first; `run` makes a
 through an upgrade. A table of requests, as the plan had it: an upgrade of the schema for one row. Letting the dashboard name an image: any image on the machine would do. Fetching versions: that needs a signing
 key and a source.
 
-**Limits.** SQLite only. A podman-compose that goes on after its command was killed is not waited for. An edge that lost its power several times in 30 minutes waits some minutes before it starts, by its own rule. A server that was installed from a bundle and still runs without internet cannot `prepare`. What is stopped less than about a minute before a reboot is started again. A checkout
+**Limits.** SQLite only. A podman-compose that goes on after its command was killed is not waited for. An edge that lost its power several times in 30 minutes waits some minutes before it starts, by its own rule. A server that was installed from a bundle and still runs without internet prepares only from a bundle (`--bundle`). What is stopped less than about a minute before a reboot is started again. A checkout
 of a version without this script ends the unit's work until another checkout. Whoever controls core's database can have the one prepared version started, the way back taken, and a backup made, within those limits:
 some minutes without a dashboard each hour. The checksums tell a change, not who made it.
 

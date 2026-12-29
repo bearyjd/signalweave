@@ -13,7 +13,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from signalweave_events import format_ts, parse_ts
 
-from .metrics import dwell_durations
+from .metrics import dwell_durations, first_entries
 from .progress import DETECTOR_COMMAND
 from .spans import (
     HOUR,
@@ -148,7 +148,8 @@ def build_digest(events: list[Ev], tz: tzinfo, *, now: datetime, site: Sequence[
         if bad:
             gaps.append({"node_id": node, "sensor_id": sensor, "incomplete_hours": bad,
                          "minutes": round(sum((b - a).total_seconds() for a, b in mine.clipped(start, end)) / 60)})
-    arrivals = sum(h["count"] for h in report)
+    # not the sum of the hours: a visit that enters another zone in a later hour is in both of those
+    arrivals = sum(start <= t.astimezone(timezone.utc) < end for t in first_entries(events, tz))
     watched_hours = sum(t.some > timedelta(0) for t in over(site, each_hour).values())
     unusual = [h for h in report if h["status"].startswith("unusual")]
     high = sum(h["status"] == "unusual_high" for h in unusual)

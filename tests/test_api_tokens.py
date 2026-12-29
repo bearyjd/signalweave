@@ -1,6 +1,7 @@
 """API tokens (ADR-0033): what one may read, that it can do nothing else, when it ends, and what is kept of it."""
 import contextlib
 import csv
+import hashlib
 import io
 import json
 import logging
@@ -27,7 +28,7 @@ from fastapi.testclient import TestClient
 from signalweave_api import tokens as tokens_module
 from signalweave_api import users
 from signalweave_api.app import create_app
-from signalweave_api.auth import AuthStore
+from signalweave_api.auth import EVERYWHERE, AuthStore
 from signalweave_api.tokens import ADDRESSES, KEPT_S, MAX_LIVE, PER_MINUTE, Refused, Tokens
 from signalweave_core import CoreService, cameras
 from signalweave_events import format_ts, parse_ts
@@ -40,6 +41,10 @@ FIGURES = {"/api/summary", "/api/digest", "/api/progress", "/api/report", "/api/
 OPERATORS = {"/api/nodes", "/api/storage", "/api/rf/baseline"}
 EVENTS = {"/api/events", "/api/history", "/api/history/choices", "/api/alerts/history", "/api/rf"}
 TOKEN_READS = FIGURES | OPERATORS | EVENTS
+# of those, what a token that is limited to places reads too: the routes a limited account has (ADR-0041)
+PLACE_READS = {"/api/summary", "/api/digest", "/api/progress", "/api/report", "/api/range", "/api/events",
+               "/api/history", "/api/history/choices", "/api/alerts/history"}
+DRIVE = [{"node_id": "pi", "sensor_id": "a-cam", "places": ["Drive"]}]
 PUBLIC = {("GET", "/"): 200, ("GET", "/api/health"): 200, ("GET", "/metrics"): 404}  # as for anybody
 CORE_TABLES = ("events", "settings", "node_commands", "node_command_meta", "presence_withdrawals", "attention_ignored",
                "attention_maintenance", "attention_forgotten", "rollup_weather")
@@ -143,10 +148,11 @@ def calls_of(site, path):
 
 
 @pytest.mark.parametrize("cookie", [False, True])
-def test_every_route_but_the_short_list_refuses_the_strongest_token(site, cookie):
+@pytest.mark.parametrize("limited", [False, True])
+def test_every_route_but_the_short_list_refuses_the_strongest_token(site, cookie, limited):
     """Also one that is added later by somebody who does not think of tokens."""
     admin = site.client("admin")
-    token = make(admin, view="operator", events=True).token
+    token = make(admin, events=True, **({"places": DRIVE} if limited else {"view": "operator"})).token
     signed_in = calls_of(site, "/api/me")[0]
     site.app.get("/api/later")(lambda who=Depends(signed_in): "secret")
     client = admin if cookie else new(site)
@@ -155,6 +161,9 @@ def test_every_route_but_the_short_list_refuses_the_strongest_token(site, cookie
     assert ("GET", "/api/later") in got and ("DELETE", "/api/countchecks/{check_id}") in got and len(got) > 70
     for (method, path), r in got.items():
         want = 200 if method == "GET" and path in TOKEN_READS else PUBLIC.get((method, path), 401)
+        if limited and want == 200 and path in TOKEN_READS - PLACE_READS:
+            want = 403
+            assert "only the places it was given" in r.json()["detail"] or path in OPERATORS, (path, r.text)
         assert r.status_code == want, (method, path, r.status_code, r.text[:200])
         assert "set-cookie" not in r.headers, (method, path)
     if cookie:  # the session itself was not touched
@@ -287,12 +296,17 @@ def busy(site):
     return site
 
 
-@pytest.mark.parametrize("view", ["viewer", "operator"])
+def chosen(view):
+    """What a token is made with: "places" is a viewer's token that is limited to the zone of the camera."""
+    return {"places": DRIVE} if view == "places" else {"view": view}
+
+
+@pytest.mark.parametrize("view", ["viewer", "operator", "places"])
 def test_no_answer_to_a_token_without_events_has_one_or_its_time(busy, view):
     """Whatever route it is: also one that is added to the list later."""
     admin, found, answered = busy.client("admin"), {}, set()
     for events in (False, True):
-        tool = reader(busy, make(admin, f"{events}", view=view, events=events).token)
+        tool = reader(busy, make(admin, f"{events}", events=events, **chosen(view)).token)
         for path in sorted(TOKEN_READS):
             r = tool.get(url(busy, path))
             if r.status_code == 200:
@@ -302,18 +316,19 @@ def test_no_answer_to_a_token_without_events_has_one_or_its_time(busy, view):
                 if hits:
                     found[path, events] = hits
     assert {path for path, events in found if not events} == set(), found
-    assert {path for path, events in answered if not events} == FIGURES | (OPERATORS if view == "operator" else set())
+    figures = FIGURES & PLACE_READS if view == "places" else FIGURES | (OPERATORS if view == "operator" else set())
+    assert {path for path, events in answered if not events} == figures
     # or the lines above show nothing
-    assert {path for path, _ in found} >= {"/api/events", "/api/history", "/api/alerts/history", "/api/rf",
-                                           "/api/sensors"}
+    telling = {"/api/events", "/api/history", "/api/alerts/history"}
+    assert {path for path, _ in found} >= telling | (set() if view == "places" else {"/api/rf", "/api/sensors"})
 
 
-@pytest.mark.parametrize("view", ["viewer", "operator"])
+@pytest.mark.parametrize("view", ["viewer", "operator", "places"])
 @pytest.mark.parametrize("kind", ["presence.enrolled_device", "contact.state", "gps.fix", "rf.band_power",
                                   "rf.spectrum", "rf.sweep"])
 def test_a_token_without_events_cannot_tell_that_one_came(busy, monkeypatch, kind, view):
     """However often it asks: nothing it reads changes, so nor does it learn when somebody comes home."""
-    token = make(busy.client("admin"), view=view).token
+    token = make(busy.client("admin"), **chosen(view)).token
     stop_clock(monkeypatch, busy.now + timedelta(seconds=1))
 
     def answers():
@@ -600,11 +615,11 @@ def test_the_card_keeps_a_new_token_while_another_is_revoked(protocol):
     done = subprocess.run(["node", "-e", """
 const assert = require("node:assert/strict");
 const part = () => ({ textContent: "", hidden: true, focus() {}, reset() {}, querySelector: () => ({}),
-  replaceChildren() { this.textContent = ""; } });
+  replaceChildren() { this.textContent = ""; }, elements: { limited: {}, view: {} } });
 const parts = {}, $ = (s) => parts[s] ??= part();
 let answer;
 class SignedOut extends Error {}
-const api = async () => { if (answer instanceof Error) throw answer; return answer; };
+let api = async () => { if (answer instanceof Error) throw answer; return answer; };
 const table = () => {}, confirm = () => true, addEventListener = () => {}, tab = "Admin", shown = 1;
 const location = { protocol: PROTOCOL, origin: `${PROTOCOL}//sw` };
 """.replace("PROTOCOL", json.dumps(protocol)) + SIGNIN.read_text().replace('"use strict";', "") + """
@@ -613,9 +628,15 @@ const location = { protocol: PROTOCOL, origin: `${PROTOCOL}//sw` };
   answer = { id: "new", token: "swr_new" };
   const field = { value: "x" };
   loadTokens = async () => {};
-  const target = { name: field, view: field, days: field, events: {}, password: field, code: field,
-    querySelector: () => ({}) };
+  const target = { name: field, view: field, days: field, events: {}, limited: {}, password: field, code: field };
+  globalThis.bySensor = (places) => places;
+  const sent = [], real = api;
+  api = async (path, o) => { sent.push(JSON.parse(o.body)); return real(); };
+  const ticked = { ...target, limited: { checked: true }, reset() {} };
+  await $("#tokenform").onsubmit({ preventDefault() {}, target: ticked });
   await $("#tokenform").onsubmit({ preventDefault() {}, target: { ...target, reset() {} } });
+  assert.deepEqual(sent.map((b) => b.places), [[], undefined], "with the box ticked the key is sent, also while empty");
+  api = real;
   assert.equal($("#tokentext").textContent, "swr_new");
   assert.equal($("#tokencurl").textContent.includes("--cacert ca.crt "), location.protocol === "https:");
   answer = { revoked: true, recorded: false };
@@ -637,6 +658,164 @@ const location = { protocol: PROTOCOL, origin: `${PROTOCOL}//sw` };
 })().catch((e) => { console.error(e); process.exit(1); });
 """], capture_output=True, text=True, timeout=15)
     assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="requires Node")
+def test_the_card_sends_the_places_that_are_ticked(tmp_path):
+    """The script of the picker with a stand-in for the page; the body is what `POST /api/tokens` takes (DRIVE)."""
+    accounts = SIGNIN.with_name("accounts.js").read_text()
+
+    def part(first, after):
+        at = accounts.index(first)
+        return accounts[at:accounts.index(after, at)]
+    script = tmp_path / "picker.js"
+    script.write_text("""
+const assert = require("node:assert/strict");
+const made = [];
+const el = (tag) => { const n = { tag, children: [], textContent: "", hidden: false, setAttribute() {},
+  append(...c) { this.children.push(...c); }, replaceChildren() { this.children = []; this.textContent = ""; },
+  querySelector: () => ({}), focus() {}, reset() {}, elements: { limited: {}, view: {} } }; made.push(n); return n; };
+const parts = {}, $ = (s) => parts[s] ??= el(s);
+class SignedOut extends Error {}
+const sent = [];
+const api = async (path, o) => {
+  const given = (place) => ({ node_id: "pi", sensor_id: "a-cam", place });
+  if (path === "/api/accounts/places") return { places: ["Drive", "Gate"].map(given) };
+  if (o) sent.push(JSON.parse(o.body));
+  return { id: "new", token: "swr_new", tokens: [] };
+};
+const table = () => {}, addEventListener = () => {}, tab = "Admin", shown = 1;
+const location = { protocol: "http:", origin: "http://sw" };
+""" + accounts[:accounts.index("function placesChange(")] + part("function bySensor(", "\n}\n") + "\n}\n"
+        + part("function cameraPlaces(", "function placesPicked(")
+        + SIGNIN.read_text().replace('"use strict";', "") + """
+(async () => {
+  setUpTokens();
+  const form = $("#tokenform"), f = form.elements, field = () => ({ value: "x" });
+  Object.assign(f, { name: field(), view: field(), days: field(), events: {}, password: field(), code: field() });
+  const tick = async () => { made.length = 0; f.limited.checked = true; await pickTokenPlaces();
+    return made.filter((n) => n.tag === "input"); };
+  const send = () => form.onsubmit({ preventDefault() {}, target: { ...f, reset() {} } });
+  let boxes = await tick();
+  assert.equal(boxes.length, 2);
+  assert.deepEqual([f.view.value, f.view.disabled], ["viewer", true]);
+  boxes[0].checked = true; boxes[0].onchange();
+  boxes[1].checked = true; boxes[1].onchange();
+  boxes[1].checked = false; boxes[1].onchange();
+  await send();
+  assert.deepEqual(sent.at(-1).places, DRIVE);
+  assert.equal(sent.at(-1).view, "viewer");
+  boxes = await tick();  // ticked again: nothing is left of what was ticked before
+  await send();
+  assert.deepEqual(sent.at(-1).places, []);
+})().catch((e) => { console.error(e); process.exit(1); });
+""".replace("DRIVE", json.dumps(DRIVE)))
+    done = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=15)
+    assert done.returncode == 0, done.stderr
+
+
+# -- limited to places ------------------------------------------------------------------------------------------
+def test_a_limited_token_is_made_listed_and_recorded(site):
+    admin = site.client("admin")
+    made = make(admin, places=DRIVE, events=True)
+    given = [{"node_id": "pi", "sensor_id": "a-cam", "place": "Drive"}]
+    assert made.places == given
+    assert admin.get("/api/tokens").json()["tokens"][0]["places"] == given
+    assert audited(site, "token.created")[-1][1]["places"] == ["pi/a-cam/Drive"]
+    events = reader(site, made.token).get("/api/events?limit=1000").json()
+    assert events and {e["zone"] for e in events} == {"Drive"}
+    whole_secret = make(admin, "whole").token
+    listed = {t["name"]: t for t in admin.get("/api/tokens").json()["tokens"]}
+    assert "places" not in listed["whole"]
+    # sealed: a version without the table looks for the SHA-256 of the secret, and must not find the limited one
+    with closing(sqlite3.connect(site.auth)) as db:
+        hashes = dict(db.execute("SELECT name, hash FROM tokens").fetchall())
+    for name, token, plain in (("tool", made.token, False), ("whole", whole_secret, True)):
+        assert (hashes[name] == hashlib.sha256(token.split("_", 2)[2].encode()).hexdigest()) is plain, name
+
+
+@pytest.mark.parametrize("body, expect", [
+    ({"places": []}, 422), ({"places": None}, 422), ({"places": {}}, 422), ({"places": "Drive"}, 422),
+    ({"places": [{"node_id": "pi", "sensor_id": "a-cam", "places": []}]}, 422),
+    ({"places": DRIVE, "view": "operator"}, 422),
+    ({"places": [{"node_id": "pi", "sensor_id": "a-cam", "places": ["Den"]}]}, 409),  # masked now
+    ({"places": [{"node_id": "pi", "sensor_id": "a-cam", "places": ["Drive", "Attic"]}]}, 409)])
+def test_what_cannot_be_given_makes_no_token_at_all(site, body, expect):
+    admin = site.client("admin")
+    make(admin, expect=expect, **body)
+    assert admin.get("/api/tokens").json()["tokens"] == []
+    assert audited(site, "token.created") == []
+
+
+def test_tokens_refuses_places_for_an_operator_and_an_empty_list(site):
+    """Also whoever calls it other than the route."""
+    for view, places in (("operator", {("pi", "a-cam", "Drive")}), ("viewer", set())):
+        with pytest.raises(Refused):
+            site.tokens.make("t", view, False, 7, site.tokens.maker("admin"), lambda _: None, places=places)
+    assert stored(site, "tokens") == [] == stored(site, "token_places")
+
+
+@pytest.mark.parametrize("change", [
+    "DELETE FROM token_places", "UPDATE tokens SET view='operator'",
+    "INSERT INTO token_places SELECT id, 'pi', 'a-cam', 'Den' FROM tokens WHERE name='whole'"])
+def test_a_file_that_was_changed_never_makes_a_token_see_more(site, change):
+    admin = site.client("admin")
+    limited, whole = make(admin, "limited", places=DRIVE).token, make(admin, "whole").token
+    with closing(sqlite3.connect(site.auth)) as db, db:
+        db.execute(change)
+    r = reader(site, whole if change.startswith("INSERT") else limited).get("/api/summary")
+    assert (r.status_code, r.json()) == NOT_VALID
+
+
+@pytest.mark.parametrize("how", ["account", "age"])
+def test_the_places_of_a_token_go_with_it(site, clock, how):
+    admin = site.client("admin")
+    make(admin, places=DRIVE, days=7)
+    assert len(stored(site, "token_places")) == 1
+    if how == "account":
+        AuthStore(site.auth).delete_user("admin")
+    else:
+        clock.now += 7 * 86400 + KEPT_S + 1
+        site.tokens.tidy()
+        site.tokens.tidy()
+    assert stored(site, "tokens") == [] == stored(site, "token_places")
+
+
+def test_a_copy_has_no_places_of_tokens(site, tmp_path, snapshot_tool):
+    make(site.client("admin"), places=DRIVE)
+    snapshot_tool.snapshot(Path(site.auth), tmp_path / "copy.db", accounts=True)
+    with closing(sqlite3.connect(tmp_path / "copy.db")) as db:
+        assert db.execute("SELECT count(*) FROM token_places").fetchone() == (0,)
+
+
+BEFORE_PLACES = "7c14a29"  # the last commit whose tokens could not be limited
+
+
+def test_a_version_from_before_the_places_refuses_a_limited_token(site, tmp_path):
+    """Else a rollback would turn it into one that reads all that a viewer reads."""
+    if subprocess.run(["git", "cat-file", "-e", f"{BEFORE_PLACES}^{{commit}}"], cwd=ROOT,
+                      capture_output=True).returncode:
+        pytest.skip("needs the history of the repository")
+    admin = site.client("admin")
+    limited, whole = make(admin, "limited", places=DRIVE).token, make(admin, "whole").token
+    tree = subprocess.run(["git", "archive", BEFORE_PLACES, "apps", "packages"], cwd=ROOT, check=True,
+                          capture_output=True).stdout
+    subprocess.run(["tar", "-x", "-C", str(tmp_path)], input=tree, check=True)
+    path = os.pathsep.join(str(tmp_path / p) for p in ("apps/api", "apps/core", "packages/analytics",
+                                                       "packages/event-schema", "packages/plugin-sdk"))
+    done = subprocess.run([sys.executable, "-c", """
+import sys
+from signalweave_api import tokens
+from signalweave_api.auth import AuthStore
+print(tokens.__file__)
+for secret in sys.argv[2:]:
+    good, why = tokens.Tokens(AuthStore(sys.argv[1])).check("Bearer " + secret)
+    print(why["reason"] if good is None else "reads")
+""", site.auth, limited, whole], cwd=tmp_path, env={**os.environ, "PYTHONPATH": path}, capture_output=True,
+                          text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    where, *said = done.stdout.split()
+    assert where.startswith(str(tmp_path)) and said == ["unknown", "reads"]
 
 
 # -- when it ends --------------------------------------------------------------------------------------------------
@@ -803,6 +982,32 @@ def test_the_token_of_the_metrics_and_these_open_nothing_of_each_other(tmp_path)
     assert reader(s, "m-token").get("/metrics").status_code == 200
     assert {reader(s, "m-token").get(url(s, p)).status_code for p in TOKEN_READS} == {401}
     s.core.close()
+
+
+BY_COMMAND = {"by": "a command on the server"}
+
+
+def test_use_of_the_metrics_token_is_recorded_once_a_day_for_each_address(site):
+    site.app = create_app(site.db, site.auth, secure_cookie=False, metrics_token="m-token")
+    for ip in ["192.0.2.1"] * 3 + [f"192.0.2.{n}" for n in range(2, 12)]:
+        assert reader(site, "m-token", ip).get("/metrics").status_code == 200
+        recorded()
+    said = audited(site, "metrics.used")
+    assert said == [("metrics.used", {"from": f"192.0.2.{n}"}) for n in range(1, tokens_module.ADDRESSES + 1)]
+    assert reader(site, "wrong", "192.0.2.99").get("/metrics").status_code == 404
+    recorded()
+    assert audited(site, "metrics.used") == said
+
+
+def test_a_revocation_on_the_server_that_could_not_be_recorded_is_recorded_later(site, tmp_path, monkeypatch, capsys):
+    token = make(site.client("admin"), "my tool")
+    monkeypatch.setattr(sys, "argv", ["users", "revoke-token", token.id, "--db", site.auth,
+                                      "--core-db", str(tmp_path / "not-there.db")])
+    users.main()
+    assert "not in the audit log yet (FileNotFoundError)" in capsys.readouterr().out
+    assert not audited(site, "token.revoked") and not (tmp_path / "not-there.db").exists()
+    Tokens(AuthStore(site.auth)).tell(lambda detail: site.core.audit(site.now, "token.revoked", detail))
+    assert audited(site, "token.revoked") == [("token.revoked", BY_COMMAND | {"id": token.id, "name": "my tool"})]
 
 
 # -- the secret ----------------------------------------------------------------------------------------------------
@@ -1254,12 +1459,24 @@ def test_the_command_lists_and_revokes_without_the_secret(site, monkeypatch, cap
         return capsys.readouterr().out
     assert re.fullmatch(rf"{token.id}  active +operator, single events  my tool  by admin, ends \d{{4}}-\d\d-\d\d\n",
                         run("tokens"))
-    assert run("revoke-token", token.id) == "" and "revoked" in run("tokens")
-    assert reader(site, token.token).get("/api/range").status_code == 401
+    assert run("revoke-token", token.id, "--core-db", "none").startswith("The token is revoked.")
+    assert "revoked" in run("tokens") and reader(site, token.token).get("/api/range").status_code == 401
     for args in (["revoke-token", "00000000"], ["revoke-token"], ["delete"], ["add"]):
         with pytest.raises(SystemExit) as end:
             run(*args)
         assert end.value.code
+
+
+@pytest.mark.sqlite_only("the command looks for the file of the events database")
+def test_a_revocation_on_the_server_is_in_the_audit_log_once(site, monkeypatch, capsys):
+    token = make(site.client("admin"), "my tool")
+    monkeypatch.setattr(sys, "argv", ["users", "revoke-token", token.id, "--db", site.auth, "--core-db", site.db])
+    users.main()
+    assert capsys.readouterr().out == "The token is revoked. The audit log has a record of it.\n"
+    users.main()
+    assert capsys.readouterr().out == "The token was revoked before.\n"  # it does not say what it cannot know
+    assert audited(site, "token.revoked") == [
+        ("token.revoked", {"by": "a command on the server", "id": token.id, "name": "my tool"})]
 
 
 @pytest.fixture
@@ -1357,7 +1574,7 @@ def test_this_version_goes_on_with_accounts_of_the_released_one(tmp_path, releas
     tokens = Tokens(AuthStore(str(auth)))
     made = tokens.make("t", "viewer", False, 7, tokens.maker("admin"), lambda _: None)
     assert tokens.check(f"Bearer {made['token']}")[0] == {"id": made["id"], "name": "t", "view": "viewer",
-                                                          "events": False}
+                                                          "events": False, "places": EVERYWHERE}
 
 
 def test_what_is_recorded_of_a_new_token(site):

@@ -3,7 +3,34 @@
 // further down. Loaded before app.js, whose helpers (api, el, $) it uses only once that has run. A new token is in the page only until it is hidden, the view is left or somebody signs out.
 const TOKEN_STATE = { active: "active", ended: "ended", revoked: "revoked", maker_changed: "ended: its maker's account was changed",
   ahead: "refused: made later than the server's clock says it is. Check that clock first. If it is right now, revoke the token and make another" };
-const tokenSees = (t) => `${t.view === "operator" ? "an operator's view" : "a viewer's view"}, ${t.events ? "with single events" : "figures only"}`;
+const tokenSees = (t) => `${t.view === "operator" ? "an operator's view" : "a viewer's view"}${t.places ? ` of only ${someOf(t.places.map(placeName))}` : ""}, ${t.events ? "with single events" : "figures only"}`;
+let tokenPicked = null, pickGen = 0;  // of the form: { cameras, ticked } of the places for a token that is limited to them
+function forgetTokenPlaces() {
+  tokenPicked = null; pickGen++;
+  $("#tokenplaceslist").replaceChildren();
+  $("#tokenplaces").hidden = true;
+  $("#tokenform").elements.view.disabled = false;
+}
+async function pickTokenPlaces() {  // the box "Only some places" was ticked or cleared
+  const f = $("#tokenform").elements;
+  forgetTokenPlaces();
+  if (!f.limited.checked) return;
+  f.view.value = "viewer"; f.view.disabled = true;
+  $("#tokenplaces").hidden = false;
+  const n = pickGen;
+  let places;
+  try { ({ places } = await api("/api/accounts/places")); } catch (e) {
+    if (!(e instanceof SignedOut) && n === pickGen) $("#tokenplaceslist").textContent = `The places could not be loaded: ${e.message}. Clear the box and tick it again.`;
+    return;
+  }
+  if (n !== pickGen) return;
+  const cameras = placeCameras(places, []), ticked = new Set();
+  tokenPicked = { cameras, ticked };
+  if (!cameras.length) $("#tokenplaceslist").textContent = "No zone or line is shown to viewers now, so none can be given. A camera must report it first; a new one can take a few hours.";
+  cameras.forEach((c) => $("#tokenplaceslist").append(cameraPlaces(c, ticked, cameras.length <= 4)));
+}
+// As the server takes them. An empty list while nothing is loaded or ticked: it refuses that, so no token is made that reads all.
+const tokenPlaces = () => bySensor((tokenPicked?.cameras ?? []).flatMap((c) => c.places).filter((p) => tokenPicked.ticked.has(placeKey(p))));
 let tokensGen = 0, tokenShown = null;  // the id of the new one that is in the page
 
 function hideToken() {
@@ -13,11 +40,11 @@ function hideToken() {
 }
 function leaveTokens() {  // the view is left, or somebody signed out
   hideToken();
-  $("#tokenform").reset(); $("#tokenmsg").textContent = "";
+  $("#tokenform").reset(); forgetTokenPlaces(); $("#tokenmsg").textContent = "";
 }
 function resetTokens() {
   leaveTokens(); tokensGen++;
-  $("#tokenform button").disabled = false;
+  $("#tokenmake").disabled = false;
   $("#tokens").replaceChildren();
 }
 
@@ -57,8 +84,9 @@ async function tokensChanged(said) {
 function setUpTokens() {
   $("#tokenform").onsubmit = async (ev) => {
     ev.preventDefault();
-    const f = ev.target, button = f.querySelector("button"), mine = shown;
+    const f = ev.target, button = $("#tokenmake"), mine = shown;
     const body = { name: f.name.value, view: f.view.value, days: Number(f.days.value), events: f.events.checked, password: f.password.value, code: f.code.value };
+    if (f.limited.checked) body.places = tokenPlaces();
     f.password.value = ""; f.code.value = "";
     hideToken();
     button.disabled = true;
@@ -68,7 +96,7 @@ function setUpTokens() {
       const { id, token } = await api("/api/tokens", { method: "POST", body: JSON.stringify(body) });
       if (mine !== shown) said = `The token ${body.name} was made while you were away, so it was not shown. Revoke it and make another.`;
       else {
-        f.reset();
+        f.reset(); forgetTokenPlaces();
         $("#tokentext").textContent = token;
         tokenShown = id;
         $("#tokencurl").textContent = `curl ${location.protocol === "https:" ? "--cacert ca.crt " : ""}-H @token-header ${location.origin}/api/summary`;
@@ -85,6 +113,7 @@ function setUpTokens() {
     button.disabled = false;
     await tokensChanged(said);
   };
+  $("#tokenform").elements.limited.onchange = () => pickTokenPlaces();
   $("#tokencopy").onclick = async () => {
     let said = "Copied.";
     try { await navigator.clipboard.writeText($("#tokentext").textContent); }

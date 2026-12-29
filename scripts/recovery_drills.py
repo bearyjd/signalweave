@@ -107,8 +107,8 @@ def record(spool: Spool, note) -> Spool:
     show what the spool lost."""
     enqueue = spool.enqueue
 
-    def noted(e) -> None:
-        enqueue(e)
+    def noted(e, **how) -> None:
+        enqueue(e, **how)
         note(e.event_id)
     spool.enqueue = noted
     return spool

@@ -55,10 +55,10 @@ def test_a_core_that_acknowledges_what_it_did_not_store_fails_the_drills(name, t
 def test_a_spool_that_drops_events_without_a_word_fails_the_drills(name, method, tmp_path, drills, monkeypatch, capsys):
     real, calls = getattr(drills.Spool, method), []
 
-    def forgetful(self, *args):
+    def forgetful(self, *args, **kwargs):
         calls.append(1)
         if len(calls) < 40 or len(calls) % 4:  # the first ones are from before the fault
-            real(self, *args)
+            real(self, *args, **kwargs)
     monkeypatch.setattr(drills.Spool, method, forgetful)
     assert drills.main(["--only", name, "--dir", str(tmp_path)]) == 1
     assert capsys.readouterr().out.startswith("FAIL") and len(calls) > 60

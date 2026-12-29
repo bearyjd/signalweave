@@ -40,6 +40,7 @@ OPERATOR_TYPES = ("presence.", "sensor.zones", "sensor.lines", "sensor.adapter",
                   "rf.sweep")  # that somebody is searching for a transmitter is not for viewers
 SAYS = ("adapter", "version", "vision_events", "vehicle_events", "zones")
 CHOICE = "choice"  # the prepared one that is chosen (ADR-0031); without it, what is installed
+SETTINGS = "settings"  # the name of its detector settings; without it, the node does not say
 LINES = "lines"  # as `zones`, for the lines that it counts at (ADR-0038); without it, there is none
 
 
@@ -59,8 +60,8 @@ def load(core: Any) -> dict[str, Any] | None:
     is), `away` (the stretches [from, to] in which its node was forgotten and after which it came back),
     `vehicles_before` (first and last UTC day of the vehicle events that were stored when it was listed, or None),
     `described` and `taken` (stamps of the first and the last description that were read) and `setup` (None before the
-    first description, else `SAYS`, perhaps `CHOICE` and `LINES`, and `since`, the stamp of the first description that
-    said so)."""
+    first description, else `SAYS`, perhaps `CHOICE`, `SETTINGS` and `LINES`, and `since`, the stamp of the first
+    description that said so)."""
     row = core.db.execute("SELECT value FROM settings WHERE key=?", (KEY,)).fetchone()
     return json.loads(row[0]) if row else None
 
@@ -232,7 +233,8 @@ def _descriptions(core: Any, entry: dict, node: str, sensor: str, now: datetime,
     report counts: what is on the list shows in the answers to who may know of this camera and of no other. If it says
     nothing more, core's clock alone decides, after `ALONE_S`. `SETTLED_S` is for a part that core put off. One that is
     stamped before the last, or ahead of its receipt, is not read; nor is one that may have lost a part to a deletion,
-    up to arrival number `gone`: it would name fewer zones. Nor is one that names fewer lines than it says there are."""
+    up to arrival number `gone`: it would name fewer zones. Nor is one that names fewer lines or zones than it says
+    there are."""
     simulated, since = entry["simulated"], entry["taken"] or ""
     if since and not simulated and parse_ts(since) > now:  # core's clock was ahead: do not wait until it catches up
         since = format_ts(now)
@@ -256,21 +258,22 @@ def _descriptions(core: Any, entry: dict, node: str, sensor: str, now: datetime,
                 "AND substr(received_at, 1, 19)>=? LIMIT 1",
                 (ts, node, sensor, int(simulated), rows[0][2][:19])).fetchone():
             break  # a later look takes it, and those after it
-        said, polygons, choice, lines, count = None, {}, {}, {}, 0
+        said, polygons, choice, lines, count, zones = None, {}, {}, {}, 0, 0
         for *_, kind, zone, body in rows:
             meta = conforming(kind, json.loads(body)["metadata"])
             if kind == "sensor.adapter":
                 said = {key: meta[key] for key in SAYS[:-1]}
+                said |= {SETTINGS: meta[SETTINGS]} if meta[SETTINGS] else {}
             elif kind == "sensor.option":
                 if meta["chosen"] and meta["option"] not in (None, INSTALLED):
                     choice = {CHOICE: meta["option"]}
             elif kind == "sensor.lines":
                 if zone and meta["points"]:
                     lines[redact(zone)[:64]] = line_hash(redact(zone)[:64], meta["points"])
-                count = max(count, meta["count"] or 0)
+                count, zones = max(count, meta["count"] or 0), max(zones, meta["zones"] or 0)
             elif zone and meta["polygon"]:
                 polygons.setdefault(redact(zone)[:64], []).append(meta["polygon"])
-        if said and len(lines) >= count:  # the node sends it first: without it, a part is missing
+        if said and len(lines) >= count and len(polygons) >= zones:  # the node sends them first: a part is missing
             since = format_ts(stamp)
             out.append((since, {**said, **choice, "zones": {z: shape_hash(z, p) for z, p in sorted(polygons.items())},
                                 **({LINES: dict(sorted(lines.items()))} if lines else {})}))
@@ -278,7 +281,8 @@ def _descriptions(core: Any, entry: dict, node: str, sensor: str, now: datetime,
 
 
 def _take(core: Any, entry: dict, stamp: str, said: dict, now: datetime) -> None:
-    was = entry["setup"] and {key: entry["setup"][key] for key in (*SAYS, CHOICE, LINES) if key in entry["setup"]}
+    kept = (*SAYS, CHOICE, SETTINGS, LINES)
+    was = entry["setup"] and {key: entry["setup"][key] for key in kept if key in entry["setup"]}
     if was is None:
         entry["described"] = stamp  # a starting point, not a change
     elif was != said:

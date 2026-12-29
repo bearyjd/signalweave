@@ -328,6 +328,9 @@ one tab stop; arrow keys, Home and End move between cells. "Last 24 hours" is `G
 arrivals, typical stay, the unusual hours with an expected range, the hours not judged, and the sensors with gaps, in fixed
 sentences. It is computed on each request and stored nowhere; **it is not sent** (no email, push, webhook or MQTT). Saved
 alerts can be sent to an address, or mailed through a mail server, on the site's own network, if an admin sets that up: [guide](ALERTS.md).
+A visit that moves between zones is one arrival and one visit, timed from its first entry to its last exit. The heatmap
+counts it in the hour of its first entry of the day. The digest's hours count it in each hour in which it entered a zone,
+so they can add up to more than its arrivals.
 A motion-only camera (its own `sensor.adapter` description says `vehicle_events` false) counts no arrivals, so a zero from it is
 not data. For a source whose cameras are all like that, `/api/digest` returns `needs_detector: true`, `arrivals` and
 `dwell_median_s` null, every hour `not_measured` and one sentence that says "not measured" with the command to switch
@@ -567,7 +570,10 @@ the numbers say how many stand.
 (real data, 0 or 1), `signalweave_advisories{node,cause}`, and, only when a baseline exists,
 `signalweave_rf_unusual_bands{node}` (experimental).
 `signalweave_coverage_seconds{state}` (`watched`, `not_watched`, `unknown`; experimental) divides the last 24 hours by whether all real cameras were
-watched. `signalweave_events` counts stored rows: it falls when data expires or is deleted, and says nothing about activity.
+watched. `signalweave_radio_coverage_seconds{state}` (experimental) does the same for the real radios, and is absent while there is none. A radio here is a sensor that sent a radio reading
+or described itself as one: one that only reports its health is left out, though the Radio page lists it.
+`signalweave_camera_setup_changes` (experimental) is how many changes to the real cameras, their zones and lines are on record in those 24 hours, a
+camera's first report, removal and return, and new detector settings among them; changes of radio settings are not in it. `signalweave_events` counts stored rows: it falls when data expires or is deleted, and says nothing about activity.
 Storage: `signalweave_database_used_bytes` (what `SW_DB_WARN_MB` is about), `signalweave_database_bytes` (the file, which
 never shrinks), `signalweave_storage_writable` (0 while `server_storage` stands), `signalweave_storage_free_warn_bytes`
 and, with SQLite only, `signalweave_database_reusable_bytes` and `signalweave_storage_free_bytes`. There is no digest metric, and the digest is not sent. Reading `/metrics` evaluates the needs-attention list like the dashboard does.
@@ -735,6 +741,7 @@ An admin makes one on the Admin view, under **API tokens**, and enters the passw
 | Choice | Default | Meaning |
 |---|---|---|
 | Sees | a viewer's view | or an operator's. Never an admin's. Masked zones and protected places are left out as for a person with that role |
+| Only some places | not ticked | zones and lines that the tool is limited to, [see below](#a-token-for-some-places-only); a viewer's view only |
 | Single events | no | without it a token reads only figures and states: totals, and how the sensors, nodes and the server are. No event of what happened there, nor its time |
 | Ends after | 90 days | 7, 30, 90 or 365 days |
 
@@ -751,6 +758,21 @@ kind. **The totals still tell something of when.** `/api/summary` says how many 
 hour of a past arrival. After a single visit `dwell_median_s` is how long that one stayed. A tool that asks every few seconds sees a total rise, and so
 about when; and it sees about when the view of a camera began or ceased to be dark or blocked, though those notes are given by whole hours. Hours and days are those of the site's time zone: such a token gets 403 for another `tz`, because hours that begin elsewhere would narrow it
 down, and its last 35 days (or any number) begin on the hour. A chart of the radio (Grafana, Home Assistant) needs **single events**: each of its points is one measurement.
+
+### A token for some places only
+Tick **Only some places** and choose zones and lines, for a tool that is to know of the gate and nothing else (experimental, ADR-0033; tested with made-up data).
+It reads what an [account limited to these places](#accounts-that-see-only-some-places-experimental) reads, of these routes: `/api/summary`,
+`/api/digest`, `/api/progress`, `/api/report`, `/api/range`, and with single events `/api/events`, `/api/history`, `/api/history/choices` and
+`/api/alerts/history`. Sensors, the list of what needs attention and everything else of the tables above answer 403.
+
+- The places are those that viewers are shown when the token is made, and they cannot be changed: make another token. A zone that is drawn later is hidden
+  from it. One that is masked or gone is not shown while it is so, and the answers say what they cannot know.
+- A zone that is drawn again under a given name is shown to it. The editor of zones warns of accounts that have the name, **not of tokens**: look at the list of
+  tokens before you use a name again.
+- It hangs on the admin who made it, as every token does, not on an account that is limited to the same places.
+- Through the API: `"places": [{"node_id": "...", "sensor_id": "...", "places": ["Gate"]}]` in `POST /api/tokens`. The answer lists what was given. A
+  version from before this ignores `places` and makes a token for all that a viewer sees: check that the answer has them.
+- A version from before this refuses such a token, and it works again after the next upgrade. Its list shows the token as an ordinary viewer's.
 
 Keep the token in a file, not on the command line: other users of the machine can see that, and the shell keeps it. In bash:
 
@@ -803,10 +825,13 @@ rest:
 - Backups and snapshots have no tokens: after a restore, make new ones. An upgrade or a rollback that keeps the accounts file keeps them. A version from
   before this one refuses them, and they work again after the next upgrade.
 - If nobody can sign in, on the server: `podman exec signalweave_api_1 python -m signalweave_api.users tokens` lists them, and the same with
-  `revoke-token <id>` revokes one (the container's name may differ: `podman ps`). That is not in the audit log.
-- A token is not limited to places: it reads what every viewer sees, or an operator.
+  `revoke-token <id>` revokes one (the container's name may differ: `podman ps`). The audit log says that a command on the server did it. If it cannot be
+  written, the command says so, and the API writes the record when it can.
+- A token that is not limited to places reads what every viewer sees, or an operator, whichever account is meant to use the tool.
 
-These tokens do not open `/metrics`, and the metrics token opens nothing else.
+These tokens do not open `/metrics`, and the metrics token opens nothing else. The audit log records the first use of the metrics token from each address
+each day, at most 5 addresses (experimental). The scrape is answered whether or not that record can be written. The server's own check after an upgrade
+(`server_upkeep.py`) reads `/metrics` with this token from inside the container: it appears as `127.0.0.1` and takes one of the 5 for that day.
 
 ## When the edge keeps crashing (the loop guard)
 The service manager restarts a crashed edge; the edge slows its own crash loop. It keeps a small file next to the spool
@@ -1395,7 +1420,8 @@ A restore goes into a project, secrets directory and settings file that do not e
    the restore with `--bind`, or without that the one the old server was given with `--bind` (`SW_BIND_CHOSEN` in the settings file). Otherwise
    the broker and the dashboard then listen on the address towards the default route, or without a route on the one in the settings file.
 5. Deletions, consent withdrawals, retention and account changes made after the backup are **not** known to the restored server, and the
-   nodes start to report at once. Repeat them now: [After a restore](PI-OPERATIONS.md#after-a-restore) has the command that lists them
+   nodes start to report at once (a node says its consent withdrawals again at each start, so restarting the nodes repeats
+   those). Repeat them now: [After a restore](PI-OPERATIONS.md#after-a-restore) has the command that lists them
    from the replaced database. To repeat them before any node can connect, restore with `--no-start` and keep the broker's
    port closed in the firewall until it is done (`SW_MQTT_PORT` in the settings file, 8883 if it is not there;
    `unset SW_MQTT_PORT` before you type a compose command, because a variable of the shell wins over the file). An edge in the same stack does not go through that port: start with `--profile server` instead of
@@ -1569,6 +1595,9 @@ are stored, and when each consent ends. Admins get "Privacy controls" on the Adm
 
 The dashboard warns ("Worth a look") 30 days before the CA, dashboard or broker certificate ends. The dashboard and
 broker certificates last 825 days: `python3 scripts/signalweave_init.py --reissue-certs` replaces them and keeps the CA.
+The new ones keep the names of `SW_HOSTNAME` and of the old certificates, so no `--host` has to be repeated. Only the
+address the server listened on and no longer has is left out; `--drop-host NAME` leaves out another. The command lists
+what is no longer covered.
 The CA lasts 1825 days and nothing renews it: a new CA means a new secrets directory's `ca.crt` on every node and in
 every browser that trusts it. Plan it before the warning.
 

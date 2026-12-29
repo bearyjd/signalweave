@@ -45,6 +45,7 @@ canvas, #preview { width:100%; display:block; border-radius:6px; } canvas { heig
 .zonemap .linename { fill: #3a3a44; font-weight: 400; font-style: italic; }
 .zonemap .lineend { cursor: move; outline: none; } .zonemap .lineend, .zonemap .lineend circle { touch-action: none; } .zonemap .lineend .dot { fill: #b5006b; stroke: #fff; stroke-width: 1.5; }
 .zonemap .lineend .grip { fill: #fff; fill-opacity: .35; stroke: #b5006b; stroke-width: 1.5; } .zonemap .lineend:focus-visible .grip { stroke-width: 5; fill-opacity: .7; }
+.zonemap .pen { pointer-events: none; opacity: 0; } .zonemap .pen:focus { opacity: 1; outline: none; } .zonemap .pen path { fill: none; stroke: #b5006b; stroke-width: 3; }
 #linesaid { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
 #linelist { padding-left: 1.2rem; margin: .3rem 0; }
 #zonelist { padding-left: 1.2rem; margin: .3rem 0; }
@@ -142,7 +143,8 @@ section.unloaded > :not(.ownstate) { display:none; }
 #stepbox input:not([type=checkbox]) { display:block; width:100%; max-width:20rem; } #stepbox .stepbuttons { display:flex; flex-wrap:wrap; gap:.6rem; } #stepbox ol { padding-left:1.4rem; } #stepbox li { margin:.5rem 0; }
 #stepkeytext, #stepcodelist { font:600 1.1rem/1.6 ui-monospace, monospace; } #stepkeytext { margin:.3rem 0; white-space:pre-wrap; } #stepbox #stepcodelist { padding-left:2.4rem; } #stepbox #stepcodelist li { margin:.1rem 0; }
 #stepbox h2, #stepbox p, #askbox h2, #askbox p, #accountsmsg, #zoneseen, #zonemsg, #whoname, #signinnote { overflow-wrap:anywhere; } #accountsmsg span { display:block; } #stepbox #steptitle:focus { outline:none; } #stepbox #stepwhy:empty { display:none; } #stepbox [hidden], #ruleform [hidden], #tokenform [hidden] { display:none !important; }
-#placeslist details { border:1px solid var(--line); border-radius:6px; padding:.4rem .6rem; margin:.4rem 0; } #stepbox summary { cursor:pointer; overflow-wrap:anywhere; }
+#tokenplaces { flex-basis:100%; } #tokenplaceslist { max-height:max(12rem, 45dvh); overflow:auto; } #tokenplaces ul { list-style:none; margin:.3rem 0; padding:0; overflow-wrap:anywhere; } #tokenplaces li { margin:.35rem 0; }
+#placeslist details, #tokenplaces details { border:1px solid var(--line); border-radius:6px; padding:.4rem .6rem; margin:.4rem 0; } #stepbox summary { cursor:pointer; overflow-wrap:anywhere; }
 #stepbox #stepplaces ul { list-style:none; margin:.3rem 0; padding:0; overflow-wrap:anywhere; } #stepbox #stepplaces li { margin:.35rem 0; }
 #placeslist { max-height:max(12rem, 45dvh); overflow:auto; } #placestrouble:empty, #placessaid:empty, #placesnobody:empty, #zoneseen:empty { display:none; }
 #signinnote button { padding:.1rem .5rem; margin-left:.6rem; } #accountsmsg:empty, #stepmsg:empty { display:none; }

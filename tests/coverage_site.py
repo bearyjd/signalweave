@@ -57,9 +57,10 @@ class Site:
         with self.core.db:
             self.core.db.executemany(self.core.storage.insert_event_sql, rows)
 
-    def describe(self, when, *zones, vehicles=True, vision=True, version="1.0", shapes=None, **kw):
+    def describe(self, when, *zones, vehicles=True, vision=True, version="1.0", shapes=None, settings=None, **kw):
         self.put("sensor.adapter", when, {"adapter": "vision", "version": version, "synthetic": False,
-                                          "vision_events": vision, "vehicle_events": vehicles}, **kw)
+                                          "vision_events": vision, "vehicle_events": vehicles,
+                                          **({"settings": settings} if settings else {})}, **kw)
         for name in zones:
             self.put("sensor.zones", when, {"polygon": (shapes or {}).get(name, SQUARE)}, zone=name, **kw)
 

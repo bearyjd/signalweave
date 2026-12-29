@@ -16,12 +16,14 @@ frames, default 0), max_fps (live sources only), view_checks (any of "frozen", "
 sources only, EXPERIMENTAL: view.py).
 
 With `preview_path` set, a sidecar `<preview_path>.tracks.json` is written beside each preview frame
-(EXPERIMENTAL, W10): the boxes of the latest detections (class, normalised corners; boxes touching a privacy
-mask are left out) for the zone editor's overlay, and the coarse start/stop/dwell counts that the
-suggested-zones heuristic reads (coverage.py). Numbers only, replaced atomically, removed when the camera closes.
+(EXPERIMENTAL, W10): the boxes of the latest detections (class, normalised corners) for the zone editor's overlay, and
+the coarse start/stop/dwell counts that the suggested-zones heuristic reads (coverage.py). Boxes touching a privacy mask
+or a masked zone are left out, and all of them if the camera was not told which zones are masked. Numbers only, replaced
+atomically, removed when the camera closes.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -30,7 +32,7 @@ import time
 from collections import deque
 from datetime import datetime, timedelta, timezone
 
-from signalweave_sdk import Capabilities, Reason, SensorAdapter, not_after, seconds_since
+from signalweave_sdk import Capabilities, Reason, SensorAdapter, fingerprint, not_after, seconds_since
 
 from .coverage import Coverage, box_masked
 from .detector import MotionDetector, YoloxDetector
@@ -198,6 +200,7 @@ class CameraAdapter(SensorAdapter):
                 raise ValueError("a line needs another name than a zone")
         self.tracker.lines.lines = lines
         self._detector = detector
+        self._model_hash: str | None = None
         self._reader: _LiveReader | None = None
         self._worker: _LiveWorker | None = None
         self._retired: threading.Thread | None = None  # an abandoned worker still inside a detection
@@ -287,6 +290,7 @@ class CameraAdapter(SensorAdapter):
         hidden = [z for z in zones if z.name in self.protected_zones]
         self.tracker.guess = told and not hidden
         self.tracker.lines.hidden = self.masks + hidden if told else None
+        self._coverage.hide(self.tracker.lines.hidden)
 
     def _look_for_hidden_lines(self) -> None:
         """Said here and nowhere else: a refusal, or a word to the server, could be used to feel for the masks."""
@@ -295,6 +299,20 @@ class CameraAdapter(SensorAdapter):
             if self.tracker.lines.touches_hidden():
                 log.warning("%s: a line touches a hidden place, or is above one: not everybody is counted there",
                             self.sensor_id)
+
+    def settings_id(self) -> str | None:
+        """What is counted depends on these: the detector, the model (by its content), the threshold, the frame rate
+        and what it takes for a track. Zones, lines and masks are told apart from this."""
+        t = self.tracker
+        out = {"max_fps": 1 / self._frame_period, "min_hits": t.min_hits, "max_age_s": t.max_age_s,
+               "hit_period_s": t.hit_period_s, "detector": "motion"}
+        if not self._only_motion():
+            if self._model_hash is None:
+                with open(self.config["model"], "rb") as f:  # once: it is loaded once, too
+                    self._model_hash = hashlib.file_digest(f, "sha256").hexdigest()
+            out |= {"detector": "yolox", "model": self._model_hash,
+                    "threshold": float(self.config.get("threshold", 0.35))}
+        return fingerprint(out)
 
     def describe_zones(self):
         return [(z.name, [round(v, 4) for p in z.polygon for v in p]) for z in self.tracker.zones]
@@ -535,8 +553,9 @@ class CameraAdapter(SensorAdapter):
             self._coverage.observe(
                 self.tracker.tracks, [t for t in old if id(t) not in alive], when,
                 [t for t in self.tracker.tracks if t.confirmed and not before.get(id(t), False)])
-            self._boxes = [(d.kind, d.box) for d in detections
-                           if not box_masked(self.masks, d.box)][:MAX_BOXES]
+            hidden = self.tracker.lines.hidden  # None: not told which zones are masked, so that each may be one
+            self._boxes = [] if hidden is None else [
+                (d.kind, d.box) for d in detections if not box_masked(hidden, d.box)][:MAX_BOXES]
             self._queue(transitions)
         self._write_preview(masked, when, cancel)
 

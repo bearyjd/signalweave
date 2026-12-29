@@ -307,6 +307,8 @@ class Config:
     bundle: Path | None = None    # the folder of an install without internet
     load: list[tuple[Path, str, str]] = field(default_factory=list)  # from it, once it was checked: archive, id, name
     reissue: bool = False         # the settings file is written anew, so it does not decide alone
+    drop_hosts: list[str] = field(default_factory=list)  # names a reissue is to leave out of the certificates
+    kept_hosts: list[str] = field(default_factory=list)  # names a reissue takes over, see still_wanted()
     update: bool = False          # server_upkeep.py asks, which has its own rules for a server with data
 
     @property
@@ -556,11 +558,32 @@ def cert_ends(host: Host, crt: Path) -> datetime | None:
 
 
 def wanted_names(cfg: Config, *binds: str | None) -> list[str]:
-    names = [h for h in cfg.hosts]
+    names = list(dict.fromkeys([*cfg.hosts, *cfg.kept_hosts]))
     for addr in filter(usable, binds):
         if addr != LOOPBACK and addr not in names:  # 127.0.0.1 is in every certificate
             names.append(addr)
     return names
+
+
+def covered_names(host: Host, cfg: Config) -> list[str]:
+    """The names that the settings file and the current certificates carry, without those every certificate has."""
+    env = read_env(cfg.env_path) if cfg.env_path.exists() else {}
+    names = env.get("SW_HOSTNAME", "").split(",")
+    for crt in ("broker.crt", "api.crt"):
+        if (cfg.secrets_dir / crt).exists():
+            names += sorted(cert_names(host, cfg.secrets_dir / crt) or ())
+    return [n for n in dict.fromkeys(n.strip() for n in names) if n not in ("", "localhost", "mqtt", "api", LOOPBACK)]
+
+
+def still_wanted(host: Host, cfg: Config, names: list[str]) -> list[str]:
+    """Those of the covered names that a reissue takes over: a renewal must not take a name away unasked. Not one of
+    --drop-host, not one that cannot go in a certificate, and not the address that the server listened on and that this
+    machine no longer has."""
+    env = read_env(cfg.env_path) if cfg.env_path.exists() else {}
+    listened = set(binds_of(env)) if env else set()
+    dropped = {n.lower() for n in cfg.drop_hosts}
+    return [n for n in names if HOST_RE.match(n) and n.lower() not in dropped
+            and not (n in listened and usable(n) and not host.own_address(n))]
 
 
 LOOPBACK = "127.0.0.1"
@@ -1574,6 +1597,8 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     show_credential = bool(getattr(out, "isatty", lambda: False)())
     eng = engine_of(host)
     nodes = list(cfg.nodes) or (["node-a"] if cfg.profile == "full" else [])
+    covered = covered_names(host, cfg) if reissue else []  # read before the old certificates are removed
+    cfg = dataclass_replace(cfg, kept_hosts=still_wanted(host, cfg, covered))
     names = wanted_names(cfg, *listen.served)
 
     out.write("\nCreating what is missing (nothing that exists is replaced):\n")
@@ -1625,6 +1650,10 @@ def init(host: Host, cfg: Config, out, *, start: bool, reset_admin: bool, reissu
     if reissue and before != "none":
         did = "certificates reissued, secrets kept"
     out.write(f"  secrets and certificates: {did}\n")
+    if lost := [n for n in covered if n not in names]:
+        out.write(f"  no longer covered:        {', '.join(lost)}\n"
+                  "  (whatever reaches the server by one of these now refuses it; to cover one again, run this with "
+                  "--reissue-certs --host NAME)\n")
     if fresh:
         out.write(f"  new node accounts:        {', '.join(fresh)}\n")
     zone_changed = bool(cfg.timezone and cfg.env_path.exists() and set_env_timezone(cfg.env_path, cfg.timezone))
@@ -1876,7 +1905,10 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
                     help="the admin lost the phone and the recovery codes: turn the second step at sign-in off")
     ap.add_argument("--allow-public-bind", action="store_true",
                     help="bind to a LAN address that is not private (open to whoever can reach it)")
-    ap.add_argument("--reissue-certs", action="store_true", help="replace the broker and API certificates")
+    ap.add_argument("--reissue-certs", action="store_true",
+                    help="replace the broker and API certificates; they keep the names they have")
+    ap.add_argument("--drop-host", action="append", default=[], metavar="NAME",
+                    help="with --reissue-certs: leave this name or address out of the new certificates (repeatable)")
     a = ap.parse_args(argv)
     if a.profile in ("server", "full"):  # the old spelling of --stack
         a.stack = a.stack or a.profile
@@ -1896,6 +1928,10 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
         ap.error("--online goes with none of --check, --no-start and --rebuild")
     if a.reset_second_step and (a.check or a.no_start):
         ap.error("--reset-second-step goes with neither --check nor --no-start")
+    if a.drop_host and not a.reissue_certs:
+        ap.error("--drop-host goes with --reissue-certs")
+    if {n.lower() for n in a.drop_host} & {n.lower() for n in a.host}:
+        ap.error("--host and --drop-host name the same")
     if a.json and not a.check:
         ap.error("--json goes with --check")
     return a
@@ -1931,7 +1967,10 @@ def configure(a: argparse.Namespace) -> tuple[sp.Profile, Config]:
     if chosen.timezone is not None and not timezone_known(chosen.timezone):
         raise UnknownZone
     kept = kept_ports(a.env_file or ROOT / "signalweave.env") if a.reissue_certs else {}
-    return chosen, Config(secrets_dir=a.secrets, env_file=a.env_file, hosts=chosen.hosts, nodes=chosen.nodes,
+    dropped = {n.lower() for n in a.drop_host}  # also of a setup profile
+    hosts = [h for h in chosen.hosts if h.lower() not in dropped]
+    return chosen, Config(secrets_dir=a.secrets, env_file=a.env_file, hosts=hosts, nodes=chosen.nodes,
+                          drop_hosts=a.drop_host,
                           api_port=chosen.api_port or kept.get("SW_API_PORT", 8443),
                           mqtt_port=chosen.mqtt_port or kept.get("SW_MQTT_PORT", 8883),
                           profile=chosen.stack or "server", project=a.project, camera=a.camera, core_db=a.core_db,

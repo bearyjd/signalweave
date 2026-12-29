@@ -1,9 +1,14 @@
 """API tokens (ADR-0033, experimental): a tool of the site's own reads with one, and can do nothing else. The secret is
-shown once. Only its SHA-256 is stored, which is enough for 256 random bits, and nothing here puts it in a message."""
+shown once. Only its SHA-256 is stored, which is enough for 256 random bits, and nothing here puts it in a message.
+
+A viewer's token can be limited to places (zones and lines) that are chosen when it is made, whatever account makes it.
+The places are in a table of their own, and the hash of such a token is made in another way: without its rows, and in a
+version that knows nothing of them, the secret fits no token. So neither can turn it into one that sees more."""
 from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import logging
 import math
 import re
@@ -11,11 +16,11 @@ import secrets
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from datetime import datetime, timezone
 
-from .auth import AuthStore
+from .auth import EVERYWHERE, AuthStore
 
 MARK = "swr_"
 FORM = re.compile(r"(?i:bearer) +swr_([0-9a-f]{8})_([A-Za-z0-9_-]{43})")
@@ -34,6 +39,8 @@ TIDY_S = (300, 3600)  # from the start to the second look at what is past, and b
 STATE = (f"CASE WHEN t.revoked IS NOT NULL THEN 'revoked' WHEN t.expires<=:now THEN 'ended' WHEN t.made>:now+{AHEAD_S} "
          "THEN 'ahead' WHEN u.name IS NULL THEN 'maker_changed' ELSE 'active' END")
 MADE_BY = "tokens t LEFT JOIN users u ON u.name=t.maker AND u.role='admin' AND u.salt=t.maker_salt"
+# the places of a token, read in the same statement as the token itself
+GIVEN = "(SELECT json_group_array(json_array(p.node, p.sensor, p.place)) FROM token_places p WHERE p.id=t.id)"
 
 
 class Refused(ValueError):
@@ -51,8 +58,9 @@ def _day(at: float) -> str:
     return datetime.fromtimestamp(at, timezone.utc).date().isoformat()
 
 
-def _hash(secret: str) -> str:
-    return hashlib.sha256(secret.encode()).hexdigest()
+def _hash(secret: str, limited: bool = False) -> str:
+    """`limited`: of a token that has places. The mark is not of the characters a secret can have (`FORM`)."""
+    return hashlib.sha256((("limited:" if limited else "") + secret).encode()).hexdigest()
 
 
 class Tokens:
@@ -89,8 +97,14 @@ class Tokens:
             self._room(db, name, time.time())
 
     def make(self, name: str, view: str, events: bool, days: int, maker: tuple[str, bytes] | None,
-             record: Callable[[str], None]) -> dict:
-        """The new token, whole, for the only time. `record` writes the audit record; if it fails there is no token."""
+             record: Callable[[str], None], *, places: Iterable[tuple[str, str, str]] | None = None) -> dict:
+        """The new token, whole, for the only time. `record` writes the audit record; if it fails there is no token.
+        `places`: (node, sensor, zone or line) that it is limited to, None for a token that is not. Only a viewer's
+        token can be, and to one place at least. Whether they are shown now is for who calls this to ask."""
+        if places is not None:
+            places = set(places)
+            if view != "viewer" or not places:
+                raise Refused("only a viewer's token can be limited to places, and to one at least")
         now, token_id, secret = time.time(), secrets.token_hex(4), secrets.token_urlsafe(32)
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -99,20 +113,28 @@ class Tokens:
                 raise Refused("your account was changed meanwhile; sign in again")
             self._room(db, name, now)
             record(token_id)
+            db.execute("DELETE FROM token_places WHERE id=?", (token_id,))  # left by one that an older version deleted
+            db.executemany("INSERT INTO token_places VALUES (?,?,?,?)", [(token_id, *p) for p in places or ()])
             db.execute("INSERT INTO tokens (id, hash, name, view, events, maker, maker_salt, made, expires) "
                        "VALUES (?,?,?,?,?,?,?,?,?)",
-                       (token_id, _hash(secret), name, view, int(events), *maker, now, now + days * 86400))
+                       (token_id, _hash(secret, places is not None), name, view, int(events), *maker, now,
+                        now + days * 86400))
         return {"id": token_id, "token": f"{MARK}{token_id}_{secret}"}
 
     def check(self, header: str) -> tuple[dict | None, dict]:
-        """(the token, {}) if it is good, else (None, what the audit log may be told of it)."""
+        """(the token, {}) if it is good, else (None, what the audit log may be told of it). Its `places` are a set of
+        (node, sensor, zone or line), or `EVERYWHERE`."""
         if m := FORM.fullmatch(header):
             with self._db() as db:
-                row = db.execute(f"SELECT t.hash, t.name, t.view, t.events, {STATE} FROM {MADE_BY} WHERE t.id=:id",
-                                 {"now": time.time(), "id": m[1]}).fetchone()
-            if row and (row[4] == "revoked" or hmac.compare_digest(row[0], _hash(m[2]))):  # revoking erased the hash
+                row = db.execute(f"SELECT t.hash, t.name, t.view, t.events, {STATE}, {GIVEN} FROM {MADE_BY} "
+                                 "WHERE t.id=:id", {"now": time.time(), "id": m[1]}).fetchone()
+            places = frozenset(map(tuple, json.loads(row[5]))) if row else frozenset()
+            # revoking erased the hash. Places with another view than a viewer's are not from here: refused
+            if row and (row[4] == "revoked" or (hmac.compare_digest(row[0], _hash(m[2], bool(places)))
+                                                and (not places or row[2] == "viewer"))):
                 if row[4] == "active":
-                    return {"id": m[1], "name": row[1], "view": row[2], "events": bool(row[3])}, {}
+                    return {"id": m[1], "name": row[1], "view": row[2], "events": bool(row[3]),
+                            "places": places or EVERYWHERE}, {}
                 return None, {"id": m[1], "reason": row[4]}
         return None, {"reason": "unknown"}
 
@@ -204,17 +226,18 @@ class Tokens:
         with self._db() as db:
             db.execute("DELETE FROM tokens WHERE COALESCE(revoked, expires)<? "
                        "AND ?||id NOT IN (SELECT what FROM token_days)", (first - KEPT_S, UNTOLD))
+            db.execute("DELETE FROM token_places WHERE id NOT IN (SELECT id FROM tokens)")
             db.execute("DELETE FROM token_days WHERE (day<? OR day>?) AND substr(what, 1, ?)<>?",
                        (_day(first - DAYS_KEPT * 86400), _day(last + DAYS_KEPT * 86400), len(UNTOLD), UNTOLD))
 
     def listed(self) -> list[Mapping]:
-        """Every token but its secret, the newest first."""
+        """Every token but its secret, the newest first. `places`, sorted: none for a token that is not limited."""
         now = time.time()
         with self._db() as db:
             db.row_factory = sqlite3.Row
-            return [dict(row) for row in db.execute(
+            return [{**dict(row), "places": sorted(map(tuple, json.loads(row["places"])))} for row in db.execute(
                 "SELECT t.id, t.name, t.view, t.events, t.maker, t.made, t.expires, t.revoked, t.used_at, t.used_from,"
-                f" {STATE} AS state FROM {MADE_BY} WHERE COALESCE(t.revoked, t.expires)>=:kept "
+                f" {STATE} AS state, {GIVEN} AS places FROM {MADE_BY} WHERE COALESCE(t.revoked, t.expires)>=:kept "
                 "ORDER BY t.made DESC, t.id", {"now": now, "kept": now - KEPT_S})]
 
     def revoke(self, token_id: str, by: str | None = None) -> str | None:
@@ -227,6 +250,11 @@ class Tokens:
             if done and by:
                 db.execute("INSERT INTO token_days VALUES (?,?,?)", (UNTOLD + token_id, _day(time.time()), by))
         return row and (row[0] if done else "")
+
+    def untold(self, token_id: str) -> bool:
+        """Whether the audit log does not have the revocation of this token yet."""
+        with self._db() as db:
+            return db.execute("SELECT 1 FROM token_days WHERE what=?", (UNTOLD + token_id,)).fetchone() is not None
 
     def tell(self, record: Callable[[dict], None]) -> None:
         """Calls `record` for each revocation that the audit log does not have yet. What fails is still there the next

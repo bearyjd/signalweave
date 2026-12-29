@@ -592,6 +592,30 @@ def test_a_zone_that_was_redrawn_during_the_check_gives_no_result(site):
     assert (got["state"], got["reason"]) == ("void", "redrawn")
 
 
+@pytest.mark.parametrize("before, reason", [("set-ghijklmnopqr", "software"), (None, None)])
+def test_other_detector_settings_during_the_check_give_no_result(site, before, reason):
+    site.describe(START - 5 * M, "Walkway", "Drive", settings=before)
+    site.look(START - 3 * M)
+    tally(site, [100])
+    person(site, 101)
+    site.describe(START + 5 * M, "Walkway", "Drive", settings="set-vutsrqponmlk")
+    report(site)
+    assert settled(site)[0]["reason"] == reason
+
+
+def test_a_result_says_that_the_detector_settings_changed_since(site):
+    site.describe(START - 5 * M, "Walkway", "Drive", settings="set-ghijklmnopqr")
+    site.look(START - 3 * M)
+    tally(site, [100])
+    person(site, 101)
+    site.describe(START + 22 * M, "Walkway", "Drive", settings="set-ghijklmnopqr")  # the same after the check ended
+    new = START + 25 * M
+    site.describe(new, "Walkway", "Drive", settings="set-vutsrqponmlk")
+    report(site)
+    [got] = settled(site)
+    assert (got["state"], got["software"]) == ("done", format_ts(new))
+
+
 # -- another camera ----------------------------------------------------------------------------------------------------
 def lists(site, when, chosen, synthetic=False, describes=True):
     """What the node says when something is chosen (ADR-0031), and every hour."""

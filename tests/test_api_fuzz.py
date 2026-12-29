@@ -90,7 +90,7 @@ def body_of(rng: random.Random, keys: tuple[str, ...]) -> object:
 RULE_KEYS = ("kind", "type", "zone", "days", "start", "end", "source", "cooldown", "enabled", "level")
 # route -> (method, path template, query names, body keys, path params, role)
 ROUTES = [
-    ("GET", "/api/events", ("type", "prefix", "limit"), (), (), "viewer"),
+    ("GET", "/api/events", ("type", "prefix", "limit", "coverage"), (), (), "viewer"),
     ("GET", "/api/summary", ("days", "tz", "source"), (), (), "viewer"),
     ("GET", "/api/digest", ("tz", "hours", "source"), (), (), "viewer"),
     ("GET", "/api/progress", ("days", "tz", "source"), (), (), "viewer"),
@@ -99,7 +99,7 @@ ROUTES = [
     ("GET", "/api/audit", ("limit", "before", "about"), (), (), "admin"),
     ("GET", "/api/history", ("day", "since", "until", "tz", "type", "node", "sensor", "zone", "source", "order",
                              "limit", "cursor"), (), (), "viewer"),
-    ("GET", "/api/history/choices", ("day", "since", "until", "tz"), (), (), "viewer"),
+    ("GET", "/api/history/choices", ("day", "since", "until", "tz", "coverage"), (), (), "viewer"),
     ("GET", "/api/range", ("since", "until", "tz"), (), (), "viewer"),
     ("GET", "/api/alerts/history", ("days",), (), (), "viewer"),
     ("POST", "/api/alerts/rules", (), RULE_KEYS, (), "operator"),
@@ -341,10 +341,14 @@ def with_check(path: str, db: str, clients) -> str:
     """For a count check: the camera reports the zone, and CHECK in the path is a check that was just started."""
     if "/api/countchecks" not in path:
         return path
-    e = make_event(sensor_id="node-a-cam", node_id="node-a", event_type="sensor.zones", adapter="t", synthetic=True,
-                   when=datetime.now(timezone.utc), zone="driveway", metadata={"polygon": SQUARE})
+    when = datetime.now(timezone.utc)
     core = CoreService(db)
-    assert core.ingest(json.dumps(e.to_dict()), datetime.now(timezone.utc)) == "accepted"
+    # as a node reports it, the number of zones first: the lab node before it said one, so without it the report
+    # would count as one that broke off, and no count check starts on zones that are not certain
+    for kind, zone, meta in (("sensor.lines", None, {"zones": 1}), ("sensor.zones", "driveway", {"polygon": SQUARE})):
+        e = make_event(sensor_id="node-a-cam", node_id="node-a", event_type=kind, adapter="t", synthetic=True,
+                       when=when, zone=zone, metadata=meta)
+        assert core.ingest(json.dumps(e.to_dict()), when) == "accepted"
     core.close()
     if "CHECK" not in path:
         return path

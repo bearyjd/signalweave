@@ -40,18 +40,32 @@ def arrivals_by_day(events: Iterable[Ev], tz: tzinfo = timezone.utc, event_type:
     return {(d := (first + timedelta(i)).isoformat()): c[d] for i in range((last - first).days + 1)}
 
 
+def first_entries(events: Iterable[Ev], tz: tzinfo = timezone.utc, event_type: str = "vision.vehicle.entered",
+                  per_day: bool = False) -> list[datetime]:
+    """The local time of the first entry of each visit (node and track), or with `per_day` of the first on each local
+    day, as `arrivals_by_day` counts: a move to another zone is no further visit."""
+    first: dict[tuple, datetime] = {}
+    for e in events:
+        if e["event_type"] == event_type:
+            t = local_time(e, tz)
+            visit = (e.get("node_id"), e["metadata"].get("track_id") or e.get("event_id"), per_day and t.date())
+            if visit not in first or t.timestamp() < first[visit].timestamp():
+                first[visit] = t
+    return list(first.values())
+
+
 def dwell_durations(events: Iterable[Ev]) -> list[float]:
-    """Seconds between entered/exited for the same track_id; unmatched entries are skipped
-    (a vehicle may still be present, or an event was lost)."""
-    entered: dict[str, datetime] = {}
-    out: list[float] = []
-    for e in sorted(events, key=lambda e: e["timestamp"]):
+    """Seconds from the first entry to the last exit of each visit (node and track), whatever zones it crossed.
+    A visit is skipped unless each of its entries has an exit (it may still be present, or an event was lost) and
+    none of its exits is older than its first entry (it began before these events)."""
+    visits: dict[tuple, tuple[list[datetime], list[datetime]]] = {}
+    for e in events:
         tid = e["metadata"].get("track_id")
-        if e["event_type"] == "vision.vehicle.entered":
-            entered[tid] = parse_ts(e["timestamp"])
-        elif e["event_type"] == "vision.vehicle.exited" and tid in entered:
-            out.append((parse_ts(e["timestamp"]) - entered.pop(tid)).total_seconds())
-    return out
+        if tid and e["event_type"] in ("vision.vehicle.entered", "vision.vehicle.exited"):
+            sides = visits.setdefault((e.get("node_id"), tid), ([], []))
+            sides[e["event_type"] == "vision.vehicle.exited"].append(parse_ts(e["timestamp"]))
+    return [(max(out) - min(into)).total_seconds() for into, out in visits.values()
+            if into and len(into) == len(out) and min(out) >= min(into)]
 
 
 def occupancy_series(events: Iterable[Ev], bucket_min: int = 60,
@@ -76,12 +90,11 @@ def occupancy_series(events: Iterable[Ev], bucket_min: int = 60,
 
 def hour_of_week_heatmap(events: Iterable[Ev], event_type: str = "vision.vehicle.entered",
                          tz: tzinfo = timezone.utc) -> list[list[int]]:
-    """7x24 grid, row 0 = Monday, in `tz`."""
+    """7x24 grid, row 0 = Monday, in `tz`. A visit counts once a day, in the hour of its first entry, so that the
+    cells add up to the arrivals by day."""
     grid = [[0] * 24 for _ in range(7)]
-    for e in events:
-        if e["event_type"] == event_type:
-            t = local_time(e, tz)
-            grid[t.weekday()][t.hour] += 1
+    for t in first_entries(events, tz, event_type, per_day=True):
+        grid[t.weekday()][t.hour] += 1
     return grid
 
 

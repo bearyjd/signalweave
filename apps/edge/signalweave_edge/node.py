@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 from signalweave_events import Event, make_event, parse_ts
 from signalweave_events.commands import INSTALLED, open_command, starts_real, validate_settings
-from signalweave_events.privacy import STATE_UNREADABLE, redact
+from signalweave_events.privacy import STATE_UNREADABLE, permitted, redact
 from signalweave_sdk import Reason, SensorAdapter, not_after, seconds_since
 
 from .options import FALLBACK_STARTS, FORGIVEN_S, TRIED_S, SensorOptions
@@ -219,7 +219,10 @@ class EdgeNode:
             self.spool.confirm(self.transport.drain_acks())
             waiting = self.spool.backlog()
         for e in self.privacy.apply(collected, now):
-            self.spool.enqueue(e)
+            # Both have the same id each time, and core may have lost what it once confirmed (a restore): a withdrawal
+            # notice is said at every start, a command's answer whenever core asks again.
+            self.spool.enqueue(e, again=e.event_type == "node.command" or (
+                e.event_type == "presence.enrolled_device" and e.metadata.get("withdrawn") is True))
         if report:  # built after the filter, so that the counts include this tick
             status = self._status_event(now, started=self._status_at is None, backlog=waiting)
             self._status_at = now
@@ -716,18 +719,34 @@ class EdgeNode:
                 "requires_hardware": caps.requires_hardware,
                 "timestamp_precision_ms": caps.timestamp_precision_ms,
                 "vision_events": any(t.startswith("vision.") for t in caps.event_types),
-                "vehicle_events": any(t.startswith("vision.vehicle.") for t in caps.event_types)})]
+                "vehicle_events": any(t.startswith("vision.vehicle.") for t in caps.event_types),
+                **({"settings": settings} if (settings := self._settings_id(a)) else {})})]
             masked = self.privacy.policy.masked_zones
             lines = [x for x in a.describe_lines() if x[0] not in masked] if "lines" in a.remote_settings else []
             # how many there are goes before the zones and the lines: core can tell then that a part is missing
             # 0 is said too: that is how the server knows that this camera can count at lines
             out += [make("sensor.lines", {"count": len(lines)})] if "lines" in a.remote_settings else []
-            out += [make("sensor.zones", {"polygon": polygon}, zone=name)
-                    for name, polygon in a.describe_zones() if name not in masked]
+            zones = [z for z in a.describe_zones() if z[0] not in masked]
+            shapes = [make("sensor.zones", {"polygon": polygon}, zone=name) for name, polygon in zones]
+            # and how many zones, by name, so that a report that broke off is not taken for all of them. Not one that
+            # the filter will refuse (too many corners): no report of this camera would ever be whole
+            if "zones" in a.remote_settings:
+                profile = self.privacy.policy.profile
+                out += [make("sensor.lines", {"zones": len(
+                    {e.zone for e in shapes if permitted(e.to_dict(), profile) is None})})]
+            out += shapes
             return out + [make("sensor.lines", {"points": points}, zone=name) for name, points in lines]
         except Exception as exc:  # noqa: BLE001 - isolation boundary
             log.debug("sensor %s could not describe itself: %s", a.sensor_id, type(exc).__name__)
             return []
+
+    def _settings_id(self, a: SensorAdapter) -> str | None:
+        """A sensor that cannot name its settings is still described."""
+        try:
+            return a.settings_id()
+        except Exception as exc:  # noqa: BLE001 - isolation boundary
+            log.debug("sensor %s could not name its settings: %s", a.sensor_id, type(exc).__name__)
+            return None
 
     def _on_failure(self, a: SensorAdapter, exc: Exception, now: datetime) -> list[Event]:
         h = a.health

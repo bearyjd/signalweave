@@ -101,6 +101,8 @@ class AuthStore:
                 "CREATE TABLE IF NOT EXISTS tokens (id TEXT PRIMARY KEY, hash TEXT NOT NULL, name TEXT NOT NULL,"
                 " view TEXT NOT NULL, events INTEGER NOT NULL, maker TEXT NOT NULL, maker_salt BLOB NOT NULL,"
                 " made REAL NOT NULL, expires REAL NOT NULL, revoked REAL, used_at REAL, used_from TEXT);"
+                "CREATE TABLE IF NOT EXISTS token_places (id TEXT NOT NULL, node TEXT NOT NULL, sensor TEXT NOT NULL,"
+                " place TEXT NOT NULL, PRIMARY KEY (id, node, sensor, place));"
                 "CREATE TABLE IF NOT EXISTS token_days (what TEXT NOT NULL, day TEXT NOT NULL, address TEXT NOT NULL,"
                 " PRIMARY KEY (what, day, address));"
                 # secondstep.py (ADR-0034), for the same reason in tables of its own
@@ -170,6 +172,7 @@ class AuthStore:
         with nullcontext(db) if db else self._db() as db:
             db.execute("DELETE FROM users WHERE name=?", (name,))
             db.execute("DELETE FROM sessions WHERE name=?", (name,))
+            db.execute("DELETE FROM token_places WHERE id IN (SELECT id FROM tokens WHERE maker=?)", (name,))
             db.execute("DELETE FROM tokens WHERE maker=?", (name,))
             db.execute("DELETE FROM given_passwords WHERE name=?", (name,))
             forget_step(db, name)

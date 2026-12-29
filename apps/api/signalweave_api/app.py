@@ -82,7 +82,7 @@ from signalweave_core.countcheck import LINE_KINDS as COUNT_LINE_KINDS
 from signalweave_core.countcheck import NOTE as COUNT_NOTE
 from signalweave_core.countcheck import WAYS as COUNT_WAYS
 from signalweave_core.countcheck import Busy, CountChecks, NotYours
-from signalweave_core.coverage import CROSSED, Coverage, Scope, coverage, watching
+from signalweave_core.coverage import CROSSED, EVERYTHING, Coverage, Scope, coverage, watching
 from signalweave_core.serverhelper import NotNow, ServerHelper
 from signalweave_core.service import Places, StillWaiting, TooLarge, TooManyCommands, Unrevertable
 from signalweave_core.storage import sqlite_fault_kind, sqlite_is_fault
@@ -94,7 +94,7 @@ from signalweave_core.walktest import WALK_SECONDS, WalkTests
 from signalweave_core.workfiles import WorkFolder
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.commands import ABSENT, SAME_NAME, starts_real, validate_settings
-from signalweave_events.privacy import EVENT_TYPES, NAME
+from signalweave_events.privacy import EVENT_TYPES, NAME, redact
 from signalweave_events.regions import COUNTRIES
 from signalweave_events.zone_presets import ZONE_PRESETS
 from starlette.datastructures import Headers, MutableHeaders
@@ -106,7 +106,7 @@ from .accounts import Accounts
 from .auth import CODE_ASKED, EVERYWHERE, NEW_PASSWORD_ASKED, ROLES, SESSION_S, AuthStore, password_trouble
 from .cursors import BadCursor, Cursors
 from .exporting import FORMATS, ClosingFile, ClosingStream, as_csv, coverage_rows, jsonl, report_csv
-from .places import Limits, Place
+from .places import Limits, NotShown, Place
 from .secondstep import SecondStep, Wrong, is_app_code
 from .tokens import DAYS as TOKEN_DAYS
 from .tokens import MAX_LIVE, VIEWS, Refused, Tokens, carried
@@ -325,7 +325,8 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
     def reads(role: str, events: bool = False, unrecorded: bool = False, limited: bool = False):
         """As `require`, for the few routes that an API token may read as well (ADR-0033); `events`: single events. A
         request with a token is judged by that alone, whatever cookie it has, and `signed_in` stays unset.
-        `unrecorded`: also while its first use of the day cannot be recorded. `limited`: as in `require`."""
+        `unrecorded`: also while its first use of the day cannot be recorded. `limited`: as in `require`, and so for a
+        token that is limited to places."""
         person = require(role, limited)
 
         def check(request: Request):
@@ -353,8 +354,10 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 raise HTTPException(403, f"requires a token with the {role}'s view")
             if events and not token["events"]:
                 raise HTTPException(403, "requires a token that may read single events")
-            return {"name": f"token:{token['name']}", "role": token["view"], "places": EVERYWHERE, "token": token["id"],
-                    "events": token["events"]}
+            if token["places"] is not EVERYWHERE and not limited:
+                raise HTTPException(403, "this token reads only the places it was given, and this is not part of them")
+            return {"name": f"token:{token['name']}", "role": token["view"], "places": token["places"],
+                    "token": token["id"], "events": token["events"]}
         return check
 
     viewer_or_token, operator_or_token = reads("viewer"), reads("operator")
@@ -871,19 +874,25 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return {"signed_out": True}
 
     # -- API tokens (ADR-0033) ---------------------------------------------
+    def places_said(places) -> list[dict]:
+        return [{"node_id": node, "sensor_id": sensor, "place": place} for node, sensor, place in sorted(places)]
+
     @app.get("/api/tokens")
     def tokens(who=Depends(admin)):
-        """The tokens, also those that ended in the last 30 days. Never the secret of one."""
+        """The tokens, also those that ended in the last 30 days. Never the secret of one. `places`: only of a token
+        that is limited to them."""
         def when(at: float | None) -> str | None:
             return at and format_ts(datetime.fromtimestamp(at, timezone.utc))
         return {"days": TOKEN_DAYS, "max": MAX_LIVE, "tokens": [
             {"id": t["id"], "name": t["name"], "view": t["view"], "events": bool(t["events"]), "by": t["maker"],
              "made": when(t["made"]), "ends": when(t["expires"]), "revoked": when(t["revoked"]), "state": t["state"],
-             "used": when(t["used_at"]), "used_from": t["used_from"]} for t in api_tokens.listed()]}
+             "used": when(t["used_at"]), "used_from": t["used_from"],
+             **({"places": places_said(t["places"])} if t["places"] else {})} for t in api_tokens.listed()]}
 
     @app.post("/api/tokens")
     def token_make(request: Request, body: dict = Body(...), who=Depends(admin), c: CoreService = Depends(core)):
-        """`{name, view, events, days, password}`. The answer is the only one that ever has the token."""
+        """`{name, view, events, days, password}`, and `places` (see `places_in`) for a token that reads only those:
+        a viewer's, with places that viewers are shown now. The answer is the only one that ever has the token."""
         name, view, days = body.get("name"), body.get("view", "viewer"), body.get("days", 90)
         events = body.get("events", False)
         if not isinstance(name, str) or not TOKEN_NAME.fullmatch(name):
@@ -892,14 +901,23 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         if view not in VIEWS or type(events) is not bool or type(days) is not int or days not in TOKEN_DAYS:
             raise HTTPException(422, "view must be viewer or operator, events true or false, and days one of "
                                      + ", ".join(map(str, TOKEN_DAYS)))
+        places = None
+        if "places" in body:  # whatever is sent here, it never makes a token that is not limited
+            places = places_in(body, "places")
+            if view != "viewer" or not places:
+                raise HTTPException(422, "a token that is limited to places has a viewer's view and one place at least")
         maker = api_tokens.maker(who["name"])
         try:
             api_tokens.room(name)  # a code is good once: not for something that is refused then
+            if places and (unknown := places - AlertRules(c).zones_shown(reference(c))):
+                raise NotShown(unknown)
             confirm_person(request, who, body.get("password"), c, "to make a token", code_in(body))
-            return api_tokens.make(name, view, events, days, maker, lambda token_id: c.audit(
+            where = {"places": ["/".join(map(redact, p)) for p in sorted(places)]} if places else {}
+            made = api_tokens.make(name, view, events, days, maker, lambda token_id: c.audit(
                 now(), "token.created", {"by": who["name"], "id": token_id, "name": name, "view": view,
-                                         "events": events, "days": days}))
-        except Refused as exc:
+                                         "events": events, "days": days, **where}), places=places)
+            return {**made, **({"places": places_said(places)} if places else {})}
+        except (Refused, NotShown) as exc:
             raise HTTPException(409, str(exc)) from None
 
     @app.post("/api/tokens/{token_id}/revoke")
@@ -950,15 +968,38 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         """What says that a role is given only part of the events. Not whether there are others: that would tell."""
         return {"limited": True} if who["role"] == "viewer" else {}
 
+    def brief(seen: Coverage) -> dict:
+        """The state and seconds of a coverage, for an answer that has no room for the whole of it."""
+        times = seen.times
+        return {"state": times.state, **{k: times.seconds()[k] for k in ("watched_s", "length_s")}}
+
     @app.get("/api/events")
-    def events(type: str | None = None, prefix: str | None = None, limit: int = Query(100, ge=1, le=1000),
+    def events(response: Response, type: str | None = None, prefix: str | None = None,
+               limit: int = Query(100, ge=1, le=1000),
                skip_states: str | None = Query(None, pattern=r"^[a-z_]{1,20}(,[a-z_]{1,20}){0,7}$"),
                keep: int | None = Query(None, ge=1, le=1000),
+               said: str | None = Query(None, alias="coverage", pattern="^header$"),
                who=Depends(history_reader), c: CoreService = Depends(core)):
         """`skip_states` (labels, comma separated) and `keep` apply to the rows `limit` selected, in that order:
         leave out the events whose metadata state is listed, then keep the newest `keep`. The Overview feed shows
-        only the newest 50 non-ok health events of the last 300, and need not carry the rest to the browser."""
-        rows = c.events(type, prefix=prefix, limit=limit, **allowed(c, who))
+        only the newest 50 non-ok health events of the last 300, and need not carry the rest to the browser.
+
+        `coverage=header`: the header `X-SignalWeave-Coverage` says what was watched from `since`, the oldest event that
+        `limit` selected (with none, 24 hours ago), up to now (ADR-0029). No header for a `type` or `prefix` that is not
+        of a kind that coverage is told of, or if that oldest event is stamped ahead of the clock here."""
+        asked = type or prefix
+        with c.snapshot() if said else nullcontext():
+            may = allowed(c, who)
+            rows = c.events(type, prefix=prefix, limit=limit, **may)
+            if said and (not asked or asked.startswith(EVERYTHING)):
+                ref = reference(c)
+                since = parse_ts(rows[0]["timestamp"]) if rows else ref - timedelta(hours=24)
+                if since < ref:  # else a node's clock runs fast, and there is no time to speak of
+                    seen = brief(coverage(c, since, ref, ref, Scope(
+                        (asked,) if asked else EVERYTHING, others=True, viewer_zones=may["zones"],
+                        hours=by_hour(who))))
+                    response.headers["X-SignalWeave-Coverage"] = "; ".join(
+                        [seen.pop("state"), f"since={format_ts(since)}", *(f"{k}={v}" for k, v in seen.items())])
         if skip_states:
             skip = skip_states.split(",")
             rows = [e for e in rows if e["metadata"].get("state") not in skip]
@@ -1024,9 +1065,14 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 **limited(who)}
 
     @app.get("/api/history/choices")
-    def history_choices(when=Depends(period), who=Depends(history_reader), c: CoreService = Depends(core)):
-        """What a day or range can be filtered by. A viewer's lists leave out what only operators may see."""
-        return {**history.choices(c, history.Selection(when[0], when[1], **allowed(c, who))), **limited(who)}
+    def history_choices(when=Depends(period), said: str | None = Query(None, alias="coverage", pattern="^state$"),
+                        who=Depends(history_reader), c: CoreService = Depends(core)):
+        """What a day or range can be filtered by. A viewer's lists leave out what only operators may see.
+        `coverage=state`: beside the counts, what was watched of that time (ADR-0029)."""
+        with c.snapshot() if said else nullcontext():
+            sel = history.Selection(when[0], when[1], **allowed(c, who))
+            seen = {"coverage": brief(history.watched(c, sel, reference(c), by_hour(who)))} if said else {}
+            return {**history.choices(c, sel), **seen, **limited(who)}
 
     def said_to(role: str, text: str) -> str:
         """A fixed sentence without the command only an admin could run."""
@@ -1211,28 +1257,36 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                 "provenance": {**counts, "mixed": bool(total["real"] and total["simulated"])}, **out}
 
     @app.get("/api/first-run")
-    def first_run(who=Depends(anybody), c: CoreService = Depends(core)):
+    def first_run(said: str | None = Query(None, alias="coverage", pattern="^state$"), who=Depends(anybody),
+                  c: CoreService = Depends(core)):
         """Whether the sensors now reporting are simulated, real or both, and the next step. The dashboard turns
         `state` and `next_step` into fixed texts; a silent sensor is not counted (it may have been replaced). For a
         limited account these are the sensors of its places, and there is no step: `unknown` if some of it cannot be
-        shown, and None for a 0 then."""
-        may = allowed(c, who)
-        status = c.sensor_status(reference(c), **may)  # once: a second call could differ only by a clock tick
-        live = [v for v in status.values() if not v["stale"]]
-        simulated = sum(v["synthetic"] for v in live)
-        known = bool(status)  # sensors that have reported before, all silent now
-        state = (("silent" if known else "empty") if not live else "simulated" if simulated == len(live)
-                 else "real" if not simulated else "mixed")
-        step = {"empty": "start_edge", "silent": "check_edge", "simulated": "enable_real",
-                "mixed": "finish_switching", "real": "none"}[state]
-        counts = c.synthetic_counts(window(c, 24), "", **may)
-        sensors = {"simulated": simulated, "real": len(live) - simulated}
-        if isinstance(may["zones"], Places):
-            step = "none"
-            if may["zones"].missing:
-                state = state if state in ("simulated", "mixed") else "unknown"
-                sensors, counts = ({k: n or None for k, n in of.items()} for of in (sensors, counts))
-        return {"state": state, "next_step": step, "sensors": sensors, "events_24h": counts}
+        shown, and None for a 0 then. `coverage=state`: also `coverage_24h`, what was watched of the time of
+        `events_24h` (ADR-0029)."""
+        with c.snapshot() if said else nullcontext():  # the counts and what was watched of their time
+            may = allowed(c, who)
+            status = c.sensor_status(reference(c), **may)  # once: a second call could differ only by a clock tick
+            live = [v for v in status.values() if not v["stale"]]
+            simulated = sum(v["synthetic"] for v in live)
+            known = bool(status)  # sensors that have reported before, all silent now
+            state = (("silent" if known else "empty") if not live else "simulated" if simulated == len(live)
+                     else "real" if not simulated else "mixed")
+            step = {"empty": "start_edge", "silent": "check_edge", "simulated": "enable_real",
+                    "mixed": "finish_switching", "real": "none"}[state]
+            counts = c.synthetic_counts(window(c, 24), "", **may)
+            sensors = {"simulated": simulated, "real": len(live) - simulated}
+            if isinstance(may["zones"], Places):
+                step = "none"
+                if may["zones"].missing:
+                    state = state if state in ("simulated", "mixed") else "unknown"
+                    sensors, counts = ({k: n or None for k, n in of.items()} for of in (sensors, counts))
+            seen = {}
+            if said:
+                ref = reference(c)
+                seen = {"coverage_24h": brief(coverage(c, parse_ts(window_for(who, c, 1)), ref, ref, Scope(
+                    EVERYTHING, others=True, viewer_zones=may["zones"], hours=by_hour(who))))}
+            return {"state": state, "next_step": step, "sensors": sensors, "events_24h": counts, **seen}
 
     @app.get("/api/setup")
     def setup(tz_override: str | None = Query(None, alias="tz"), who=Depends(admin), c: CoreService = Depends(core)):
@@ -2485,6 +2539,13 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         given = request.headers.get("authorization", "").encode()
         if not metrics_token or not hmac.compare_digest(given, f"Bearer {metrics_token}".encode()):
             raise HTTPException(404)
+        # the fixed token: from where it was used, once a day for each of a few addresses, beside the answer
+        ip = address(request)
+        try:
+            api_tokens.try_once_a_day("used:metrics", ip, lambda: record("metrics.used", {"from": ip}))
+        except sqlite3.Error as exc:  # no scrape fails because the accounts file cannot be read
+            logging.getLogger("signalweave.api").warning("use of the metrics token was not noted (%s)",
+                                                         type(exc).__name__)
         s = c.storage_stats()
         lines = [f'signalweave_build_info{{version="{VERSION}"}} 1',  # server_upkeep.py asks this after an upgrade
                  f"signalweave_database_bytes {s['database_bytes']}",
@@ -2499,11 +2560,23 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         stale = sum(v["stale"] for v in c.sensor_status(reference(c)).values() if not v["synthetic"])
         lines.append(f"signalweave_sensors_stale {stale}")
         ref = reference(c)
-        times = coverage(c, ref - timedelta(hours=24), ref, ref, Scope(COUNTED, synthetic=False)).times.seconds()
+        cameras_seen = coverage(c, ref - timedelta(hours=24), ref, ref, Scope(COUNTED, synthetic=False))
+        times = cameras_seen.times.seconds()
         lines += ["# HELP signalweave_coverage_seconds Seconds of the last 24 hours in which the real cameras were all "
                   "watched, one was not, or that is not known."]
         lines += [f'signalweave_coverage_seconds{{state="{state}"}} {times[f"{state}_s"]}'
                   for state in ("watched", "not_watched", "unknown")]
+        lines += ["# HELP signalweave_camera_setup_changes Changes of the last 24 hours to the real cameras, "
+                  "their zones and lines, that are on record. Counts before and after one may not compare.",
+                  f"signalweave_camera_setup_changes {len(cameras_seen.changes)}"]
+        of_radios = Scope(RADIO, others=True, known=True, synthetic=False)
+        radios = coverage(c, ref - timedelta(hours=24), ref, ref, of_radios)
+        if radios.sensors:  # absent without a real radio: 24 hours "unknown" would say that one is expected
+            heard = radios.times.seconds()
+            lines += ["# HELP signalweave_radio_coverage_seconds Seconds of the last 24 hours in which the real radios "
+                      "were all listening, one was not, or that is not known."]
+            lines += [f'signalweave_radio_coverage_seconds{{state="{state}"}} {heard[f"{state}_s"]}'
+                      for state in ("watched", "not_watched", "unknown")]
         report = attention_report(c)
         for name, value in (("signalweave_database_reusable_bytes", s["reusable_bytes"]),
                             ("signalweave_storage_free_bytes", s["free_disk_bytes"]),

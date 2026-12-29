@@ -55,7 +55,7 @@ import numpy as np
 from signalweave_events import make_event
 from signalweave_events.privacy import LABEL
 from signalweave_events.regions import sweep_bands
-from signalweave_sdk import Capabilities, Reason, SensorAdapter, seconds_since
+from signalweave_sdk import Capabilities, Reason, SensorAdapter, fingerprint, seconds_since
 
 log = logging.getLogger("signalweave.sdr")
 
@@ -548,6 +548,13 @@ class SpectrumAdapter(SensorAdapter):
         if (self._moving if moving is None else moving) and key in self._mobile:
             return self._mobile[key]
         return self.config.get(key, default)
+
+    def settings_id(self) -> str:
+        """The levels of the usual bands depend on these. How often it measures, the sweep and the table for a moving
+        node (its readings are marked) do not change them. The driver is left out, as it may name one radio."""
+        plain = ("source", "gain_db", "occupancy_threshold_db", "fft_size", "averages", "spectrum_bins",
+                 "calibration_db")
+        return fingerprint({**{k: self.config.get(k) for k in plain}, "bands": self.bands})
 
     def set_moving(self, moving: bool) -> None:
         if moving != self._moving and self._mobile:

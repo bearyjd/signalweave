@@ -42,6 +42,14 @@ function stepOf(key, shift) {
   const by = shift ? 0.05 : 0.01;
   return { ArrowLeft: [-by, 0], ArrowRight: [by, 0], ArrowUp: [0, -by], ArrowDown: [0, by] }[key] ?? null;
 }
+// The pen places the corners of a zone by keyboard: the arrows move it, Enter or Space places a corner where it is,
+// Backspace takes the last one away. The same `points` if only the pen moved. null: not a key for this.
+function penKey(pen, points, key, shift) {
+  const step = stepOf(key, shift);
+  if (step) return { pen: pen.map((v, k) => inPicture(v + step[k])), points };
+  if (key === "Enter" || key === " ") return { pen, points: [...points, [...pen]] };
+  return key === "Backspace" ? { pen, points: points.slice(0, -1) } : null;
+}
 // A new line: level, where the lines of this camera leave room for its arrow and words, or where they leave most.
 function newLine(lines, W, H) {
   const size = ([x, y]) => [x * W, y * H], there = lines.map((l) => l.points.map(size)), wide = 0.29 * H;

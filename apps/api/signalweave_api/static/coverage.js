@@ -238,6 +238,9 @@ const CHANGES = {
   detector: (s, t) => `What ${s} can detect changed on ${t}. Counts before and after are not comparable.`,
   view_taken: (s, t) => `${s} took the view it had on ${t} as the right one, after it had looked different or blocked. Counts before and after may not be comparable.`,
   choice: (s, t) => `Another camera was chosen for ${s} on ${t}. Counts before and after are not comparable.`,
+  detector_settings: (s, t) => `The detector settings of ${s} changed on ${t}. Counts before and after are not comparable.`,
+  radio_settings: (s, t) => `The settings of the radio ${s} changed on ${t}. Levels before and after are not comparable.`,
+  radio_software: (s, t) => `The software of the radio ${s} changed on ${t}. Levels before and after may differ.`,
   software: (s, t) => `The software of ${s} changed on ${t}. Counts before and after may differ.`,
 };
 // Beside an alert banner: the kinds of change in the time it counts (the alert history names them)

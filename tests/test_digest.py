@@ -177,7 +177,12 @@ def test_hourly_report_against_the_reference(seed):
     # the whole digest agrees with the hours it lists
     d = build_digest(events, tz, now=now, **watched, first_day=first_day, min_days=min_days)
     assert d["hours"] == rep and d["window"]["end"] == format_ts(end)
-    assert d["arrivals"] == sum(r[1] for r in ref)
+    # the headline counts a visit once, also if it entered a zone in several hours: by its first entry
+    firsts: dict[tuple, datetime] = {}
+    for e in sorted(cars, key=lambda e: parse_ts(e["timestamp"])):
+        if e["event_type"] == "vision.vehicle.entered":
+            firsts.setdefault((e["node_id"], e["metadata"]["track_id"]), parse_ts(e["timestamp"]))
+    assert d["arrivals"] == sum(start <= u < end for u in firsts.values())
     assert d["counts"]["incomplete"] == sum(r[0] == "incomplete" for r in ref)
     # no incomplete hour is ever unusual, and an unusual hour is never inside a down stretch
     for h in d["unusual"]:

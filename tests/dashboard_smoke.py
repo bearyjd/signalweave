@@ -2244,7 +2244,7 @@ rows = [json.loads(b) for (b,) in core.db.execute("SELECT body FROM events WHERE
         "event_type IN ('sensor.adapter', 'sensor.zones', 'sensor.lines') ORDER BY rowid DESC LIMIT 200",
         (node, sensor))]
 said = [(e["event_type"], e.get("zone"), e["metadata"]) for e in rows[::-1] if e["timestamp"] == rows[0]["timestamp"]
-        and e.get("zone") != "Just added"]
+        and e.get("zone") != "Just added" and "zones" not in e["metadata"]]  # without how many zones: it changes here
 if extra:
     said.append(("sensor.zones", extra, {"polygon": [0.1, 0.1, 0.3, 0.1, 0.3, 0.3]}))
 for kind, zone, metadata in [*said, ("sensor.health", None, {"state": "ok"})]:

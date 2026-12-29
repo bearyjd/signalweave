@@ -695,8 +695,8 @@ def run(tracker: Callable[..., Tracker], name: str, seed: int, fps: float, level
     got = Counter((m.track.kind, m.zone) for m in moves if m.action == "entered")
     want = Counter((x.kind, z) for x in scene.things if x.real for z in x.want)
     left = [m for m in moves if m.action == "exited"]
-    if name != "clock_back":  # an old limit, also before: an exit then can be lost, or carry a dwell below 0
-        assert Counter((m.track.kind, m.zone) for m in left) == got and all(m.dwell_s >= 0 for m in left)
+    assert Counter((m.track.kind, m.zone) for m in left) == got
+    assert all(m.dwell_s >= 0 if m.dwell_s is not None else name == "clock_back" for m in left)
     out = Result(int(got == want), 0, (want - got).total(), (got - want).total(), people=want.total())
     told = {m.track.track_id for m in moves}
     out.mixed = sum(sum(n >= 3 for n in holds[k].values()) > 1 for k in told)

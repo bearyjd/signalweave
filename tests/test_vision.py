@@ -45,6 +45,26 @@ def test_zone_entry_dwell_exit_and_occlusion():
     assert left.action == "exited" and left.dwell_s == 4 and left.direction == "right"
 
 
+@pytest.mark.parametrize("back", [2.5, 30, 3600])
+def test_a_clock_set_back_while_somebody_is_in_a_zone_gives_no_dwell_time(back):
+    """How long it was is not known then: no number, and never one below 0. The exit still comes."""
+    tr = Tracker(parse_zones([DRIVE]), min_hits=3, max_age_s=5)
+    for i in range(3):
+        entered = tr.update([car(0.1)], at(i))
+    assert [m.action for m in entered] == ["entered"]
+    moves = [m for i in range(3) for m in tr.update([car(0.1)], at(3 + i - back))]
+    moves += tr.update([], at(20 - back))
+    assert [(m.action, m.zone, m.dwell_s) for m in moves] == [("exited", "driveway", None)]
+
+
+def test_a_clock_set_back_just_after_an_entry_does_not_lose_the_exit():
+    tr = Tracker(parse_zones([DRIVE]), min_hits=3, max_age_s=5)
+    for i in range(3):
+        tr.update([car(0.1)], at(100 + i))
+    tr.update([car(0.1)], at(99.5))  # its last sighting is now before its first one
+    assert [(m.action, m.dwell_s) for m in tr.update([], at(120))] == [("exited", None)]
+
+
 def test_one_frame_false_positive_is_ignored_and_returning_is_a_new_track():
     tr = Tracker(parse_zones([DRIVE]), min_hits=3, max_age_s=2)
     tr.update([car(0.5)], at(0))
@@ -595,3 +615,24 @@ def test_a_crossing_is_lost_not_called_stationary_when_boxes_stop_overlapping():
     assert crossing(2, 0.3) == [] and crossing(1, 0.15) == []
     # and a walk across in under about 1.8 s ends before the first track is confirmed (min_hits over the span)
     assert crossing(8, 0.8) == []
+
+
+def test_a_clock_set_back_while_somebody_is_in_view_gives_no_negative_dwell():
+    tr = Tracker(parse_zones([FRAME]), min_hits=2, max_age_s=5)
+    box = [Detection("person", (0.4, 0.4, 0.5, 0.9), 0.9, None, None)]
+    out = []
+    for s in (0, 1, 2, -3600, -3599, -3598):
+        out += tr.update(box, at(s))
+    for s in range(1, 10):
+        out += tr.update([], at(-3598 + s))
+    entered, exited = out
+    assert (entered.action, exited.action) == ("entered", "exited")
+    assert exited.dwell_s is None and exited.at == at(-3598)  # not known after the step, never below 0
+
+
+def test_a_clock_set_back_by_less_than_a_second_gives_no_negative_dwell():
+    tr = Tracker(parse_zones([FRAME]), min_hits=1, max_age_s=5)
+    box = [Detection("person", (0.4, 0.4, 0.5, 0.9), 0.9, None, None)]
+    out = tr.update(box, at(10)) + tr.update(box, at(9.5))
+    out += tr.update([], at(20))
+    assert out[-1].action == "exited" and out[-1].dwell_s == 0.0

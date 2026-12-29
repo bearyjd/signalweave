@@ -157,7 +157,8 @@ def test_rows_finished_while_the_disk_was_full_do_not_hide_the_ones_behind_them(
     assert spool.backlog() == 7
     ids = [json.loads(p)["event_id"][-1] for _, p in spool.pending(limit=4, retry_after=30)]
     assert ids == ["3", "4", "6", "7"]  # 2 was just published
-    assert [json.loads(p)["event_id"][-1] for _, p in spool.pending(limit=2)] == ["2", "3"]  # and is due again
+    # and is due again, behind those never published
+    assert [json.loads(p)["event_id"][-1] for _, p in spool.pending(limit=7)] == ["3", "4", "6", "7", "8", "9", "2"]
     spool.db.execute("PRAGMA query_only=OFF")
     spool._retry_at = 0.0
     spool.enqueue(event(10))
