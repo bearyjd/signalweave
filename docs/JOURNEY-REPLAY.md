@@ -1,0 +1,82 @@
+# Review the synthetic trip
+
+From the checkout with the project dependencies installed, use a new output folder.
+
+```sh
+.venv/bin/python scripts/journey_demo.py --out /tmp/signalweave-trip
+```
+
+Open `/tmp/signalweave-trip/index.html` locally. No service, hardware, network, credentials or
+real coordinates are needed. Omitting `--out` writes the JSON result to standard output.
+All dates are fixed in UTC. Each trip starts at 14:00 on 29 December 2026.
+
+- Look for the short traffic stop, then a GPS gap from 14:02:20 to 14:03:00.
+  The short stop does not split the journey. At 14:05:20 the first mark coincides
+  with a gate opening at home. The receiver reports overflow ten seconds later.
+- The edge reopens its spool and local state at 14:05:40. The second mark at 14:08:50
+  is in another segment. One phone report at 14:09 is delivered twice. Expect one review
+  citing both reasons, two marks with missing camera evidence and no audio.
+- Both trips return home at 14:20:20 after a sustained stop. Both report two presence
+  episodes for enrolled equipment and drain the spool. The control has no safety reports
+  and no review request. No decision attributes a device to a person.
+
+## Verify and replay
+
+```sh
+.venv/bin/python scripts/journey_demo.py --verify /tmp/signalweave-trip
+.venv/bin/python scripts/journey_demo.py --replay /tmp/signalweave-trip/sensor-events.jsonl --dry-run
+.venv/bin/python scripts/journey_demo.py --replay /tmp/signalweave-trip/sensor-events.jsonl
+```
+
+Verification reads only the three named files and compares them with the SHA-256 manifest.
+Keep a trusted copy of the manifest separately. Checksums establish consistency only.
+Files persist until the operator deletes them. This is a synthetic export without media.
+
+Replay accepts a bounded, synthetic subset of the current event envelope. The full batch
+must fit in 4 MiB and 4096 lines. Individual records over 16 KiB are rejected. Dry run
+checks the projection and identifiers before any ingestion. Replay orders accepted events
+by time into a fresh in-memory core. No production store, live alert or private report is
+involved. It uses the demo end time and rejects future events. Events aged 72 hours or more
+count as expired. The supplied projection yields 129 accepted sensor events and two enrolled
+episodes. Repeating a line increments the duplicate count. A conflicting copy is rejected.
+Replay of the sensor file alone cannot reconstruct private marks, speed or precise routes.
+
+## What runs where
+
+Baseline `d5f3a0b5da6917460132d81f612fac6a839ce1f3` from upstream main. The existing live
+path is CameraAdapter → EdgeNode → PrivacyFilter → SQLite Spool → MQTT transport →
+CoreService.ingest → event storage → authenticated /api/history → dashboard History.
+Core repeats schema, identifier and consent checks. Confirmation clears local payloads.
+The shared journey rules belong in analytics so edge and core can use the same replay clock.
+The demo calls edge policy and core directly, with separate home and portable paths.
+Every portable sensor delivery is retried before confirmation. Private reports stay in a
+separate temporary SQLite journal and are copied twice to an isolated review store.
+This checks recovery from a scripted restart. Real power failure, authenticated private
+sync, overlapping evidence holds and exact live expiry remain open.
+
+| Feed and contract | Clock and validity | Projection, retention and failure |
+|---|---|---|
+| gpsd TPV or frozen simulator | UTC fixes, monotonic seconds, speed in m/s, displacement and uncertainty in m | Sensitive gps.fix, standard. Demo retains fix and movement only. Invalid or stale samples break dwell and suspend segment confidence. |
+| Camera frames via SDK | Capture UTC and normalized boxes | Sensitive visitor events, standard. Coarse clothing on eligible images. Hidden regions withhold labels. Low light can yield unknown. |
+| Enrolled presence via SDK | UTC changes of state | Sensitive, short. Revocable enrollment reference. Silence never implies departure. Withdrawal erases linked history. |
+| Contact via SDK | UTC open or closed | Standard, gate state. A home node stays active on its own schedule. |
+| Approved receiver summary | UTC, calibrated dBm and occupancy fraction | Aggregate band power, standard. Suspect, overflow and uncalibrated inputs yield health only. No raw samples. |
+| Owner mark or phone warning | Original source key and elapsed seconds | Separate synthetic journal for the run. Nearby reports stay informational. Copies share one key. No private household API. |
+
+## Pico and release checks
+
+Pico is a logical host. The tested Pi and Pico may differ. The existing operator preflight
+`python3 scripts/pi_preflight.py` lists local facts without opening devices. Verify the
+capture owner, driver versions, clock, available storage, GPS fix, camera and power budget
+on site before any integration. No service changes or physical tests accompany this release.
+
+- **Experimental** — replay, clothing estimates, enrolled episode counts, SDK summary input.
+- **Hardware-dependent** — field accuracy, temperature, battery, camera coverage and RF calibration.
+- **Unsupported in this increment** — transmission, live journey recording, automatic Android ingestion.
+- **Proven** — no new hardware capabilities promoted. See [measurements](../research/HARDWARE-BENCHMARKS.md).
+
+Upgrade the core and dashboard before the cameras. The two optional color keys require no
+envelope or database migration. Older servers reject events that include them. Roll back
+the producers first, drain outstanding messages on the newer server, and keep the newer
+reader for labeled history. Test both stores and restore a disposable backup before release.
+Require independent review and green CI. Keep outbound contact and recording off.

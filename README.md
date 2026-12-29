@@ -4,7 +4,11 @@
 
 **[North Star v1.1](docs/NORTH-STAR.md)** governs product priorities and acceptance.
 
-**Multimodal sensing, sensor fusion, and temporal pattern analysis.**
+**Offline-first incident review for home and travel.**
+
+[Replay a synthetic journey](docs/JOURNEY-REPLAY.md) with
+`.venv/bin/python scripts/journey_demo.py`. Unwanted accompaniment review is experimental.
+Live deployments still use the existing residential and sensor workflows.
 
 Repository: https://github.com/bearyjd/signalweave (CI runs there; no hosted deployment). You can run it from
 [your own git host](docs/HOSTING.md).
@@ -84,7 +88,7 @@ simulated sensors. It also covers updates, backups, troubleshooting and removal.
 [Benchmarks](research/HARDWARE-BENCHMARKS.md) · [Lab results](research/lab/RESULTS.md)
 
 ## Non-negotiables
-1. Receive-only RF. No communication payloads; no subscriber or equipment identifiers in production.
+1. Capture is receive-only. The separate authorized mode in ADR-0052 is unavailable. No communication payloads; no subscriber or equipment identifiers in production.
 2. No persistent identities for unknown people, vehicles or devices; no identity graphs.
 3. Local-first: no telemetry or cloud upload.
 4. Lab research uses synthetic fixtures and enrolled, consenting participants only.

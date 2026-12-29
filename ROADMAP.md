@@ -8,7 +8,17 @@ Earlier planning below is historical. Preserve measurements and open hardware ch
 Follow §11 in order. M0 establishes the baseline, M1 delivers offline journey review,
 M2 covers concurrent home activity and clothing history, M3 integrates Pico summaries,
 M4 secures evidence, M5 adds Android and M6 verifies field operation.
-All remain open until their acceptance evidence is recorded.
+[Baseline, operator steps and source mapping](docs/JOURNEY-REPLAY.md)
+
+| Step | Available evidence | Open acceptance work |
+|---|---|---|
+| M0 | ADR-0052, preflight, source mapping and baseline | Confirm Pico inventory and release checks |
+| M1 | journey_demo.py, test_journey.py and test_journey_demo.py | Live owner access, private sync, manual controls and full GPS handoff |
+| M2 | test_vision.py, test_event_history.py and test_timeline.py | Field evaluation and incident exclusions from baseline learning |
+| M3 | test_sdr_summary.py, synthetic overflow | Wire the existing approved producer on Pico, benchmark resource limits |
+| M4 | Synthetic report, manifest and altered-file test | Encrypted segment buffer, holds, expiry, recovery |
+| M5 | Synthetic phone warning and deduplication only | Android pairing, UI and device verification |
+| M6 | Deployment guides and existing hardware measurements | Supervised trials and release sign-off |
 
 ## Historical roadmap
 

@@ -55,3 +55,17 @@ each, then a check of those fixes that found 8 more; all fixed with regression t
 
 ## Residual risks
 Physical access, a malicious administrator, and legal exposure (PRIVACY.md).
+
+## Journey review and controls (ADR-0052)
+
+The demonstration processes synthetic data only. Production release gates remain open.
+
+- A stolen portable node or unsafe phone could reveal journeys. Require device-bound keys,
+  a recovery drill, revocation, precise routes off by default and expiry across replicas.
+- A household viewer may share the dashboard. Keep private reports out of ordinary event history.
+  Require owner access, fresh authentication for export and location-free notification previews.
+- Color results and enrollment counts can be misread as identification. Preserve source events,
+  masks, withdrawal, timestamps and gaps. Show uncertain estimates separately.
+- An altered archive can include a replacement manifest. Verify against a separately trusted copy.
+- A capture process must never authorize transmission. Enforce every §8 prerequisite independently
+  of the receiver. No current component implements that transmit mode.
