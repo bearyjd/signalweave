@@ -96,6 +96,17 @@ def transaction(path, now):
         cutoff = _stamp(now - WINDOW)
         db.execute("DELETE FROM journal WHERE at<=?", (cutoff,))
         db.execute("DELETE FROM access WHERE at<=?", (cutoff,))
+        # Additive migration for journals created before local GPS support.
+        db.execute("""CREATE TABLE IF NOT EXISTS gps(
+            id INTEGER PRIMARY KEY CHECK(id=1), armed INTEGER, departed INTEGER,
+            segment INTEGER, last_fix TEXT, mode TEXT)""")
+        db.execute("INSERT OR IGNORE INTO gps VALUES(1,1,0,0,NULL,NULL)")
+        db.execute("""CREATE TABLE IF NOT EXISTS coverage(
+            since TEXT PRIMARY KEY, until TEXT, segment INTEGER, mode TEXT)""")
+        db.execute("CREATE INDEX IF NOT EXISTS coverage_until ON coverage(until)")
+        db.execute("DELETE FROM coverage WHERE until<=?", (cutoff,))
+        db.execute("UPDATE coverage SET since=? WHERE since<? AND until>?", (cutoff, cutoff, cutoff))
+        db.execute("UPDATE gps SET last_fix=NULL,mode=NULL WHERE last_fix<=?", (cutoff,))
         yield db
 
 
@@ -160,6 +171,9 @@ def apply(db, now, command):
         raise ValueError("invalid action")
     saved = _write(db, command["id"], action, _stamp(now), False)
     if action in CONTROLS:
+        db.execute("UPDATE gps SET last_fix=NULL")
+        if action in ("start", "end"):
+            db.execute("UPDATE gps SET armed=?,departed=0,segment=0,mode=NULL", (action == "start",))
         start = _stamp(now) if action == "start" else None
         db.execute("UPDATE current SET revision=?,state=?,started=CASE WHEN ? THEN started ELSE ? END WHERE id=1",
                    (command["id"], STATE[action], action in ("pause", "resume"), start))
@@ -173,14 +187,33 @@ def snapshot(db, now):
     entries = []
     started, = db.execute("SELECT started FROM current WHERE id=1").fetchone()
     trip, history = Journey(), Journey()
+    armed, _, _, last, mode = db.execute("SELECT armed,departed,segment,last_fix,mode FROM gps").fetchone()
+    fresh = last is not None and _stamp(now - timedelta(seconds=15)) <= last <= _stamp(now)
+    spans = list(db.execute("SELECT since,until,segment,mode FROM coverage ORDER BY since"))
+    cursor = 0
+    marked = set()
     for key, at, action, imported in db.execute("SELECT * FROM journal ORDER BY at,rowid"):
+        entry = {"at": at, "action": action, "imported": bool(imported)}
+        entries.append(entry)
+        if action in ("start", "end"):
+            marked.clear()
+            trip = Journey()
         if action in REPORTS:
             history.report(key, parse_ts(at).timestamp(), action)
+            while cursor < len(spans) and spans[cursor][1] < at:
+                cursor += 1
+            if cursor < len(spans) and spans[cursor][0] <= at:
+                entry["segment"] = spans[cursor][2]
+                if action == "mark":
+                    marked.add(entry["segment"])
+                    entry["separate_marks"] = len(marked) >= 2
             if started and at >= started:
                 trip.report(key, parse_ts(at).timestamp(), action)
-        entries.append({"at": at, "action": action, "imported": bool(imported)})
+                trip.reports[key]["segment"] = entry.get("segment")
     decision = trip.review()
     return {"revision": revision, "state": state, "controls": NEXT[state], "entries": entries,
+            "gps": {"armed": bool(armed), "mode": mode if fresh else None, "last_fix": last,
+                    "coverage": [{"since": a, "until": b, "segment": n, "mode": m} for a, b, n, m in spans[-512:]]},
             "urgency": decision["urgency"], "reasons": decision["reasons"], "rule": decision["rule"],
             "history_reasons": history.review()["reasons"], "as_of": _stamp(now)}
 

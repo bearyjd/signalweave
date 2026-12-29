@@ -20,12 +20,43 @@ def _distance(a, b):
     return 12_742_000 * asin(min(1, sqrt(h)))
 
 
+class HomeZone:
+    """Only a confirmed departure followed by a sustained, unambiguous stop can close a trip."""
+
+    def __init__(self, lat, lon, radius_m):
+        self._center = radians(_number(lat, -90, 90)), radians(_number(lon, -180, 180))
+        self.radius = _number(radius_m, 30, 5000)
+        self.departed = False
+        self.reset_dwell()
+
+    def reset_dwell(self):
+        self._outside = self._inside = None
+
+    def observe(self, point, error, speed, measured):
+        distance = _distance(self._center, point)
+        if distance - error > self.radius + 20:
+            if self._outside is None:
+                self._outside = measured
+            if measured - self._outside >= 30:
+                self.departed = True
+        else:
+            self._outside = None
+        if self.departed and distance + error <= self.radius and speed < 0.5:
+            if self._inside is None:
+                self._inside = measured
+            return measured - self._inside >= 600
+        self._inside = None
+        return False
+
+
 class PortableGPS:
     """Elapsed seconds and UTC receipt times are independent. Keep only transient position anchors."""
 
-    def __init__(self, trip: Journey, *, restart_at=None):
+    def __init__(self, trip: Journey, *, restart_at=None, zone=None):
         self.trip = trip
+        self.zone = zone
         self._time = None
+        self.not_before = None
         self._offset = 0
         if restart_at is not None and trip.received is not None:
             # A new monotonic epoch has no reliable duration relative to the old one.
@@ -46,6 +77,8 @@ class PortableGPS:
         return clock + self._offset
 
     def _clear(self):
+        if self.zone is not None:
+            self.zone.reset_dwell()
         self._anchor = self._previous = None
         self.quality = {"source": "gpsd", "valid": False}
 
@@ -79,6 +112,8 @@ class PortableGPS:
             if not isinstance(stamp, str) or not stamp.endswith("Z"):
                 raise ValueError
             when = parse_ts(stamp)
+            if self.not_before is not None and when < self.not_before:
+                return
             age = _number((now - when).total_seconds(), 0, 15)
             speed = _number(msg["speed"], 0, 100)
             if "eph" in msg:
@@ -110,6 +145,8 @@ class PortableGPS:
                 return
         if self._anchor is None or trip.moving is None:
             self._anchor = point
+        if self.zone is not None:
+            home = self.zone.observe(point, error, speed, measured)
         trip.fix(elapsed, speed=speed, accuracy=error, displacement=_distance(self._anchor, point), age=age, home=home)
         if trip.ended:
             self._clear()

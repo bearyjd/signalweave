@@ -2819,7 +2819,22 @@ Commit a manual transition and revision together. Preserve current state across 
 expiry. Keep the active review separate from historical warnings. Use random report IDs for
 idempotent, bounded handoff and reserve capacity for manual actions. Copies remain sensitive
 and unverified. Keep them out of the event bus, household exports and automated backups.
-See [operation, limits and rollback](PRIVATE-JOURNEYS.md). Automatic pairing and GPS remain open.
+See [operation, limits and rollback](PRIVATE-JOURNEYS.md). Automatic pairing remains open. See ADR-0054 for local GPS.
+
+<a id="adr-0054"></a>
+### ADR-0054: Keep portable GPS coverage in the private journal
+
+2026-12-29. Experimental. An explicitly started worker consumes the local gpsd feed.
+Use an exclusive worker lock and poll outside the journal transaction. Check the control
+revision again before commit so a racing owner action takes precedence. Keep the home
+center in a separate protected file. Process coordinates and accuracy locally, recording
+only coverage intervals, segments, movement categories and minimal recovery state.
+A local clock gap breaks coverage. An ambiguous boundary resets the home dwell timer.
+
+Extend existing private journals transactionally on first use. No household envelope,
+spool or export changes. Expire coverage with the journal. Older binaries ignore these
+tables and cannot coordinate with the new worker. Stop it before rollback. See the
+[operator guide](PRIVATE-JOURNEYS.md) for lifecycle and manual overrides.
 
 ## Open questions
 - Zone polygons are in image space; world-space mapping would be needed for speed or distance.

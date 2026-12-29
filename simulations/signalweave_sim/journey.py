@@ -9,7 +9,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from signalweave_adapter_sdr.summary import SummaryAdapter
 from signalweave_analytics.journey import Journey, enrolled_episodes
-from signalweave_analytics.portable import PortableGPS
+from signalweave_analytics.portable import HomeZone, PortableGPS
 from signalweave_core import CoreService
 from signalweave_edge.privacy import PrivacyFilter, PrivacyPolicy
 from signalweave_edge.spool import Spool
@@ -69,7 +69,8 @@ def run(root: Path, concerns=True, *, capture=None):
 
     # Private reports use a separate local journal. They never enter household history.
     journal = open_journal(root / "reports.db")
-    gps = PortableGPS(trip)
+    zone = HomeZone(0, 0, 50)
+    gps = PortableGPS(trip, zone=zone)
     longitude = 0.0
     for at in range(0, 1221, 10):
         now = START + timedelta(seconds=at)
@@ -82,7 +83,7 @@ def run(root: Path, concerns=True, *, capture=None):
              ["no_fix"] if gap else [])
         tpv = {"class": "TPV", "mode": 1 if gap else 3, "time": format_ts(now), "eph": 5,
                "speed": speed, "lat": 0.0, "lon": longitude, "provenance": {"synthetic": True}}
-        gps.observe(tpv, now, at, home=abs(longitude) < 0.0001)
+        gps.observe(tpv, now, at)
         if at in (50, 60, 120, 410):
             emit("pico", "equipment", "presence.enrolled_device", {"enrollment_ref": "kit", "present": at != 120})
         if at == 320:
@@ -108,7 +109,7 @@ def run(root: Path, concerns=True, *, capture=None):
             spool = Spool(str(root / "edge.db"))
             journal = open_journal(root / "reports.db")
             trip = restore(journal)
-            gps = PortableGPS(trip)
+            gps = PortableGPS(trip, zone=zone)
 
     receiver.stop()
     for _seq, payload in list(spool.pending()):

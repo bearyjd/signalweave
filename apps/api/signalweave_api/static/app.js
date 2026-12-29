@@ -1818,7 +1818,7 @@ let journeyGeneration = 0, journeyWriting = false;
 function forgetJourney() {
   ++journeyGeneration;
   journeyWriting = false;
-  for (const name of ["buttons", "state", "review", "rows", "message"]) $("#journey" + name).replaceChildren();
+  for (const name of ["buttons", "state", "review", "rows", "message", "gps", "coverage"]) $("#journey" + name).replaceChildren();
   $("#journeyfile").value = "";
   $("#journeyimport").disabled = false;
   $("#journeyfile").closest("details").open = false;
@@ -1826,6 +1826,14 @@ function forgetJourney() {
 function drawJourney(data) {
   $("#journeystate").textContent = { idle: "No journey open", active: "Journey active", paused: "Journey paused" }[data.state];
   if (data.state !== "idle") $("#journeystate").textContent += " · " + { routine: "Routine", review: "Review requested", urgent: "Urgent mark" }[data.urgency];
+  const modes = { stationary: "No confirmed movement", moving: "Moving", pedestrian: "Possible walking",
+    vehicular: "Possible vehicle travel", stopped: "Stopped", parked: "Possible parking" };
+  const gps = data.gps;
+  $("#journeygps").textContent = data.state === "paused" ? "Journey GPS paused."
+    : !gps.armed ? "Automatic start suspended."
+    : gps.mode ? "GPS at " + when(gps.last_fix) + " · " + modes[gps.mode] : "No recent journey GPS fix.";
+  $("#journeycoverage").replaceChildren(...gps.coverage.slice().reverse().map(span =>
+    el("li", when(span.since) + " – " + when(span.until) + " · " + modes[span.mode] + " · segment " + span.segment)));
   const controls = ["mark", ...data.controls, "nearby", "travel", "distress"];
   $("#journeybuttons").replaceChildren(...controls.map(action => {
     const button = el("button", journeyActions[action], action === "mark" ? "" : "quiet");
@@ -1834,11 +1842,14 @@ function drawJourney(data) {
     return button;
   }));
   const reasons = [];
+  if (data.reasons.includes("owner_marks_in_separate_segments")) reasons.push("You marked concerns in separate journey segments.");
   if (data.history_reasons.includes("explicit_distress")) reasons.push("An urgent mark was saved.");
   if (data.history_reasons.includes("phone_reported_travel")) reasons.push("A phone warning reported travel with you.");
   $("#journeyreview").textContent = reasons.join(" ") || "No urgent marks or travel warnings recorded in this period.";
   $("#journeyrows").replaceChildren(...data.entries.slice().reverse().map(entry =>
-    el("li", when(entry.at) + " · " + journeyActions[entry.action] + (entry.imported ? " · imported" : ""))));
+    el("li", when(entry.at) + " · " + journeyActions[entry.action] + (entry.imported ? " · imported" : "")
+      + (entry.segment ? " · segment " + entry.segment : "")
+      + (entry.separate_marks ? " · concerns marked in different segments" : ""))));
 }
 async function currentJourney() {
   if (journeyWriting) return;
@@ -1894,7 +1905,7 @@ $("#journeyimport").onclick = () => saveJourney("import");
 const TABS = { Overview: overview, Journey: currentJourney, Activity: activity, History: eventHistory, Timeline: () => Promise.all([periodTimeline(), unrecognizedSeen()]), Radio: radio, Admin: admin };
 // Overview shows what is happening now; Activity and Radio show hourly and daily quantities, a minute is enough. A list
 // being read (History) and forms being filled in (Admin) are not replaced under the reader: they have a button.
-const REFRESH_MS = { Overview: 10000, Activity: 60000, Timeline: 60000, Radio: 60000 };
+const REFRESH_MS = { Journey: 10000, Overview: 10000, Activity: 60000, Timeline: 60000, Radio: 60000 };
 
 // Admin holds nothing a viewer may see or do, so a viewer has no such view.
 const views = () => Object.keys(TABS).filter((v) => v === "Journey" ? !!me.journey : (me.places ? ["Overview", "Activity", "History"].includes(v) : (v !== "Admin" && v !== "Timeline") || me.role !== "viewer"));

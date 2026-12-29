@@ -44,7 +44,9 @@
     <div class="card">
       <h2>Private journey</h2>
       <p id="journeystate" role="status"></p>
-      <p>No GPS, video or audio is collected here. Pausing keeps manual marks available.
+      <p id="journeygps"></p>
+      <p>Pausing stops journey GPS updates and keeps manual marks available. Ending manually
+        blocks automatic starts until you start again. No video or audio is collected here.
         This journal never calls or messages anyone.</p>
       <div class="row" id="journeybuttons"></div>
       <p id="journeymessage" role="status"></p>
@@ -59,6 +61,9 @@
       <p id="journeyreview"></p>
       <p>Times alone cannot establish a shared cause. Someone following without observable events may go undetected.</p>
       <ol id="journeyrows"></ol>
+      <h3>GPS coverage</h3>
+      <p>Up to 512 recent intervals show usable fixes. Time between intervals may have no coverage.</p>
+      <ol id="journeycoverage"></ol>
     </div>
   </section>
 

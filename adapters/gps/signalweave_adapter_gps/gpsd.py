@@ -105,7 +105,7 @@ class GpsdGps(SensorAdapter):
         self._connect_error: Exception | None = None
         self._reset()
 
-    def bind_journey(self, trip, *, clock=time.monotonic, reboot=False):
+    def bind_journey(self, trip, *, clock=time.monotonic, reboot=False, zone=None):
         """Opt in locally before polling. Use the same monotonic clock for controls and marks."""
         if self._sends_position:
             raise ValueError("portable journeys require position=false")
@@ -113,7 +113,7 @@ class GpsdGps(SensorAdapter):
 
         reading = clock()
         reset = reboot or (trip.received is not None and reading < trip.received)
-        self._portable = PortableGPS(trip, restart_at=reading if reset else None)
+        self._portable = PortableGPS(trip, restart_at=reading if reset else None, zone=zone)
         self._clock = clock
         return self._portable
 

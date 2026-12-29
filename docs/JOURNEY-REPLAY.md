@@ -59,9 +59,9 @@ if required. The elapsed time across the outage is unknown. Continue using
 gps.elapsed for marks and controls. A restored snapshot must belong to this node
 and journey. The caller owns checkpoint storage and reboot detection.
 
-The simulator checks a synthetic home area. The adapter by itself cannot confirm
-return home. Live geofence configuration, automatic binding to the private journal,
-phone fallback, hardware accuracy and power-loss trials remain open. The replay
+The simulator and [optional local worker](PRIVATE-JOURNEYS.md) share the same home-zone
+rules. The adapter alone needs an explicitly supplied zone. Phone fallback, hardware
+accuracy and power-loss trials remain open. The replay
 folder contains no raw coordinates, bearings or speeds.
 
 ## Manual session rules

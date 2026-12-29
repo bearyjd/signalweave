@@ -1,8 +1,8 @@
 # Private journey journal
 
 Experimental, disabled by default. Use this journal to mark incidents without a GPS fix,
-record a phone warning, and bring offline reports into one private review. It collects no
-coordinates, audio, images or device identifiers. The buttons record what you report.
+record a phone warning, and bring offline reports into one private review. It stores no
+route coordinates, audio, images or device identifiers. Optional GPS processing uses positions in memory. The buttons record what you report.
 They do not scan nearby radios, verify a warning, contact anyone or control other sensors.
 
 ## Set up one owner
@@ -44,6 +44,61 @@ A nearby scan is informational. Missing observations cannot establish safety.
 If a save is unconfirmed, refresh before trying again. Concurrent controls with an
 outdated revision are refused. Direct retries with the same request ID deduplicate
 within the retained history. A new button press creates a new request.
+
+## Optional local GPS worker
+
+Experimental on Linux. Leave this off for manual-only operation. Use a portable host
+with the private journal on its local disk and one trusted owner receiver already
+served by gpsd on loopback. The worker subscribes to gpsd and never opens a device.
+Use a single position source. Do not run against a shared network filesystem.
+The worker and the API must use the same file and clock for dashboard updates.
+A separate offline journal can run the worker alone. Report handoff excludes GPS.
+
+Create a private file named home.json in the protected directory above with permissions
+0600. It must contain only lat and lon in decimal degrees and radius_m from 30 to 5000.
+This synthetic example shows the format. Keep actual coordinates out of version control,
+shell arguments, backups and the household settings.
+
+```json
+{"lat": 0.0, "lon": 0.0, "radius_m": 50}
+```
+
+Once the operator has configured the home area, start the foreground worker from the
+checkout using the same OS account and journal as above.
+
+```sh
+export PYTHONPATH=packages/event-schema:packages/plugin-sdk:packages/analytics:apps/api:adapters/gps
+.venv/bin/python -m signalweave_api.journey_gps "$SW_JOURNEY_DB" --home "$HOME/.signalweave-private/home.json"
+```
+
+A second worker on the same file refuses to start. Stop with Ctrl-C. The worker can
+open and close journeys without the dashboard. It does not activate media recording,
+transmission or notifications. A manual start needs no fix. Otherwise an idle, armed
+journal starts after 30 seconds above 0.8 m/s with displacement exceeding both
+position errors combined. Starting automatically also works with no initial home fix.
+
+- Departure needs 30 seconds with the uncertainty circle entirely outside the radius
+  plus 20 m. Returning requires the circle entirely inside the radius and speed below
+  0.5 m/s continuously for ten minutes. A gap or ambiguous fix resets the return timer.
+  Automatic closure leaves the next start armed. End manually before moving the home area.
+- Pause stops GPS processing on the next worker cycle and rejects any racing update.
+  Resume needs a new fix. Marks remain available. Manual end suspends automatic starts
+  indefinitely until an explicit start. This also applies across worker restarts.
+- The dashboard refreshes every ten seconds and shows up to 512 recent coverage
+  intervals. A fix older than 15 seconds is stale. A manual mark or imported report
+  receives a segment only inside a recorded interval. A live mark may have to wait for
+  the next fix. Two marks in different segments of one trip prompt review. This cannot
+  establish a common cause or identify anyone.
+- A restart preserves the active segment, confirmed stop and departure, then starts
+  new dwell timers and a new coverage interval. A disconnected worker cannot fill gaps.
+  Keep the clock synchronized. Local coverage and reports expire after 72 hours on
+  successful cleanup. Current controls and minimal trip state persist until closure.
+  The home file remains until the operator removes it.
+
+Stop the worker before disabling or restoring the journal. Removing the API setting alone
+does not stop a separately running worker. These are synthetic and loopback test results.
+Real GPS accuracy, multiple receivers, background service supervision and phone fallback
+remain unverified.
 
 ## Bring in offline reports
 

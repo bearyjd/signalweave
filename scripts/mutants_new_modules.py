@@ -49,7 +49,9 @@ class Target:
 TARGETS: dict[str, Target] = {
     "sdr_summary": Target("adapters/sdr/signalweave_adapter_sdr/summary.py", ("tests/test_sdr_summary.py",)),
     "portable": Target("packages/analytics/signalweave_analytics/portable.py",
-                       ("tests/test_portable.py", "tests/test_gaps_portable.py")),
+                       ("tests/test_portable.py", "tests/test_gaps_portable.py", "tests/test_home_zone.py")),
+    "journey_gps": Target("apps/api/signalweave_api/journey_gps.py",
+                          ("tests/test_journey_gps.py", "tests/test_gaps_journey_gps.py")),
     "private_journal": Target("apps/api/signalweave_api/journeys.py",
                               ("tests/test_private_journal.py", "tests/test_gaps_private_journal.py")),
     "journey": Target("packages/analytics/signalweave_analytics/journey.py", ("tests/test_journey.py",)),
@@ -300,6 +302,18 @@ TARGETS: dict[str, Target] = {
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
+    "private_journal:transaction:swap:db.execute('DELETE FROM access WHERE at<=?', (cutoff,))#1":
+        "Deleting expired read counts is independent of creating the GPS state table.",
+    "private_journal:transaction:swap:db.execute('INSERT OR IGNORE INTO gps VALUES(1,1,0,0,NULL,NULL)')#1":
+        "Seeding GPS state does not reference the separate coverage table.",
+    "private_journal:transaction:swap:db.execute('CREATE INDEX IF NOT EXISTS coverage_until ON coverage(unti#1":
+        "Creating the expiry index before or after pruning leaves the same rows and index.",
+    "private_journal:transaction:swap:db.execute('DELETE FROM coverage WHERE until<=?', (cutoff,))#1":
+        "Clipping intervals that end after cutoff and deleting those ending by cutoff affect disjoint rows.",
+    "private_journal:transaction:swap:db.execute('UPDATE coverage SET since=? WHERE since<? AND until>?', (c#1":
+        "Clipping a retained interval and expiring the last GPS fix act on independent tables.",
+    "journey_gps:Follower.step:swap:db.execute('UPDATE gps SET armed=1')#1":
+        "Stopping the adapter and setting the next automatic start are independent before commit.",
     "portable:PortableGPS._gap:swap:self._clear()#1":
         "Invalidating the journey fix and clearing the independent in-memory position anchors commute.",
     "portable:PortableGPS.observe:const:30#1":
