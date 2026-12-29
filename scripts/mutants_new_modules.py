@@ -1077,8 +1077,6 @@ EQUIVALENT: dict[str, str] = {
         "different tables, in one transaction",
     "audit_page:CoreService.audit_page:const:1#1":
         "one more row than is needed is read, to see whether there are older ones: two more tell the same",
-    "accounts:AuthStore.set_user:swap:db.execute('INSERT INTO given_passwords VALUES (?,?)', (name, salt))#1":
-        "different tables, in one transaction",
     "accounts:AuthStore.delete_user:swap:db.execute('DELETE FROM given_passwords WHERE name=?', (name,))#1":
         "different tables, in one transaction",
     "accounts:AuthStore.delete_user:swap:forget_limit(db, name)#1": "different tables, in one transaction",
