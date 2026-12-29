@@ -11,12 +11,14 @@ from signalweave_analytics.journey import Journey, enrolled_episodes
 from signalweave_core import CoreService
 from signalweave_edge.privacy import PrivacyFilter, PrivacyPolicy
 from signalweave_edge.spool import Spool
-from signalweave_events import make_event, validate_event
+from signalweave_events import format_ts, make_event, parse_ts, validate_event
+from signalweave_events.privacy import violation
+from signalweave_sdk import seconds_since
 
 START = datetime(2026, 12, 29, 14, tzinfo=timezone.utc)
 
 
-def run(root: Path, concerns=True):
+def run(root: Path, concerns=True, *, capture=None):
     core = CoreService()
     spool = Spool(str(root / "edge.db"))
     trip = Journey()
@@ -91,10 +93,16 @@ def run(root: Path, concerns=True):
         raise RuntimeError("incomplete private replay")
     trip.reports = received
     events = core.events(synthetic=True)
-    summary = {"provenance": {"synthetic": True}, "review": trip.review(), "backlog": spool.backlog(),
+    if capture is not None:
+        capture.extend(events)
+    diagnostics = [{"at": seconds_since(parse_ts(e["timestamp"]), START), "reason": "overflow"}
+                   for e in events if "overflow" in e["quality"]["flags"]]
+    summary = {"start_utc": format_ts(START), "diagnostics": diagnostics,
+               "transport": [(0, "Offline"), (340, "Restart with pending events"), (at, "Reconnected")],
+               "provenance": {"synthetic": True}, "review": trip.review(), "backlog": spool.backlog(),
                "home": [e["timestamp"] for e in events if e["event_type"] == "contact.state"],
                "equipment_episodes": enrolled_episodes(events).get((True, "pico", "kit"), 0),
-               "overflows": sum("overflow" in e["quality"]["flags"] for e in events),
+               "overflows": len(diagnostics),
                "evidence": {k: {"camera": "missing", "audio": "disabled"} for k, r in trip.reports.items()
                             if r["kind"] == "mark"}}
     spool.db.close()
@@ -102,9 +110,73 @@ def run(root: Path, concerns=True):
     return summary
 
 
-def demo():
+def demo(*, capture=None):
     results = {}
     for name in ("journey", "control"):
         with TemporaryDirectory() as root:
-            results[name] = run(Path(root), name == "journey")
+            results[name] = run(Path(root), name == "journey", capture=capture if name == "journey" else None)
     return results
+
+# Import only the minimized synthetic projection emitted by the demonstration.
+# Never import the reports journal or connect to the operational database.
+FIELDS = {
+    "gps.fix": {"fix", "moving"},
+    "sensor.health": {"state"},
+    "presence.enrolled_device": {"enrollment_ref", "present", "withdrawn"},
+    "contact.state": {"name", "open"},
+}
+MAX_BYTES = 4 * 1024 * 1024
+MAX_ROWS = 4096
+MAX_LINE = 16384
+
+
+def _unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate key")
+    return result
+
+
+def replay(stream, *, now, dry_run=False):
+    """Bound the entire batch before replay. Return counts only. No live notifications."""
+    data = stream.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES or data.count(b"\n") + int(not data.endswith(b"\n")) > MAX_ROWS:
+        raise ValueError("batch limit exceeded")
+    counts = dict(accepted=0, duplicate=0, expired=0, rejected=0)
+    batch = {}
+    for line in data.removesuffix(b"\n").split(b"\n") if data else ():
+        try:
+            if len(line) > MAX_LINE:
+                raise ValueError("oversize")
+            event = json.loads(line.decode("utf-8"), object_pairs_hook=_unique)
+            if not isinstance(event, dict) or validate_event(event) or violation(event):
+                raise ValueError("invalid")
+            fields = FIELDS.get(event["event_type"])
+            if not fields or not event["metadata"].keys() <= fields or event["provenance"]["synthetic"] is not True:
+                raise ValueError("outside projection")
+            at = parse_ts(event["timestamp"])
+            if at > now:
+                raise ValueError("future")
+            if seconds_since(now, at) >= 72 * 3600:
+                counts["expired"] += 1
+                continue
+            key = event["event_id"]
+            if key in batch:
+                counts["duplicate" if batch[key] == event else "rejected"] += 1
+                continue
+            batch[key] = event
+        except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
+            counts["rejected"] += 1
+
+    if dry_run:
+        counts["accepted"] = len(batch)
+        return counts
+    core = CoreService()
+    try:
+        for event in sorted(batch.values(), key=lambda e: parse_ts(e["timestamp"])):
+            outcome = core.ingest(json.dumps(event), now, source_node=event["node_id"])
+            counts[outcome] += 1
+        counts["equipment_episodes"] = sum(enrolled_episodes(core.events(synthetic=True)).values())
+    finally:
+        core.close()
+    return counts
