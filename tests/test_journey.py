@@ -70,3 +70,52 @@ def test_reenrollment():
     history = [presence(1), presence(2, True), presence(2)]
     assert not enrolled_episodes(history)
     assert enrolled_episodes(history + [presence(3)]) == {(True, "n", "kit"): 1}
+
+
+def test_fix_boundaries():
+    j = Journey()
+    assert j.segment == 0 and j.initial_error == 0
+    j.fix(15, speed=100, accuracy=30, displacement=0, age=15)
+    assert j.last == 0 and j.covered
+    j.fix(15, speed=1, accuracy=1, displacement=10)
+    assert j.last == 0
+    j.fix(16, speed=6, accuracy=2, displacement=100)
+    assert j.transitions == [(0, "gps_available"), (15, "gps_gap"), (16, "gps_available")]
+    j.fix(17, speed=-1, accuracy=0, displacement=0)
+    assert not j.covered and j.transitions[-1] == (17, "gps_gap")
+    j.fix(18, speed=6, accuracy=2, displacement=0, age=2)
+    assert not j.covered
+
+
+def test_movement_thresholds_and_stops():
+    j = Journey()
+
+    def fix(at, speed):
+        j.fix(at, speed=speed, accuracy=1, displacement=at)
+
+    for at, speed in [(0, 1), (10, 6), (20, 6), (30, 6)]:
+        fix(at, speed)
+    assert j.mode == "vehicular" and j.segment == 1
+    fix(31, 6)
+    assert j.segment == 1
+    j.report("limit", 46, "mark")
+    assert j.reports["limit"]["segment"] == 1
+    for at in range(40, 141, 10):
+        fix(at, 0.5)
+    assert j.mode == "vehicular" and j.stopped is None
+    for at in range(150, 241, 10):
+        fix(at, 0)
+    assert j.mode == "stopped" and j.segment == 2
+    j.report("help", 240, "distress")
+    assert j.review()["reasons"] == ["explicit_distress"]
+    for at, speed in [(250, 1), (260, 1), (270, 6), (280, 6), (290, 6)]:
+        fix(at, speed)
+        if at == 280:
+            assert j.mode == "moving" and j.segment == 3
+    assert j.mode == "vehicular" and j.segment == 3
+
+
+def test_default_fix_age():
+    j = Journey()
+    j.fix(0, speed=0, accuracy=1, displacement=0)
+    assert j.last == 0 and j.stopped is None
