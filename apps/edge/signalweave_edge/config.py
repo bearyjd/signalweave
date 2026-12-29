@@ -107,6 +107,10 @@ def make_adapter(node_id: str, spec: dict[str, Any], instance: int = 0) -> Senso
         raise ValueError(f"unknown adapter type {kind!r}")
     if instance and kind.startswith("sim-"):
         settings["id_salt"] = str(instance)
+    if kind == "sdr" and "rotation" in settings:
+        from signalweave_plugins.rotation import RotationAdapter
+
+        return RotationAdapter(f"{node_id}-{spec['id']}", node_id, settings)
     return registry[kind](f"{node_id}-{spec['id']}", node_id, settings)
 
 
