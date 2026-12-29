@@ -47,6 +47,7 @@ class Target:
 
 
 TARGETS: dict[str, Target] = {
+    "sdr_summary": Target("adapters/sdr/signalweave_adapter_sdr/summary.py", ("tests/test_sdr_summary.py",)),
     "journey": Target("packages/analytics/signalweave_analytics/journey.py", ("tests/test_journey.py",)),
     "alertrules": Target("apps/core/signalweave_core/alertrules.py",
                          ("tests/test_lines.py", "tests/test_alert_rules.py", "tests/test_gaps_alert_rules.py",

@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import NAMESPACE_URL, uuid5
 
+from signalweave_adapter_sdr.summary import SummaryAdapter
 from signalweave_analytics.journey import Journey, enrolled_episodes
 from signalweave_core import CoreService
 from signalweave_edge.privacy import PrivacyFilter, PrivacyPolicy
@@ -22,12 +23,17 @@ def run(root: Path, concerns=True, *, capture=None):
     core = CoreService()
     spool = Spool(str(root / "edge.db"))
     trip = Journey()
+    receiver = SummaryAdapter("receiver", "pico", synthetic=True)
     policies = {n: PrivacyFilter(PrivacyPolicy(), n) for n in ("home", "pico")}
 
     def emit(node, sensor, kind, meta, flags=None):
         event = make_event(node_id=node, sensor_id=sensor, when=now, event_type=kind, adapter="replay",
                            event_id=uuid5(NAMESPACE_URL, f"trip/{node}/{sensor}/{at}").hex,
                            metadata=meta, quality_flags=flags, synthetic=True, privacy_class="sensitive")
+        deliver(event)
+
+    def deliver(event):
+        node = event.node_id
         if validate_event(event.to_dict()) or policies[node].apply([event], now) != [event]:
             raise ValueError("invalid fixture")
         if node == "home":
@@ -54,7 +60,12 @@ def run(root: Path, concerns=True, *, capture=None):
         if at == 320:
             emit("home", "gate", "contact.state", {"name": "gate", "open": True})
         if at == 330:
-            emit("pico", "receiver", "sensor.health", {"state": "degraded"}, ["overflow"])
+            accepted = receiver.offer(now, uuid5(NAMESPACE_URL, "trip/receiver/330").hex, band="test",
+                                      calibrated=False, power=-10, floor=-20, occupancy=0.2, overflow=True)
+            if not accepted:
+                raise ValueError("invalid receiver fixture")
+            diagnostic, = receiver.poll(now)
+            deliver(diagnostic)
         if concerns and at in (320, 530):
             trip.report(f"mark-{at}", at, "mark")
         if concerns and at in (540, 550):
