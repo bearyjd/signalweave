@@ -40,6 +40,28 @@
   <p id="placesnote" class="placesnote" role="status" hidden></p>
   <details id="placesall" class="placesnote" hidden><summary>All places</summary><p id="placeslisted"></p></details>
 
+  <section data-tab="Journey" hidden>
+    <div class="card">
+      <h2>Private journey</h2>
+      <p id="journeystate" role="status"></p>
+      <p>No GPS, video or audio is collected here. Pausing keeps manual marks available.
+        This journal never calls or messages anyone.</p>
+      <div class="row" id="journeybuttons"></div>
+      <p id="journeymessage" role="status"></p>
+      <details><summary>Import offline reports</summary>
+        <p>Choose one private report file. Original UTC times are kept. Review the result before removing your copy.</p>
+        <input type="file" id="journeyfile" accept=".json" aria-label="Offline reports">
+        <button type="button" id="journeyimport">Import reports</button>
+      </details>
+    </div>
+    <div class="card">
+      <h2>Last 72 hours</h2>
+      <p id="journeyreview"></p>
+      <p>Times alone cannot establish a shared cause. Someone following without observable events may go undetected.</p>
+      <ol id="journeyrows"></ol>
+    </div>
+  </section>
+
   <section data-tab="Overview" hidden>
     <p id="overview-source" class="sourceline" hidden></p>
     <div class="card ownstate wholesite" id="attentioncard"><h2 id="attentiontitle">Needs attention</h2>

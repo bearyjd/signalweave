@@ -1,5 +1,8 @@
 # Threat model (draft v1)
 
+The optional [private journey journal](PRIVATE-JOURNEYS.md) uses a separate owner database.
+Its plaintext transfer files require trusted storage and separate deletion.
+
 STRIDE over the data flow in ARCHITECTURE.md. "Done" means implemented and exercised by tests or the
 container smoke tests, not independently audited or penetration tested.
 

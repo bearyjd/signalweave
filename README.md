@@ -8,6 +8,7 @@
 
 [Replay a synthetic journey](docs/JOURNEY-REPLAY.md) with
 `.venv/bin/python scripts/journey_demo.py`. Unwanted accompaniment review is experimental.
+The optional [private journey journal](docs/PRIVATE-JOURNEYS.md) supports owner marks and offline report imports.
 Live deployments still use the existing residential and sensor workflows.
 
 Repository: https://github.com/bearyjd/signalweave (CI runs there; no hosted deployment). You can run it from

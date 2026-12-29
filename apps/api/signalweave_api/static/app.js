@@ -1809,13 +1809,95 @@ function forgetWhat({ since, until, sensor, zone }) {  // the request itself in 
   return [period, sensor && `sensor ${sensor}`, zone && `zone ${zone}`].filter(Boolean).join(", ");
 }
 
-const TABS = { Overview: overview, Activity: activity, History: eventHistory, Timeline: () => Promise.all([periodTimeline(), unrecognizedSeen()]), Radio: radio, Admin: admin };
+// The journal is opt-in and never uses local storage. Clear both its text and the file selection on handover.
+const journeyActions = {
+  start: "Start journey", end: "End journey", pause: "Pause", resume: "Resume",
+  mark: "Mark incident", nearby: "Nearby scan", travel: "Phone reported travel", distress: "Urgent mark"
+};
+let journeyGeneration = 0, journeyWriting = false;
+function forgetJourney() {
+  ++journeyGeneration;
+  journeyWriting = false;
+  for (const name of ["buttons", "state", "review", "rows", "message"]) $("#journey" + name).replaceChildren();
+  $("#journeyfile").value = "";
+  $("#journeyimport").disabled = false;
+  $("#journeyfile").closest("details").open = false;
+}
+function drawJourney(data) {
+  $("#journeystate").textContent = { idle: "No journey open", active: "Journey active", paused: "Journey paused" }[data.state];
+  if (data.state !== "idle") $("#journeystate").textContent += " · " + { routine: "Routine", review: "Review requested", urgent: "Urgent mark" }[data.urgency];
+  const controls = ["mark", ...data.controls, "nearby", "travel", "distress"];
+  $("#journeybuttons").replaceChildren(...controls.map(action => {
+    const button = el("button", journeyActions[action], action === "mark" ? "" : "quiet");
+    button.type = "button";
+    button.onclick = () => saveJourney(action, data.revision);
+    return button;
+  }));
+  const reasons = [];
+  if (data.history_reasons.includes("explicit_distress")) reasons.push("An urgent mark was saved.");
+  if (data.history_reasons.includes("phone_reported_travel")) reasons.push("A phone warning reported travel with you.");
+  $("#journeyreview").textContent = reasons.join(" ") || "No urgent marks or travel warnings recorded in this period.";
+  $("#journeyrows").replaceChildren(...data.entries.slice().reverse().map(entry =>
+    el("li", when(entry.at) + " · " + journeyActions[entry.action] + (entry.imported ? " · imported" : ""))));
+}
+async function currentJourney() {
+  if (journeyWriting) return;
+  const generation = ++journeyGeneration;
+  try {
+    const data = await api("/api/journey");
+    if (generation === journeyGeneration) drawJourney(data);
+  } catch (error) {
+    if (generation === journeyGeneration) forgetJourney();
+    throw error;
+  }
+}
+async function saveJourney(action, revision) {
+  if (journeyWriting || !me?.journey) return;
+  const generation = ++journeyGeneration;
+  journeyWriting = true;
+  const lock = on => document.querySelectorAll("#journeybuttons button, #journeyimport").forEach(b => b.disabled = on);
+  lock(true);
+  const message = $("#journeymessage");
+  let sent = false;
+  message.textContent = "Saving…";
+  try {
+    let command;
+    if (action === "import") {
+      const file = $("#journeyfile").files[0];
+      if (!file || file.size > 16384) throw new LoadError("Choose a report file up to 16 KiB.");
+      command = JSON.parse(await file.text());
+      if (!Array.isArray(command?.reports) || Object.keys(command).length !== 1) throw new LoadError("Invalid report file.");
+    } else {
+      command = { id: crypto.randomUUID(), action };
+      if (["start", "pause", "resume", "end"].includes(action)) command.revision = revision;
+    }
+    if (generation !== journeyGeneration) return;
+    sent = true;
+    const data = await api("/api/journey", { method: "POST", body: JSON.stringify(command), limit: ANSWER_MS });
+    if (generation !== journeyGeneration) return;
+    drawJourney(data);
+    $("#journeyfile").value = "";
+    message.textContent = action === "import"
+      ? `Saved ${data.saved}, already present ${data.duplicates}, expired ${data.expired}.`
+      : "Saved in your private journal.";
+  } catch (error) {
+    if (generation !== journeyGeneration) return;
+    if (error.status === 403 || error.status === 404) forgetJourney();
+    message.textContent = error instanceof LoadError && (error.status < 500 || !error.status && action === "import" && !sent) ? error.message
+      : error instanceof SyntaxError ? "Invalid report file." : "Save unconfirmed. Refresh to check before retrying.";
+  } finally {
+    if (generation === journeyGeneration) { journeyWriting = false; lock(false); }
+  }
+}
+$("#journeyimport").onclick = () => saveJourney("import");
+
+const TABS = { Overview: overview, Journey: currentJourney, Activity: activity, History: eventHistory, Timeline: () => Promise.all([periodTimeline(), unrecognizedSeen()]), Radio: radio, Admin: admin };
 // Overview shows what is happening now; Activity and Radio show hourly and daily quantities, a minute is enough. A list
 // being read (History) and forms being filled in (Admin) are not replaced under the reader: they have a button.
 const REFRESH_MS = { Overview: 10000, Activity: 60000, Timeline: 60000, Radio: 60000 };
 
 // Admin holds nothing a viewer may see or do, so a viewer has no such view.
-const views = () => Object.keys(TABS).filter((v) => (me.places ? ["Overview", "Activity", "History"].includes(v) : (v !== "Admin" && v !== "Timeline") || me.role !== "viewer"));
+const views = () => Object.keys(TABS).filter((v) => v === "Journey" ? !!me.journey : (me.places ? ["Overview", "Activity", "History"].includes(v) : (v !== "Admin" && v !== "Timeline") || me.role !== "viewer"));
 
 // ---- how current a view is ---------------------------------------------------------------------------------------
 // Each view keeps the time of its last good load. A failed one says so, with that time and a retry, and what the view
@@ -1871,6 +1953,7 @@ function answering(problem) {
 
 async function show(name) {
   const mine = ++shown;
+  if (tab === "Journey" && name !== tab) forgetJourney();
   tab = name;
   if (name !== "Admin") leaveTokens();
   refreshFirstRun();
@@ -2047,6 +2130,7 @@ for (const format of ["csv", "jsonl"]) {
 
 // Everything drawn or typed for one user. The next one may have a lower role, or fail to load a replacement.
 function forget(keepAddress) {
+  forgetJourney();
   forgetFirstRun();
   forgetOptions();
   forgetServer();

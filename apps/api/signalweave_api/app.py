@@ -100,7 +100,7 @@ from signalweave_events.zone_presets import ZONE_PRESETS
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import handover, names, secondstep
+from . import handover, journeys, names, secondstep
 from . import tokens as tokens_module
 from .accounts import Accounts
 from .auth import CODE_ASKED, EVERYWHERE, NEW_PASSWORD_ASKED, ROLES, SESSION_S, AuthStore, password_trouble
@@ -203,8 +203,9 @@ class SecurityHeaders:
 def create_app(db_path: str, auth_path: str, *, profile: str = "production", secure_cookie: bool = True,
                allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1"), tz_name: str = "UTC",
                metrics_token: str | None = None, preview_path: str | None = None,
-               db_warn_bytes: int = 2_048_000_000,
+               journey_path: str | None = None, db_warn_bytes: int = 2_048_000_000,
                disk_warn_bytes: int = advisories.DISK_WARN_MB * 1_000_000) -> FastAPI:
+    journal = Path(journey_path) if journey_path else None
     auth = AuthStore(auth_path)
     api_tokens = Tokens(auth)
     second = SecondStep(auth)
@@ -228,6 +229,11 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
                     except sqlite3.Error as exc:
                         logging.getLogger("signalweave.api").warning("old %s were not deleted (%s)", what,
                                                                      type(exc).__name__)
+                if journal:
+                    try:
+                        await asyncio.to_thread(journeys.expire, journal)
+                    except (OSError, sqlite3.Error):
+                        logging.getLogger("signalweave.api").warning("private journal cleanup unavailable")
                 await asyncio.to_thread(tell_revoked)
                 await asyncio.sleep(next(waits))
         workfiles.clear(workfiles.parent_of(db_path))  # what a killed process left
@@ -558,15 +564,42 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
         return {"ok": True}
 
     @app.get("/api/me")
-    def me(who=Depends(anybody)):
+    def me(request: Request, who=Depends(anybody)):
         """`places`, only for a limited account: how many it was given, and the names of those shown now."""
         about = {"name": who["name"], "role": who["role"]}
+        if who["role"] == "admin" and journeys.authorized(journal, auth, request.cookies.get(COOKIE, ""), who["name"]):
+            about["journey"] = True
         if who["places"] is not EVERYWHERE:
             with contextmanager(core)() as c:
                 shown = allowed(c, who)["zones"]
             about["places"] = {"given": len(who["places"]), "shown": [
                 {"node_id": node, "sensor_id": sensor, "place": place} for node, sensor, place in shown]}
         return {**about, "profile": profile, "timezone": tz_name, "second_step": second.state(who["name"]) == "on"}
+
+    def journey_result(request, who, command=None):
+        if journal is None:
+            raise HTTPException(404, "Private journal unavailable.")
+        at = now()
+        try:
+            with journeys.transaction(journal, at) as db:
+                if not journeys.bound_session(db, auth, request.cookies.get(COOKIE, ""), who["name"]):
+                    raise HTTPException(404, "Private journal unavailable.")
+                receipt = journeys.apply(db, at, command) if command is not None else {}
+                return {**journeys.snapshot(db, at), **receipt}
+        except journeys.Conflict:
+            raise HTTPException(409, "Journal changed, full or conflicting. Refresh before trying again.") from None
+        except (ValueError, OverflowError):
+            raise HTTPException(422, "Invalid journey command or report.") from None
+        except (OSError, sqlite3.Error):
+            raise HTTPException(503, "Private journal unavailable.") from None
+
+    @app.get("/api/journey")
+    def journey_view(request: Request, who=Depends(admin)):
+        return journey_result(request, who)
+
+    @app.post("/api/journey")
+    def journey_change(request: Request, command: dict = Body(...), who=Depends(admin)):
+        return journey_result(request, who, command)
 
     def confirm_person(request: Request, who: dict, password, c: CoreService, why: str, code: str = "") -> None:
         """Ask for the password again: an open session alone is not enough `why`. One answer for a missing and a wrong
@@ -2616,5 +2649,6 @@ def app_from_env() -> FastAPI:
         tz_name=env.get("SW_TIMEZONE", "UTC"),
         metrics_token=Path(token_file).read_text().strip() if token_file else None,
         preview_path=env.get("SW_PREVIEW_PATH"),
+        journey_path=env.get("SW_JOURNEY_DB"),
         db_warn_bytes=int(env.get("SW_DB_WARN_MB", "2048")) * 1_000_000,
         disk_warn_bytes=advisories.disk_warn_bytes(env))

@@ -48,6 +48,8 @@ class Target:
 
 TARGETS: dict[str, Target] = {
     "sdr_summary": Target("adapters/sdr/signalweave_adapter_sdr/summary.py", ("tests/test_sdr_summary.py",)),
+    "private_journal": Target("apps/api/signalweave_api/journeys.py",
+                              ("tests/test_private_journal.py", "tests/test_gaps_private_journal.py")),
     "journey": Target("packages/analytics/signalweave_analytics/journey.py", ("tests/test_journey.py",)),
     "alertrules": Target("apps/core/signalweave_core/alertrules.py",
                          ("tests/test_lines.py", "tests/test_alert_rules.py", "tests/test_gaps_alert_rules.py",
@@ -296,6 +298,10 @@ TARGETS: dict[str, Target] = {
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
+    "private_journal:transaction:swap:db.execute('PRAGMA secure_delete=ON')#1":
+        "SQLite enables secure deletion on this connection before either DELETE in both orders.",
+    "private_journal:transaction:swap:db.execute('DELETE FROM journal WHERE at<=?', (cutoff,))#1":
+        "The two deletes affect independent tables with the same cutoff inside one transaction.",
     "server_helper:<module>:const:0#1":
         "where in the search path the folder stands: nothing else there has these names",
     "server_helper:Host.small:const:90#1":

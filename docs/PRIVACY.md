@@ -1,5 +1,8 @@
 # Privacy Impact Assessment (draft v1)
 
+The optional [private journey journal](PRIVATE-JOURNEYS.md) uses a separate owner database.
+Its plaintext transfer files require trusted storage and separate deletion.
+
 Not legal advice. **LEGAL-VERIFY** items need a qualified attorney in the deployment jurisdiction
 before the capability is enabled.
 

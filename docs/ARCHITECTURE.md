@@ -2806,6 +2806,21 @@ hardware stays disabled. No approval to operate a transmitter or change the runn
 is implied. Record hardware evidence separately. Roll back by disabling new producers before
 restoring earlier consumers and retain historical measurements.
 
+<a id="adr-0053"></a>
+### ADR-0053: Keep manual travel reports outside household history
+
+2026-12-29. Experimental. A household administrator can read household exports. The owner
+needs a narrower boundary for personal safety marks. Use an opt-in SQLite journal in a
+private directory. Bind it to a dedicated administrator name and current credential salt
+through local provisioning. Check a live browser session and the binding inside the journal
+transaction. Credential changes require deliberate local recovery. The host operator is trusted.
+
+Commit a manual transition and revision together. Preserve current state across history
+expiry. Keep the active review separate from historical warnings. Use random report IDs for
+idempotent, bounded handoff and reserve capacity for manual actions. Copies remain sensitive
+and unverified. Keep them out of the event bus, household exports and automated backups.
+See [operation, limits and rollback](PRIVATE-JOURNEYS.md). Automatic pairing and GPS remain open.
+
 ## Open questions
 - Zone polygons are in image space; world-space mapping would be needed for speed or distance.
 - Clock reconciliation across nodes with `timestamp_uncertainty_ms`.

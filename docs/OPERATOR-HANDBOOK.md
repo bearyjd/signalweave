@@ -1,5 +1,8 @@
 # SignalWeave operator handbook
 
+The optional [private journey journal](PRIVATE-JOURNEYS.md) uses a separate owner database.
+Its plaintext transfer files require trusted storage and separate deletion.
+
 Use this for a shift check, planned downtime or a data removal request. For installation and recovery of individual services, see [Deployment](DEPLOYMENT.md). For a hardware trial, use the [Pi checklist](PI-CHECKLIST.md). SQLite is the default. PostgreSQL is experimental.
 
 ## Start a shift

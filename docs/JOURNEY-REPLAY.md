@@ -1,5 +1,8 @@
 # Review the synthetic trip
 
+The optional [private journey journal](PRIVATE-JOURNEYS.md) uses a separate owner database.
+Its plaintext transfer files require trusted storage and separate deletion.
+
 From the checkout with the project dependencies installed, use a new output folder.
 
 ```sh
