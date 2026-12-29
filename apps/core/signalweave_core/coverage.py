@@ -855,14 +855,16 @@ class _Reader:
     def _find_sent(self, pair: tuple[str, str]) -> set[str] | None:
         only, names = _without(cameras.OPERATOR_TYPES if self.viewer else (), self.scope.viewer_zones)
         marks = ", ".join("?" * len(OPERATING))
+        source = self.scope.synthetic
+        clause = "" if source is None else f"AND synthetic={int(source)} "
         newest = self.core.db.execute(
-            f"SELECT event_type FROM events WHERE node_id=? AND sensor_id=? AND event_type NOT IN ({marks}) "
+            f"SELECT event_type FROM events WHERE node_id=? AND sensor_id=? {clause}AND event_type NOT IN ({marks}) "
             f"AND NOT (event_type>='audit.' AND event_type<'audit/'){only} ORDER BY rowid DESC LIMIT 1",
             (*pair, *OPERATING, *names)).fetchone()
         if newest:
             family = newest[0].split(".")[0]
         else:
-            row = self.core.db.execute("SELECT body FROM events WHERE node_id=? AND sensor_id=? AND "
+            row = self.core.db.execute(f"SELECT body FROM events WHERE node_id=? AND sensor_id=? {clause}AND "
                                        "event_type='sensor.adapter' ORDER BY rowid DESC LIMIT 1", pair).fetchone()
             says = conforming("sensor.adapter", json.loads(row[0])["metadata"]) if row else {}
             family = ADAPTERS.get(says.get("adapter"))
@@ -871,7 +873,8 @@ class _Reader:
         out = {family, "rf"} if family == "wireless" else {family}
         # there are few of these, so they are looked for by their type
         return out | {t[:-1] for t in ("presence.", "wireless.") if t in self.scope.types and self.core.db.execute(
-            f"SELECT 1 FROM events WHERE event_type>=? AND event_type<? AND node_id||''=? AND sensor_id||''=?{only} "
+            f"SELECT 1 FROM events WHERE event_type>=? AND event_type<? AND node_id||''=? AND sensor_id||''=? "
+            f"{clause}{only} "
             "LIMIT 1", (t, f"{t[:-1]}/", *pair, *names)).fetchone()}
 
     def _types_of(self, s: _Sensor, *, maybe: bool) -> tuple[str, ...]:

@@ -929,7 +929,8 @@ def test_the_beat_of_the_edge_is_well_under_the_gap():
 
 
 @pytest.mark.parametrize("first", [True, False])
-def test_shared_radio_names_keep_separate_settings_and_peaks(site, first):
+@pytest.mark.parametrize("gps_collision", [False, True])
+def test_shared_radio_names_keep_separate_settings_and_peaks(site, first, gps_collision):
     from signalweave_core.timeline import timeline
 
     for source, begin, changed, level in [(first, 1, 5, -30), (not first, 2, 7, -65)]:
@@ -940,11 +941,13 @@ def test_shared_radio_names_keep_separate_settings_and_peaks(site, first):
                      sensor="radio", synthetic=source)
         site.put("rf.band_power", 8, dict(band="example", center_hz=915e6, bandwidth_hz=2e6, power_dbm=level,
                                           noise_floor_dbm=-90, occupancy=0.1), sensor="radio", synthetic=source)
+    if gps_collision:
+        site.put("gps.fix", 9, dict(moving=True, fix="3d"), sensor="radio", synthetic=first)
     result = timeline(site.core, at(24), 24)
     rows = {r["simulated"]: r for r in result["bands"]}
     assert rows[first]["cells"][32] == -30
     assert rows[not first]["cells"][32] == -65
-    assert rows[first]["changed"] == [20]
+    assert rows[first]["changed"] == ([] if gps_collision else [20])
     assert rows[not first]["changed"] == [28]
     changes = [c for c in result["coverage"]["changes"] if c["what"] == "radio_settings"]
-    assert [c["simulated"] for c in changes] == [not first, first]
+    assert [c["simulated"] for c in changes] == ([not first] if gps_collision else [not first, first])
