@@ -2248,6 +2248,7 @@ said = [(e["event_type"], e.get("zone"), e["metadata"]) for e in rows[::-1] if e
         and e.get("zone") != "Just added" and "zones" not in e["metadata"]]  # without how many zones: it changes here
 if extra:
     said.append(("sensor.zones", extra, {"polygon": [0.1, 0.1, 0.3, 0.1, 0.3, 0.3]}))
+said.append(("sensor.lines", None, {"zones": sum(kind == "sensor.zones" for kind, _, _ in said)}))
 for kind, zone, metadata in [*said, ("sensor.health", None, {"state": "ok"})]:
     e = make_event(sensor_id=sensor, node_id=node, event_type=kind, when=when, adapter="synthetic", synthetic=True,
                    zone=zone, retention_category="standard", metadata=metadata)
