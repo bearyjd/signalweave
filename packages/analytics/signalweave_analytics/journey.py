@@ -24,6 +24,7 @@ class Journey:
     initial_error: float = 0
     transitions: list = field(default_factory=list)
     reports: dict = field(default_factory=dict)
+    unassigned: dict = field(default_factory=dict)
 
     def _change(self, at, mode):
         if mode != self.mode:
@@ -104,12 +105,16 @@ class Journey:
                 self._change(at, "stopped")
             if elapsed >= 600:
                 self.ended = home
+                self.covered = not home
                 self._change(at, "home" if home else "parked")
 
     def report(self, source_id, at, kind):
         """Source IDs identify original reports, including copies received after reconnect."""
         if kind not in {"mark", "nearby", "travel", "distress"}:
             raise ValueError("invalid report category")
+        if self.ended and source_id not in self.reports:
+            self.unassigned.setdefault(source_id, {"at": at, "kind": kind, "segment": None})
+            return
         reliable = self.covered and self.last is not None and 0 <= at - self.last <= 15
         self.reports.setdefault(source_id, {"at": at, "kind": kind, "segment": self.segment if reliable else None})
 

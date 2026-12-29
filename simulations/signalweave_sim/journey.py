@@ -30,7 +30,7 @@ def checkpoint(journal, trip, source=None):
     """Commit before acknowledging a mark. One SQLite transaction covers both tables."""
     state = asdict(replace(trip, reports={}))
     with journal:
-        if source is not None:
+        if source is not None and source in trip.reports:
             journal.execute("INSERT OR IGNORE INTO reports VALUES (?,?)", (source, json.dumps(trip.reports[source])))
         journal.execute("INSERT OR REPLACE INTO checkpoint VALUES (1,?)", (json.dumps(state),))
 

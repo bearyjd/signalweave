@@ -153,3 +153,21 @@ def test_manual_controls_survive_pause_and_restart():
     assert j.control(42, "pause") is False
     assert j.transitions[-1] == (41, "end")
     assert j.control(43, "start") is False
+
+
+@pytest.mark.parametrize("automatic", [True, False])
+def test_new_marks_stay_outside_closed_trip(automatic):
+    j = Journey()
+    j.control(0, "start")
+    j.fix(1, speed=1, accuracy=1, displacement=0)
+    j.report("first", 1, "mark")
+    for at in range(10, 611, 10):
+        j.fix(at, speed=0, accuracy=1, displacement=0, home=automatic)
+    if not automatic:
+        assert j.covered and j.control(611, "end")
+    assert j.ended and not j.covered
+    j.report("first", 612, "mark")
+    j.report("late", 613, "mark")
+    j.report("late", 614, "mark")
+    assert j.unassigned == {"late": {"at": 613, "kind": "mark", "segment": None}}
+    assert list(j.reports) == ["first"] and not j.review()["reasons"]

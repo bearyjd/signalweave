@@ -88,3 +88,18 @@ def test_benchmark(tmp_path):
     assert result["provenance"]["synthetic"] and result["marks"] == 100
     times = result["latency_ms"]
     assert 0 <= times["p50"] <= times["p95"] <= times["p99"] <= times["p100"] <= result["elapsed_ms"]
+
+
+def test_unassigned_report_persists_separately(tmp_path):
+    from signalweave_analytics.journey import Journey
+    from signalweave_sim.journey import checkpoint, open_journal, restore
+
+    journal = open_journal(tmp_path / "journal.db")
+    trip = Journey()
+    trip.control(0, "start")
+    trip.control(10, "end")
+    trip.report("next", 12, "mark")
+    checkpoint(journal, trip, "next")
+    recovered = restore(journal)
+    assert not recovered.reports and "next" in recovered.unassigned
+    journal.close()
