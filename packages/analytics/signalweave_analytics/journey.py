@@ -13,6 +13,8 @@ class Journey:
     started: bool = False
     ended: bool = False
     covered: bool = False
+    paused: bool = False
+    control_at: float | None = None
     segment: int = 0
     received: float | None = None
     last: float | None = None
@@ -28,13 +30,37 @@ class Journey:
             self.mode = mode
             self.transitions.append((at, mode))
 
+    def control(self, at, action):
+        """Manual controls do not require GPS. While paused, accept safety reports only."""
+        if self.ended or not isfinite(at) or (self.received is not None and at < self.received):
+            return False
+        if action == "start" and not self.started:
+            self.started = True
+            self.segment = 1
+        elif action == "pause" and self.started and not self.paused:
+            self.paused = True
+        elif action == "resume" and self.paused:
+            self.paused = False
+        elif action == "end" and self.started:
+            self.ended = True
+            self.paused = False
+        else:
+            return False
+        self.received = self.control_at = at
+        self.last = self.moving = self.stopped = self.fast = None
+        self.covered = False
+        self.transitions.append((at, action))
+        return True
+
     def fix(self, at, *, speed, accuracy, displacement, age=0, home=False):
-        if self.ended or not isfinite(at) or (self.received is not None and at <= self.received):
+        if self.paused or self.ended or not isfinite(at) or (self.received is not None and at <= self.received):
             return
         valid = all(isfinite(x) and x >= 0 for x in (speed, accuracy, displacement, age))
         valid = valid and accuracy <= 30 and age <= 15 and speed <= 100
         self.received = at
         measured = at - age
+        if valid and self.control_at is not None and measured < self.control_at:
+            return
         if valid and self.last is not None and measured <= self.last:
             return
         if valid:

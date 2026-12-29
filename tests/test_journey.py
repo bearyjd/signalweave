@@ -120,3 +120,36 @@ def test_default_fix_age():
     j = Journey()
     j.fix(0, speed=0, accuracy=1, displacement=0)
     assert j.last == 0 and j.stopped is None
+
+
+def test_manual_controls_survive_pause_and_restart():
+    from dataclasses import asdict
+
+    j = Journey()
+    assert j.control(0, "pause") is False
+    assert j.control(0, "resume") is False
+    assert j.control(0, "end") is False
+    assert j.control(float("nan"), "start") is False
+    assert j.control(0, "start") and j.started and j.segment == 1
+    assert j.control(1, "start") is False
+    j.fix(10, speed=8, accuracy=5, displacement=30)
+    assert j.control(9, "pause") is False
+    assert j.control(10, "pause") and j.paused and not j.covered
+    assert j.control(11, "pause") is False
+    assert j.moving is j.last is j.fast is j.stopped is None
+    j = Journey(**json.loads(json.dumps(asdict(j))))
+    j.fix(20, speed=8, accuracy=5, displacement=80)
+    assert not j.covered and j.received == j.control_at == 10
+    j.report("button", 20, "mark")
+    assert j.reports["button"]["segment"] is None
+    assert j.control(30, "resume") and not j.paused
+    assert j.control(31, "resume") is False
+    j.fix(33, speed=8, accuracy=5, displacement=50, age=4)
+    assert not j.covered
+    j.fix(34, speed=8, accuracy=5, displacement=60, age=4)
+    assert j.covered and j.moving == 30
+    assert j.control(40, "pause")
+    assert j.control(41, "end") and j.ended and not j.paused
+    assert j.control(42, "pause") is False
+    assert j.transitions[-1] == (41, "end")
+    assert j.control(43, "start") is False

@@ -20,6 +20,14 @@ All dates are fixed in UTC. Each trip starts at 14:00 on 29 December 2026.
   episodes for enrolled equipment and drain the spool. The control has no safety reports
   and no review request. No decision attributes a device to a person.
 
+## Manual session rules
+
+The shared `Journey.control(at, action)` method accepts start, pause, resume and end with
+monotonic elapsed seconds. These controls work without a fix. A pause suspends GPS
+processing for this trip and clears dwell timers. Safety marks remain available without
+a segment assignment. Resume requires a fresh fix. These are evaluator controls only.
+They do not switch off cameras or home monitoring. There is no live recording in the demo.
+
 ## Verify and replay
 
 ```sh
