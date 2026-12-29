@@ -97,3 +97,33 @@ rule input and local commit, and checks recovery. On 29 December 2026, on an i9-
 workstation with ext4 while tests ran, the batch took 365 ms. Median 3.37 ms,
 p95 5.15 ms, p99 6.69 ms, maximum 7.22 ms. This excludes UI, media, network and device
 latency. The two-second end-to-end field target remains unverified.
+
+## Verification record · 29 December 2026
+
+Local Linux workstation, isolated databases and synthetic inputs. Independent review
+covered the new rules, receiver lifecycle, episode history and camera filters. The initial
+test run overlapped edits and was stopped. A clean detached upstream worktree replaced it.
+
+- Setup with `uv pip install --offline -p .venv/bin/python -e ".[mqtt,api,vision,dev]"`
+  succeeded from cached packages. The read-only `scripts/signalweave_init.py --check --json`
+  passed with a warning about a different local server image. No deployment was attempted.
+- `SW_TEST_PART=i/10 .venv/bin/python -m pytest tests -q` for i from 0 through 9 passed on
+  clean upstream (9,987 passed, 17 skipped). On the implementation branch the first pass
+  uncovered a detector without pixels. After fixing it, all ten partitions passed
+  (10,029 passed, 17 skipped). Skips include optional PostgreSQL, model and scenario-specific cases.
+  The late changes to manual controls, closed trips and checkpoint recovery were verified
+  separately with 49 passing tests across test_journey, test_journey_demo, test_sdr_summary
+  and test_timeline. Counts overlap.
+- With the cached pg extra, `SUITE=1 bash tests/postgres_run.sh -k 'test_postgres or test_clothing or test_timeline or test_journey'`
+  passed the 12 comparison tests and 38 selected PostgreSQL cases. The 12 comparison tests
+  skip inside the second pass by design. The rest of the PostgreSQL suite was not run.
+- `tests/dashboard_states.py` passed 261 checks. `tests/dashboard_smoke.py` passed 617 checks
+  read-only and 834 on a disposable write-enabled server with viewer and operator accounts.
+  The latter skipped the staged-version challenge and prior-day viewer history because the
+  fixtures lacked a prepared version and remaining zoned history. A separate Chromium check
+  confirmed upper and lower clothing filters together.
+- `scripts/mutants_new_modules.py` passed for journey (191) and sdr_summary (108).
+  Ruff, JavaScript syntax, dependency pin checks, document links and offline manifest verification passed.
+- No hosted CI, image builds, container fault campaigns or field trials were run for this branch.
+  Existing broker, transport, spool implementation, core ingestion and deployment profiles were unchanged.
+  Android tools were unavailable. No capture, transmission, mobile pairing or external messaging was enabled.
