@@ -69,6 +69,7 @@ def test_reenrollment():
                 "metadata": {"present": not withdrawn, "enrollment_ref": "kit", "withdrawn": withdrawn}}
     history = [presence(1), presence(2, True), presence(2)]
     assert not enrolled_episodes(history)
+    assert enrolled_episodes(history + [presence(2.5)]) == {(True, "n", "kit"): 1}
     assert enrolled_episodes(history + [presence(3)]) == {(True, "n", "kit"): 1}
 
 

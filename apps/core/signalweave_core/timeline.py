@@ -161,9 +161,12 @@ def timeline(core: CoreService, now: datetime, hours: int) -> dict:
         running: dict[tuple, list] = {}
         if presence:
             first = min(at for said in presence.values() for at, _ in said)
-            ran = coverage(core, min(first, start), now, now, Scope(
-                (PRESENCE,), sensors=tuple(sorted({k[:2] for k in presence}))))
-            running = {k: [(s.start, s.end) for s in v if s.state == "watched"] for k, v in ran.sensors.items()}
+            for synthetic in {k[3] for k in presence}:
+                sensors = tuple(sorted({k[:2] for k in presence if k[3] == synthetic}))
+                ran = coverage(core, min(first, start), now, now, Scope(
+                    (PRESENCE,), sensors=sensors, synthetic=synthetic))
+                for k, spans in ran.sensors.items():
+                    running[(*k, synthetic)] = [(s.start, s.end) for s in spans if s.state == "watched"]
 
     devices = []
     for (node, sensor, ref, synthetic), said in sorted(presence.items()):
@@ -171,7 +174,7 @@ def timeline(core: CoreService, now: datetime, hours: int) -> dict:
         if said[-1][1] is None:  # withdrawn: nothing of it is shown
             continue
         cells, before, i = [None] * CELLS, None, 0
-        ran = running.get((node, sensor), [])
+        ran = running.get((node, sensor, synthetic), [])
         for n in range(CELLS):
             a, b = start + step * n, min(start + step * (n + 1), now)
             while i < len(said) and said[i][0] <= a:

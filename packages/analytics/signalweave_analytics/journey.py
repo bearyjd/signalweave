@@ -2,6 +2,8 @@
 from dataclasses import dataclass, field
 from math import isfinite
 
+from signalweave_events import parse_ts
+
 
 @dataclass
 class Journey:
@@ -110,11 +112,11 @@ def enrolled_episodes(events):
         key = (event["provenance"]["synthetic"], event["node_id"], meta["enrollment_ref"])
         if meta.get("withdrawn"):
             active.discard(key)
-            withdrawn[key] = event["timestamp"]
+            withdrawn[key] = parse_ts(event["timestamp"])
             counts.pop(key, None)
         elif not meta["present"]:
             active.discard(key)
-        elif key not in active and event["timestamp"] > withdrawn.get(key, ""):
+        elif key not in active and (key not in withdrawn or parse_ts(event["timestamp"]) > withdrawn[key]):
             counts[key] = counts.get(key, 0) + 1
             active.add(key)
     return counts

@@ -167,3 +167,21 @@ def test_enrollment_recurrence_requires_an_absence(core):
     put(core, "presence.enrolled_device", ago(hours=4), sensor="lan", enrollment_ref="kit", present=False,
         withdrawn=True)
     assert timeline(core, NOW, 24)["devices"] == []
+
+
+def test_presence_coverage_is_scoped_to_synthetic_sensors(core, monkeypatch):
+    from signalweave_core import timeline as module
+
+    scopes = []
+    original = module.coverage
+
+    def check_scope(core, start, end, now, scope, *args, **kwargs):
+        if scope.types == (module.PRESENCE,):
+            scopes.append(scope.synthetic)
+        return original(core, start, end, now, scope, *args, **kwargs)
+
+    monkeypatch.setattr(module, "coverage", check_scope)
+    put(core, "presence.enrolled_device", ago(hours=2), sensor="lan", enrollment_ref="kit", present=True)
+    device, = timeline(core, NOW, 24)["devices"]
+    assert device["simulated"] and device["present"][-1] is None
+    assert scopes == [True]
