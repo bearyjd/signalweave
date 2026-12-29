@@ -880,7 +880,8 @@ that could start collection (ADR-0010).
    monitoring and the sensor lists read them) are never deleted by it; the audit log records
    `privacy.forgotten` with the filter (`true` for a name that is not one of this install) and the count. The existing `/api/delete` stays.
 
-**Not built.** The login-free notice page and first-run all-off screen (privacy-consent-5, -7: owner decision). Core
+**Not built.** The login-free notice page (the owner decided on 2026-12-29 that there is none) and the first-run all-off
+screen (privacy-consent-5, -7: owner decision). Core
 does not know which sensors "need" consent; the dashboard suggests a deadline for gps, wifi, ble, presence and camera
 sensors and lets an admin set one on any known sensor.
 
@@ -955,8 +956,18 @@ does not try to read them out, because a half-readable database can also give wr
 the start (about a second for 100,000 events), and a single row that is no event of this node any more counts as damage:
 it can never be confirmed, and the rows behind it would wait for ever. A file that cannot be read is given nothing new
 until it can. The price of keeping the files is that they hold readings that no retention, sweep or withdrawal reaches
-(docs/PRIVACY.md). Whether they should be deleted after some time is left to the owner. Rejected: a second spool elsewhere (the same disk,
-usually), and waiting for space (the sensors would go unread).
+(docs/PRIVACY.md), so they are deleted after 30 days (the amendment below). Rejected: a second spool elsewhere (the same
+disk, usually), and waiting for space (the sensors would go unread).
+
+**Amendment, 2026-12-29, decided by the owner: a damaged spool that was set aside is deleted after 30 days**
+(`signalweave_edge/aside.py`, experimental: tested on temporary files with a simulated clock, not on a Pi). Only the
+node's own names, never the live spool, a link, or a set that is not finished (`-part`). The age is not taken from the
+clock or from the file's times: a Pi's clock can be wrong, and a file's times say when it was written, not when it was set
+aside. The node adds up, in `<spool>.aside`, the monotonic time it runs and, from one start to the next, what the clock
+says, at most a day. So a wrong clock cannot delete a fresh file, and the price is that a node that is off keeps the files
+longer than 30 calendar days. Rejected: the clock alone (one jump ahead deletes everything), and trusting it when the
+system says it is synchronised (differs between systems and containers). The counts do not change: `spool_damaged` counts
+files that were set aside, and `events_lost` never counted what was in them.
 
 **The count of losses** is kept apart from the spool, in a small file of a fixed size that is written over itself: it has
 to outlive a damaged spool, and a full disk refuses new blocks. It is a total since the install, so that a lost or late
@@ -976,7 +987,8 @@ only new one a viewer sees: it has no number and explains why everything else on
 
 A request that fails for the store is answered with 503. It does not say that nothing was done, because a deletion can be
 stored and only its clean-up fail. Without a session the answer does not name the storage: a notice for people who are
-not signed in is an open question for the owner. An SQL error that is a fault of the software stays a 500.
+not signed in was an open question; the owner decided on 2026-12-29 that they are not told, and that there is no notice
+page. An SQL error that is a fault of the software stays a 500.
 
 **Sizes.** `used_bytes` is the file less its free pages. The limit is about that: only it answers to retention. The
 file is not shrunk (no `VACUUM`: it needs as much free space again, and holds the write lock).
@@ -1099,8 +1111,8 @@ who moved where, with a retention, a deletion and an export of its own.
    a report made with a fast clock while the edge was cut off, that arrives within 5 minutes of its stamp, counts until
    the next one.
 
-**Not in it.** Delivery outside the open dashboard, browser push, stored feedback on alerts and the clock used for gaps are
-owner decisions. Of system problems that are over, only faults and silence are listed: a clock warning, a duplicate node or
+**Not in it.** Delivery outside the open dashboard and browser push are owner decisions. No feedback on alerts is stored,
+and the clock used for gaps stays as built (decided by the owner on 2026-12-29). Of system problems that are over, only faults and silence are listed: a clock warning, a duplicate node or
 a refused settings change is listed while it stands.
 
 **Cost.** `scripts/bench_alerts.py --runs 20` on 2026-12-22, SQLite, a simulated 90-day database of 659,615 events, on a
@@ -1436,7 +1448,7 @@ A viewer's zones are those that the cameras of the figure show them now (`Covera
 ### ADR-0030: A count check compares a person's taps with the camera's counts, and the taps do not outlive the result
 
 **Accepted** (2026-12-24), built, experimental: `signalweave_analytics/accuracy.py`, `signalweave_core/countcheck.py`,
-`static/countcheck.js`. Waiting for the owner: the choices marked in ROADMAP.md.
+`static/countcheck.js`. The owner accepted the choices as built on 2026-12-29 (ROADMAP.md).
 
 **Context.** Nothing says how many of those who pass a camera are counted. A walk test shows only that a zone sees somebody.
 A person who stands there and taps can tell, but a list of taps is a list of the times at which somebody passed.
@@ -1492,7 +1504,7 @@ not noticed: its reports look like slow ones. Who taps can be wrong; the range c
 incomparable, so its number must be raised.
 
 ### ADR-0031: The dashboard chooses between settings that were prepared on the node
-Built (2026-12-24), experimental, off by default. **Widens ADR-0010**, so the owner should agree before it is merged.
+Built (2026-12-24), experimental, off by default. **Widens ADR-0010**; the owner decided on 2026-12-29 that it stays.
 Tested with synthetic data and stand-ins for real sensors; nothing was tried on a Raspberry Pi or with a device.
 
 **Problem.** To go from a simulated sensor to the real one, a person needs a terminal. The dashboard may only switch a sensor

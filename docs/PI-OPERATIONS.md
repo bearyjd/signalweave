@@ -163,9 +163,11 @@ The edge does not stop when its spool cannot be written or is damaged. The dashb
   not sent. To look for them, copy the file together with its `-wal`, under matching names, because the newest events may
   be only in there, and run `sqlite3 <copy> .recover`. A name that ends in `-part` is a file whose `-wal` has yet to
   follow: let the edge start once before you copy it. The file holds readings, possibly with
-  presence and location, which no retention or withdrawal reaches: delete it when nobody needs it, under your disposal
-  policy. After ten such files the edge holds events in memory only, until some are removed: replace
-  the disk or memory card.
+  presence and location, which no retention or withdrawal reaches: delete it as soon as nobody needs it, under your disposal
+  policy. The edge deletes it itself 30 days after it set it aside, and says so in its log. It counts the time it runs, and
+  at most one day for each start, so a node that was off keeps it longer (docs/PRIVACY.md, Limits). If you want the events
+  longer, copy the file to another name or place, and delete that copy yourself. After ten such files the edge holds events
+  in memory only, until some are removed or reach their 30 days: replace the disk or memory card.
 
 ### After a restore
 

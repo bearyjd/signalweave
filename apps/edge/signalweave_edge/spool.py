@@ -12,8 +12,8 @@ A file that fails never stops the node (ADR-0025). No method here raises for a f
   silent, and written to the file as soon as it takes writes again (tried every `RETRY_S`). What was published or
   finished meanwhile is remembered in memory too (`_late`), or the same rows would be sent again on every flush.
 * Damaged: the file and its journal get a new name, `<spool>.damaged-<n>` with mode 0600, and a new file is started.
-  Nothing is deleted or overwritten. A row that cannot be what this node wrote counts as damage too, because the rows
-  behind it would wait for ever.
+  Nothing is overwritten, and the node deletes such a file only 30 days later (`aside.py`). A row that cannot be what
+  this node wrote counts as damage too, because the rows behind it would wait for ever.
 * Not readable, though SQLite does not call it damaged: events stay in memory until every waiting row can be read again.
   Moving them into a file that cannot be read would lose them without a word.
 
@@ -36,6 +36,7 @@ from typing import Any, Iterable
 
 from signalweave_events import Event
 
+from .aside import AsideFiles
 from .losses import LossRecord
 
 log = logging.getLogger("signalweave.edge")
@@ -103,8 +104,10 @@ class Spool:
         self._unread = False  # reading failed: nothing is written until all that waits can be read again
         self._finished_since_trim = 0
         self._checkpointed = time.monotonic()
+        self.aside = AsideFiles(None if path == ":memory:" else path, self.MAX_ASIDE)  # deleted after 30 days
         self._try(self._open)
         self._read(self._read_all)  # now, and not when the network is back: new events would go into a bad file
+        self.aside.check(now=True)
 
     # -- the file ----------------------------------------------------------------------------------------
     def _open(self) -> None:
@@ -249,13 +252,17 @@ class Spool:
         if not _size(f"{name}-shm"):  # from `_reserve`; harmless if it stays
             with contextlib.suppress(OSError):
                 os.unlink(f"{name}-shm")
-        log.warning("the spool was damaged and is kept as %s: what it had not delivered stays there", name)
+        log.warning("the spool was damaged and is kept as %s for 30 days, then deleted: what it had not delivered "
+                    "stays there until then", name)
+        self.aside.forget(name)
+        self.aside.check(now=True)  # its 30 days begin here
         return True
 
     def _ready(self) -> bool:
         """May the file be written now? A file that failed is tried again every `RETRY_S`, by writing to it what
         waits in memory."""
         self.losses.retry()
+        self.aside.check()  # before `_recover`: a deletion can free the name that it waits for
         if self.fault and time.monotonic() >= self._retry_at:
             self._recover()
         return self.fault is None

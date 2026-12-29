@@ -173,6 +173,7 @@ TARGETS: dict[str, Target] = {
                             "_what_is_left", "_switched_off", "_put_in_order", "mark_published", "chosen",
                             "_drawn_for", "revert_blocker", "commanded_settings", "_command_result",
                              "unanswered_changes", "commands")),
+    "aside": Target("apps/edge/signalweave_edge/aside.py", ("tests/test_spool_expiry.py",)),
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
     "tokens": Target("apps/api/signalweave_api/tokens.py", ("tests/test_api_tokens.py",)),
     "new_names": Target("apps/api/signalweave_api/places.py", ("tests/test_accounts.py",
@@ -1001,6 +1002,10 @@ EQUIVALENT: dict[str, str] = {
         "the clocks change at whole seconds",
     "spans:hours_of_week:arith:end - timedelta(microseconds=1)#1":
         "an hour that ends as the clocks change is then counted by the minute, with the same sums",
+    "aside:AsideFiles.__init__:const:0.0#1":
+        "The first look is due at once either way: a monotonic clock is past one second on a running machine.",
+    "aside:AsideFiles._look:const:0.0#1":
+        "A monotonic clock does not go back, so the floor is never used.",
     "losses:<module>:const:128#1":
         "the fixed size of the file: any size that holds the numbers does",
     "losses:LossRecord.__init__:const:0.0#1":
