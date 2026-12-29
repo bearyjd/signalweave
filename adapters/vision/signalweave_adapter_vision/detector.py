@@ -20,6 +20,27 @@ class Detection:
     score: float
     category: str | None = None
     color: str | None = None
+    clothing: tuple[str, str] | None = None
+
+
+def clothing_colors(frame, box) -> tuple[str, str]:
+    """Experimental upper/lower estimates. Skip the head, shoes and noisy dark regions."""
+    import numpy as np
+
+    h, w = frame.shape[:2]
+    x, y, right, bottom = box
+    height = bottom - y
+    if height * h < 32 or (right - x) * w < 12:
+        return "unknown", "unknown"
+
+    def sample(start, end):
+        top, base = y + height * start, y + height * end
+        region = frame[int(top * h):int(base * h), int(x * w):int(right * w)]
+        if not region.size or np.median(region[::3, ::3].max(axis=2)) < 35:
+            return "unknown"
+        return dominant_color(frame, (x, top, right, base))
+
+    return sample(0.2, 0.55), sample(0.56, 0.92)
 
 
 def dominant_color(frame, box) -> str:

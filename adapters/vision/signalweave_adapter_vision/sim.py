@@ -82,7 +82,8 @@ class SimVision(SimulatedAdapter):
                                   {**meta, "dwell_s": int(dwell.total_seconds())}, "driveway"))
             if self.rng.random() < 0.7:
                 self._pending.append((t + timedelta(seconds=20), "vision.person.detected",
-                                      {"track_id": f"p{tid}", "direction": "inbound"}, "walkway"))
+                                      {"track_id": f"p{tid}", "direction": "inbound",
+                                       "upper_color": "blue", "lower_color": "gray"}, "walkway"))
         # A passer-by on the neighbouring (masked) property; the edge privacy mask must drop it.
         for _ in range(3):
             t = base + timedelta(seconds=self.rng.randrange(86400))

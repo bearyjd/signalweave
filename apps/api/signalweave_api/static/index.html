@@ -40,6 +40,33 @@
   <p id="placesnote" class="placesnote" role="status" hidden></p>
   <details id="placesall" class="placesnote" hidden><summary>All places</summary><p id="placeslisted"></p></details>
 
+  <section data-tab="Journey" hidden>
+    <div class="card">
+      <h2>Private journey</h2>
+      <p id="journeystate" role="status"></p>
+      <p id="journeygps"></p>
+      <p>Pausing stops journey GPS updates and keeps manual marks available. Ending manually
+        blocks automatic starts until you start again. No video or audio is collected here.
+        This journal never calls or messages anyone.</p>
+      <div class="row" id="journeybuttons"></div>
+      <p id="journeymessage" role="status"></p>
+      <details><summary>Import offline reports</summary>
+        <p>Choose one private report file. Original UTC times are kept. Review the result before removing your copy.</p>
+        <input type="file" id="journeyfile" accept=".json" aria-label="Offline reports">
+        <button type="button" id="journeyimport">Import reports</button>
+      </details>
+    </div>
+    <div class="card">
+      <h2>Last 72 hours</h2>
+      <p id="journeyreview"></p>
+      <p>Times alone cannot establish a shared cause. Someone following without observable events may go undetected.</p>
+      <ol id="journeyrows"></ol>
+      <h3>GPS coverage</h3>
+      <p>Up to 512 recent intervals show usable fixes. Time between intervals may have no coverage.</p>
+      <ol id="journeycoverage"></ol>
+    </div>
+  </section>
+
   <section data-tab="Overview" hidden>
     <p id="overview-source" class="sourceline" hidden></p>
     <div class="card ownstate wholesite" id="attentioncard"><h2 id="attentiontitle">Needs attention</h2>
@@ -267,6 +294,8 @@
       <label>Day <span class="zonename"></span> <input id="histday" type="date" min="2000-01-01" max="2100-12-31" required></label>
       <button id="histnext" type="button" class="quiet">Next day</button>
       <label>Event <select id="histtype" data-filter="type"></select></label>
+      <label>Upper clothing <select id="histupper" data-filter="upper_color"></select></label>
+      <label>Lower clothing <select id="histlower" data-filter="lower_color"></select></label>
       <label>Zone or line <select id="histzone" data-filter="zone"></select></label>
       <label>Node <select id="histnode" data-filter="node"></select></label>
       <label>Sensor <select id="histsensor" data-filter="sensor"></select></label>

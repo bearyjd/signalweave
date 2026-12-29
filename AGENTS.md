@@ -1,11 +1,23 @@
 # AGENTS.md: instructions for coding agents working on SignalWeave
 
+**[North Star v1.1](docs/NORTH-STAR.md)** governs product priorities and acceptance.
+
+## Assignment for correlation and visualization
+
+The owner maintains optional plugins in the independent signalweave-plugins repository.
+For this assignment, work on correlation and visualization of accepted events. Keep
+plugin implementations, dependencies and releases in the owner's repository. Use
+the documented event contract and synthetic fixtures for analysis tests.
+See [the ownership agreement](docs/CORRELATION-BOUNDARY.md).
+
 ## Hard rules (do not relax without an ADR and owner approval)
 - **Privacy**: never add code that retains MAC/BSSID/BLE address/IMSI/IMEI/TPMS ID/plate/face data
   in production profiles, builds identity graphs, or links unknown devices to people or vehicles.
   `FORBIDDEN_KEYS` in `apps/edge/signalweave_edge/privacy.py` and the core's identifier check are
   tested invariants (`tests/test_pipeline.py`); extend, do not weaken.
-- **RF is receive-only.** No transmit paths, no payload decoding of third-party communications.
+- **RF acquisition is receive-only.** No decoding third-party communications. ADR-0052 permits
+  only a separate, default-off, admin-armed mode for authorized applications under North Star §8.
+  Never transmit during development, testing or deployment setup.
 - **No hardware claims.** Mark features `proven | hardware-dependent | experimental | unsupported` and
   only upgrade to `proven` with a recorded measurement in `research/HARDWARE-BENCHMARKS.md`.
 - **Synthetic-first.** Lab fixtures must carry `provenance.synthetic = true`.

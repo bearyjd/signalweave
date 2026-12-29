@@ -1,5 +1,8 @@
 # Backlog
 
+**[North Star v1.1](docs/NORTH-STAR.md)** governs product priorities and acceptance.
+Earlier planning below is historical. Preserve measurements and open hardware checks.
+
 ## Needs hardware
 - [ ] Run benchmarks B1-B10 on the Pi 5 (research/HARDWARE-BENCHMARKS.md). Done 2026-12-14: B1, B2 (fails at 30 MSPS), B3, B9, B8/B10 broker stop and edge kill, partial B4; 2026-12-28: B8 spool write rate on the SD card. Left: B5 webcam (partial), B6 detector (partial), B7 GPS, B8 on an
   SSD, cable pull and power cycle, B4 with camera and GPS.

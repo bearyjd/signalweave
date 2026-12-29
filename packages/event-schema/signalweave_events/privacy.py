@@ -75,6 +75,7 @@ MAX_LINES = 4  # that one camera counts at (ADR-0038)
 MAX_ZONES_SAID = 1000  # in the number of zones of a report: a config file may have more than a settings command takes
 
 _TRACKED = {"track_id": TRACK, "direction": DIRECTIONS, "dwell_s": NUM}
+_PERSON = {**_TRACKED, "upper_color": COLORS, "lower_color": COLORS}
 _VEHICLE = {**_TRACKED, "category": VEHICLES, "color": COLORS}
 _ANIMAL = {**_TRACKED, "category": ANIMALS}
 
@@ -93,9 +94,9 @@ EVENT_TYPES: dict[str, dict[str, Any]] = {
     "vision.motion.detected": {"area_fraction": NUM},
     "vision.vehicle.entered": _VEHICLE,
     "vision.vehicle.exited": _VEHICLE,
-    "vision.person.detected": _TRACKED,
-    "vision.person.entered": _TRACKED,
-    "vision.person.exited": _TRACKED,
+    "vision.person.detected": _PERSON,
+    "vision.person.entered": _PERSON,
+    "vision.person.exited": _PERSON,
     "vision.animal.entered": _ANIMAL,
     "vision.animal.exited": _ANIMAL,
     "vision.package.entered": _TRACKED,

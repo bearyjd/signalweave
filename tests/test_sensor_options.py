@@ -1848,3 +1848,22 @@ def test_a_misspelled_mask_is_told_in_the_log(head, key, warned, tmp_path, caplo
     opt.sensors_and_options(config.load(str(path), {}))
     assert ("looks like" in caplog.text) is bool(warned) and SECRET not in caplog.text
     assert not warned or f"{warned!r}" in caplog.text
+
+
+def test_optional_rotation_is_loaded_only_when_requested(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "signalweave_plugins", None)
+    monkeypatch.setitem(sys.modules, "signalweave_plugins.rotation", None)
+    cfg = config.EdgeConfig(node_id="example", adapters=[
+        {"id": "optional", "type": "sdr", "rotation": {"region": "US"}, "source": "synthetic"},
+        {"id": "standard", "type": "sdr", "source": "synthetic"},
+    ])
+    with pytest.raises(ImportError):
+        config.build_adapters(cfg)
+    unavailable, standard = config.build_adapters(cfg, strict=False)
+    assert isinstance(unavailable, config.UnusableAdapter)
+    assert not unavailable.capabilities().event_types
+    assert standard.synthetic and standard.adapter_name == "spectrum"
+    assert standard.poll(T0)[0].event_type == "rf.band_power"
+    standard.stop()

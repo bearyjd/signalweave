@@ -1,5 +1,8 @@
 # SignalWeave deployment and reliability plan
 
+**[North Star v1.1](NORTH-STAR.md)** governs product priorities and acceptance.
+Earlier planning below is historical. Preserve measurements and open hardware checks.
+
 Agreed 2026-12-21. Starting revision `e209080`. This is the implementation and verification plan.
 An unchecked box means evidence is still required. Use [the hardware log](../research/HARDWARE-BENCHMARKS.md)
 for measurements and [the operator handbook](OPERATOR-HANDBOOK.md) for operating procedures.

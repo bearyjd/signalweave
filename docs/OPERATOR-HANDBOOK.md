@@ -1,5 +1,8 @@
 # SignalWeave operator handbook
 
+The optional [private journey journal](PRIVATE-JOURNEYS.md) uses a separate owner database.
+Its plaintext transfer files require trusted storage and separate deletion.
+
 Use this for a shift check, planned downtime or a data removal request. For installation and recovery of individual services, see [Deployment](DEPLOYMENT.md). For a hardware trial, use the [Pi checklist](PI-CHECKLIST.md). SQLite is the default. PostgreSQL is experimental.
 
 ## Start a shift
@@ -96,6 +99,18 @@ Anyone who can sign in can make one, and each download is in the audit log.
 - Real and simulated events are never in one file. `packages` are bags and suitcases that the camera's detector knows, not parcels.
 
 A script can ask for `GET /api/report?by=day&since=2026-12-14&until=2026-12-21&source=real` (`until` is not in the file, at most 400 days).
+
+## Review clothing and equipment episodes
+
+In History choose a day, then upper or lower clothing color, zone and sensor. To count
+arrivals instead of seeing both ends of a visit, choose Person arrived. Missing labels
+on older cameras cannot match a color filter. Unknown means an estimate was attempted
+but the sample was inadequate. Compare lighting, dwell and actual coverage. A color match
+cannot establish that one person returned. An export with coverage records the filters.
+
+Timeline groups registered equipment reports within the chosen period. Each first positive
+report counts once. Later positives start another episode only after an explicit absence.
+A carried state can be visible with zero new reports. Review gaps before drawing conclusions.
 
 ## Timeline, sweep and moving
 

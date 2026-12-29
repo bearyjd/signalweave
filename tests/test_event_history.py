@@ -730,3 +730,37 @@ def test_nothing_reaches_export_or_history_without_a_session(tmp_path):
     assert app_module.OPERATOR_ONLY == ("presence.", "sensor.zones", "sensor.lines", "sensor.adapter", "sensor.option",
                                         "sensor.view", "node.command", "node.status", "node.software",
                                         "rf.sweep")
+
+
+def test_clothing_history(tmp_path):
+    from signalweave_events.privacy import violation
+
+    db = str(tmp_path / "events.db")
+    core = CoreService(db)
+    person = ev(DAY, "vision.person.entered", track_id="t1", upper_color="blue", lower_color="gray")
+    store(core, person, ev(DAY, "vision.person.entered", track_id="t2", upper_color="red"),
+          ev(DAY, "vision.person.entered", track_id="t3"))
+    for value in ("navy", ["blue"], {"mac": "hidden"}):
+        bad = {**person, "metadata": {"track_id": "t4", "upper_color": value}}
+        assert violation(bad)
+        assert core.ingest(json.dumps(bad), DAY) == "rejected"
+    core.close()
+    c = client(db, tmp_path, "operator")
+    q = "/api/history?day=2026-03-03&upper_color=blue"
+    result = c.get(q + "&lower_color=gray").json()
+    assert result["total"] == 1 and result["events"][0]["event_id"] == person["event_id"]
+    assert c.get(q + "&lower_color=red").json()["total"] == 0
+    assert c.get(q + "&lower_color=navy").status_code == 422
+
+
+def test_clothing_export_identifies_filters(tmp_path):
+    db = str(tmp_path / "events.db")
+    core = CoreService(db)
+    store(core, ev(DAY, "vision.person.entered", track_id="t1", upper_color="blue"),
+          ev(DAY, "vision.person.entered", track_id="t2", upper_color="red"))
+    core.close()
+    c = client(db, tmp_path, "admin")
+    rows = c.get("/api/export?day=2026-03-03&upper_color=blue&coverage=rows").text.splitlines()
+    assert json.loads(rows[0])["metadata"]["filters"]["upper_color"] == "blue"
+    persons = [json.loads(row) for row in rows if json.loads(row)["event_type"] == "vision.person.entered"]
+    assert [e["metadata"]["upper_color"] for e in persons] == ["blue"]

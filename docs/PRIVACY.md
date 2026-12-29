@@ -1,5 +1,8 @@
 # Privacy Impact Assessment (draft v1)
 
+The optional [private journey journal](PRIVATE-JOURNEYS.md) uses a separate owner database.
+Its plaintext transfer files require trusted storage and separate deletion.
+
 Not legal advice. **LEGAL-VERIFY** items need a qualified attorney in the deployment jurisdiction
 before the capability is enabled.
 
@@ -147,6 +150,15 @@ before the capability is enabled.
   `masked_zones`, the profile and retention cannot be changed this way, and a zone cannot reuse a masked name.
 - Local only: no telemetry or cloud calls; the dashboard loads nothing external.
 
+## Journey and clothing review (ADR-0052)
+
+The experimental person detector adds coarse upper and lower clothing labels to eligible events.
+They share the event's access, deletion and retention policy. Repeated colors and time filters
+can reveal patterns of presence. The export audit can include the selected color names.
+Enrolled episode counts use retained observations only and are recomputed on read.
+The journey demonstration is synthetic. The current radio software only receives.
+The planned administrator-controlled transmitter is subject to [§8](NORTH-STAR.md).
+
 ## Derived rows
 The only stored total is rain per 15 minutes (`rollup_weather`: time, number of observations, number with rain; no
 node, sensor or zone; ADR-0015). Database triggers subtract from it in the same transaction that deletes a source
@@ -182,7 +194,7 @@ was computed from. It is not exported: the events are.
 
 ## Prohibited by design
 Persistent identities for unknown people, vehicles or devices; identity graphs; communication
-payloads; subscriber or equipment identifiers in production; transmission; automatic biometric
+payloads; subscriber or equipment identifiers in production; transmission by the acquisition service; automatic biometric
 identification of unknown visitors.
 
 ## Lab

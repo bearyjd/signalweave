@@ -1,5 +1,27 @@
 # Roadmap
 
+**[North Star v1.1](docs/NORTH-STAR.md)** governs product priorities and acceptance.
+Earlier planning below is historical. Preserve measurements and open hardware checks.
+
+## Active milestones
+
+Follow §11 in order. M0 establishes the baseline, M1 delivers offline journey review,
+M2 covers concurrent home activity and clothing history, M3 integrates Pico summaries,
+M4 secures evidence, M5 adds Android and M6 verifies field operation.
+[Baseline, operator steps and source mapping](docs/JOURNEY-REPLAY.md)
+
+| Step | Available evidence | Open acceptance work |
+|---|---|---|
+| M0 | ADR-0052, preflight, source mapping and baseline | Confirm Pico inventory and release checks |
+| M1 | [Synthetic GPS replay and gpsd binding](docs/JOURNEY-REPLAY.md), [owner controls, local GPS worker, home zone and manual transfer](docs/PRIVATE-JOURNEYS.md), dashboard_journey.py | Automatic private sync, phone fallback and field validation |
+| M2 | test_vision.py, test_event_history.py and test_timeline.py | Field evaluation and incident exclusions from baseline learning |
+| M3 | test_sdr_summary.py, synthetic overflow | Wire the existing approved producer on Pico, benchmark resource limits |
+| M4 | Synthetic report, manifest and altered-file test | Encrypted segment buffer, holds, expiry, recovery |
+| M5 | Synthetic phone warning and deduplication only | Android pairing, UI and device verification |
+| M6 | Deployment guides and existing hardware measurements | Supervised trials and release sign-off |
+
+## Historical roadmap
+
 What SignalWeave needs to become a finished product, in order. Revised 2026-12-23 after a comparison with about 26 other
 products. Details and small items are in the [backlog](BACKLOG.md), hardware steps in the
 [Pi deployment and reliability plan](docs/PI-OPERATIONS-PLAN.md). An item is not a promise, and has no date.

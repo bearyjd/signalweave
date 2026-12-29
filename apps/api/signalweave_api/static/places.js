@@ -47,7 +47,8 @@ const timesIn = (text, zone) => (zone === "UTC" ? text
 
 // A view's address: "#/history?day=2026-03-03&zone=Porch". Only the names listed here are read back, and only values a
 // person could have chosen; anything else in an address is ignored.
-const FILTERS = ["day", "type", "zone", "node", "sensor", "source", "order"];
+const clothingColors = ["black", "blue", "gray", "green", "orange", "purple", "red", "silver", "white", "yellow", "unknown"];
+const FILTERS = ["day", "type", "zone", "node", "sensor", "source", "order", "upper_color", "lower_color"];
 function addressOf(view, chosen, utc) {
   const q = new URLSearchParams();
   if (view === "History") for (const k of FILTERS) if (chosen[k]) q.set(k, chosen[k]);
@@ -64,6 +65,7 @@ function placeOf(hash, views) {
     for (const k of FILTERS) {
       const v = q.get(k);
       const ok = k === "day" ? realDay(v || "") : k === "order" ? v === "desc" : k === "source" ? v === "real" || v === "simulated"
+        : k === "upper_color" || k === "lower_color" ? clothingColors.includes(v)
         : v && v.length <= 128 && !/[\x00-\x1f\x7f]/.test(v);
       if (ok) chosen[k] = v;
     }

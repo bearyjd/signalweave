@@ -253,7 +253,8 @@ function sayChanges(c, at, most = 5) {
   const { today, moment } = coverageTimes(at), name = sensorNames(c);
   const on = (t) => (dayIn(t, at.zone) === today ? `${sayDay(today, today)}, ${moment(t)}` : moment(t)).replace(", ", " at ");
   const known = c.changes.filter((x) => Object.hasOwn(CHANGES, x.what)), more = known.length - most;
-  const out = known.slice(0, most).map((x) => CHANGES[x.what](name(x), on(x.at), x.zone));
+  const out = known.slice(0, most).map((x) =>
+    (x.simulated ? "Simulated data · " : "") + CHANGES[x.what](name(x), on(x.at), x.zone));
   if (more > 0) out.push(`${more} earlier change${more === 1 ? " is" : "s are"} not listed here.`);
   if (c.changes_from) out.push(`What the zones and the software were before ${moment(c.changes_from)} is not recorded.`);
   return out;

@@ -136,7 +136,7 @@ class SensorOptions:
         """A radio with a fixed gain can be told to search, for any region, with nothing prepared (ADR-0047). They do
         not count towards `MAX_OPTIONS`, and a block of the node's own with such a name wins."""
         gain = base.get("gain_db")
-        if base["type"] != "sdr" or base.get("scan") is False:
+        if base["type"] != "sdr" or "rotation" in base or base.get("scan") is False:
             return
         if isinstance(gain, bool) or not isinstance(gain, (int, float)):
             return

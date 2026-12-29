@@ -30,12 +30,13 @@ import os
 import threading
 import time
 from collections import deque
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from signalweave_sdk import Capabilities, Reason, SensorAdapter, fingerprint, not_after, seconds_since
 
 from .coverage import Coverage, box_masked
-from .detector import MotionDetector, YoloxDetector
+from .detector import MotionDetector, YoloxDetector, clothing_colors
 from .lines import parse_lines
 from .tracker import Tracker, Transition
 from .view import CHECKS, FAULTS, PERIOD_S, REPEATS, REPEATS_STREAM, Frozen, View
@@ -548,6 +549,12 @@ class CameraAdapter(SensorAdapter):
             before = {id(t): t.confirmed for t in self.tracker.tracks}
             old = list(self.tracker.tracks)
             self._tell_tracker(*self.tracker.zones)
+            hidden = self.tracker.lines.hidden
+            if hidden is not None and getattr(masked, "ndim", 0) == 3 and masked.shape[2] == 3:
+                detections = [
+                    replace(d, clothing=clothing_colors(masked, d.box))
+                    if d.kind == "person" and not box_masked(hidden, d.box) else d for d in detections
+                ]
             transitions = self.tracker.update(detections, when)
             alive = {id(t) for t in self.tracker.tracks}
             self._coverage.observe(
@@ -616,6 +623,8 @@ class CameraAdapter(SensorAdapter):
                 meta["dwell_s"] = round(t.dwell_s, 1)
             if track.kind == "vehicle":
                 meta |= {"category": view.category, "color": view.color}
+            elif track.kind == "person" and view.clothing is not None:
+                meta["upper_color"], meta["lower_color"] = view.clothing
             elif track.kind == "animal":
                 meta["category"] = view.category
         return make_event(

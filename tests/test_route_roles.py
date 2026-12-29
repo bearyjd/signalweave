@@ -33,6 +33,8 @@ ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/api/logout"): "viewer",
     ("POST", "/api/logout-everywhere"): "viewer",  # ends only the sessions of the account that asks
     ("GET", "/api/me"): "viewer",
+    ("GET", "/api/journey"): "admin",  # additionally pinned to one account
+    ("POST", "/api/journey"): "admin",
     ("GET", "/api/events"): "viewer",
     ("GET", "/api/history"): "viewer",  # what only operators may see is left out (tests/test_event_history.py)
     ("GET", "/api/history/choices"): "viewer",

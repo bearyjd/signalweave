@@ -2,6 +2,9 @@
 
 Source: `packages/plugin-sdk/signalweave_sdk/adapter.py`. `SDK_API_VERSION = "1"`.
 
+The owner maintains optional plugins in the separate signalweave-plugins repository.
+See [integration and ownership](CORRELATION-BOUNDARY.md).
+
 ## Contract
 
 ```python
@@ -190,3 +193,17 @@ with timeouts or on your own thread (the camera's live reader does).
 ## Not yet defined
 Signing (a manifest has no signature field until ADR-0013 settles how images and code are signed, and a
 signature nothing verifies would mislead), per-plugin permission prompts (isolated plugins have fixed rules), analytics plugins, configuration schemas.
+
+## Approved SDR summary bridge (experimental)
+
+An existing receiver can call `signalweave_adapter_sdr.summary.SummaryAdapter.offer`
+in process. Supply the sensor and node names and explicit boolean synthetic flag at construction.
+Call `start()` before offering data. Stop clears pending samples.
+Offer a timezone-aware observation time and stable event ID, a registered band label,
+calibration status, power, floor, occupancy between zero and one and overflow/suspect flags.
+Only use calibrated true for dBm from a verified profile. A producer must mark unknown
+calibration false. Suspect readings emit health diagnostics only. No RF device is opened.
+The adapter accepts up to 64 queued events and drains at most 16 per nonblocking poll.
+Poll rejects future samples and samples older than 15 seconds.
+False means the record was refused. Check `dropped` for queue losses, stale samples and shutdown losses.
+This is an SDK interface. There is no live connection to Pico or automatic service discovery.

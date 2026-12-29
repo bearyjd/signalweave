@@ -1842,7 +1842,8 @@ LINE_WORDS = """({kind, count, editing}) => {
     const lines = sets[kind]().map((points, i) => ({ node_id: "n", sensor_id: "s",
       line: names[(n + i) % names.length], points, ...(n % 7 ? {} : { uncertain: true }) }));
     const zones = n % 3 ? [] : [{ node_id: "n", sensor_id: "s", zone: pick(names), polygon: zone() }];
-    if (editing) zoneDraft = { node: "n", sensor: "s", points: [], zones, lines, others: [], can: "yes" };
+    if (editing) zoneDraft = { node: "n", sensor: "s", points: [], pen: [0.5, 0.5], zones, lines,
+                               others: [], can: "yes" };
     else { [mapLines, mapZones] = [lines, zones]; drawMap(); }
     if (editing) drawZones();
     const s = document.querySelector("#zones-map svg"), say = JSON.stringify([lines, zones]);
@@ -2247,6 +2248,7 @@ said = [(e["event_type"], e.get("zone"), e["metadata"]) for e in rows[::-1] if e
         and e.get("zone") != "Just added" and "zones" not in e["metadata"]]  # without how many zones: it changes here
 if extra:
     said.append(("sensor.zones", extra, {"polygon": [0.1, 0.1, 0.3, 0.1, 0.3, 0.3]}))
+said.append(("sensor.lines", None, {"zones": sum(kind == "sensor.zones" for kind, _, _ in said)}))
 for kind, zone, metadata in [*said, ("sensor.health", None, {"state": "ok"})]:
     e = make_event(sensor_id=sensor, node_id=node, event_type=kind, when=when, adapter="synthetic", synthetic=True,
                    zone=zone, retention_category="standard", metadata=metadata)
@@ -3662,8 +3664,9 @@ def api_tokens(page, tab) -> str:
     page.set_viewport_size({"width": 390, "height": 844})
     page.focus("#tokenform input[name=name]")  # by keyboard alone, on a narrow page
     page.keyboard.type("smoke tool")
-    for _ in range(4):
+    for _ in range(5):  # view, duration, single events, limited places, password
         page.keyboard.press("Tab")
+    expect(page.locator("#tokenform input[name=password]")).to_be_focused()
     page.keyboard.type(PASSWORD + "-wrong")
     page.keyboard.press("Enter")
     expect(said).to_contain_text("Not confirmed")
@@ -5229,7 +5232,7 @@ def main() -> None:
         panel = page.locator("#attention").inner_text()
         check("overview: the needs-attention panel is shown first",
               page.locator("#attentiontitle").inner_text() == "Needs attention"
-              and page.evaluate("() => document.querySelector('#attentioncard').nextElementSibling.id") == "stats"
+              and page.evaluate("() => !!document.querySelector('#attentioncard + #placealerts[hidden] + #stats')")
               and (FLAGGED_NONE in panel or panel.count("What to do:") >= 1), panel[:80])
         attention_panel(page, tab, "admin")
         maintenance_panel(page, tab, "admin")

@@ -44,8 +44,8 @@ Required keys, without which an event is refused: `fix` (gps.fix); `band`, `powe
 | `presence.enrolled_device` | enrollment_ref, present, withdrawn (core then erases that ref's history) |
 | `presence.unrecognized` | present, count (both required): whether anything not enrolled was on the node's network, and how many at once; nothing about which (ADR-0048) |
 | `vision.motion.detected` | area_fraction |
-| `vision.{vehicle,person,animal,package}.{entered,exited}` | track_id, direction, dwell_s; vehicle: category, color; animal: category |
-| `vision.person.detected` | track_id, direction, dwell_s |
+| `vision.{vehicle,person,animal,package}.{entered,exited}` | track_id, direction, dwell_s; vehicle: category, color; animal: category; person: upper_color, lower_color |
+| `vision.person.detected` | track_id, direction, dwell_s, upper_color, lower_color |
 | `vision.{vehicle,person,animal}.{crossed_in,crossed_out}` | none: any key is refused, a `track_id` too. The envelope `zone` is the name of the line, and one without it is refused; the timestamp is that of the step over it. "In" is towards the right hand of whoever goes from the first point of the line to the second in the picture. Experimental, only from a camera with a line (ADR-0038). They are no arrivals: no count of zones, days or visits takes them |
 | `sensor.health` | state (ok, degraded, failed, recovered, disabled: switched off from the dashboard, repeated as a heartbeat), error (exception class name), consecutive_failures, started (first heartbeat after a restart; a sensor still on its first measurement sends none until it has one), poll_ms (time the last poll took) |
 | `sensor.adapter` | adapter, version, synthetic, requires_hardware, timestamp_precision_ms, vision_events, vehicle_events (whether the sensor can emit `vision.*` and `vision.vehicle.*` events; the learning-progress card uses them), settings (experimental; optional; `set-` and 12 letters from `g` to `v`, so that it cannot spell a MAC address: a hash that tells one set of detector or radio settings from another and holds none of them. A camera: detector, the model's content, threshold, frame rate, track settings. A radio: the configured bands, gain and measuring settings; not how often it measures, the sweep or moving tables, or the driver. A change between two of them is listed for operators; a node that begins to send it has not changed anything. A server older than this key refuses the whole event, so upgrade the server first); sent at start and hourly |
@@ -185,3 +185,11 @@ preview frame instead; it is not an event and is never sent to core.
 ## Separation of data stages
 One envelope, distinguished by `stage` and retention category. Separate physical tables per stage
 are deferred until query patterns require them.
+
+### Clothing estimates (ADR-0052, experimental)
+
+Person detections and zone arrivals/departures may include upper_color and lower_color.
+Each uses the existing color vocabulary (white, black, gray, silver, red, orange, yellow,
+green, blue, purple, unknown). Unknown includes poor light and small images. Missing keys
+mean no estimate, including older producers and withheld views. Line events have no labels.
+Use a new server before updating cameras. No envelope change or data migration is required.

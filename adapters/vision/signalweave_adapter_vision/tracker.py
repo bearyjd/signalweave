@@ -42,7 +42,7 @@ def _gone(a, b) -> tuple[float, float]:
 
 
 def _new(d: Detection, now: datetime, track_id: str | None = None) -> Track:
-    t = Track(d.kind, d.box, now, now, d.category, d.color, d.score, mark=(d.box, now))
+    t = Track(d.kind, d.box, now, now, d.category, d.color, d.score, mark=(d.box, now), clothing=d.clothing)
     t.origin, t.track_id = t.foot, track_id or t.track_id
     return t
 
@@ -85,6 +85,8 @@ class Track:
     seen: list[tuple[Detection, datetime]] | None = field(default=None, repr=False)  # kept till it is known; none told
     walk: Walk | None = field(default=None, repr=False)  # how it stands to the lines of the camera
 
+    clothing: tuple[str, str] | None = None
+
     def ahead(self, seconds: float) -> tuple[float, float, float, float]:
         """Where the box would be by now if the object went on as before. Only for a track that has a speed."""
         dx, dy = (v * seconds for v in self.speed)
@@ -107,6 +109,7 @@ class Track:
         if self.seen is not None:
             self.seen.append((d, now))
         if d.score >= self.score:  # keep the attributes from the clearest view
+            self.clothing = d.clothing
             self.score, self.category, self.color = d.score, d.category, d.color
 
     def brisk(self) -> bool:
@@ -351,7 +354,7 @@ class Tracker:
             if t.last_seen == now:
                 self._note(t)
             return out
-        view = Detection(t.kind, t.box, t.score, t.category, t.color)
+        view = Detection(t.kind, t.box, t.score, t.category, t.color, t.clothing)
         if expired:
             zone = None
         else:  # only frames that actually show the object count towards a zone change
@@ -380,7 +383,8 @@ class Tracker:
         """If `work` fails, whatever the cause, every track ends with it: one that cannot be handled must not stop the
         counting for good. The fault goes on to the sensor's health if it is the `limit`th in a row or a later one: by
         then no visit is open any more. `proof`: success shows that the tracker works, unlike a picture of nobody."""
-        told = [(t, t.zone, t.entered, t.last_seen, t.foot, Detection(t.kind, t.box, t.score, t.category, t.color))
+        told = [(t, t.zone, t.entered, t.last_seen, t.foot,
+                 Detection(t.kind, t.box, t.score, t.category, t.color, t.clothing))
                 for t in self.tracks if t.zone]
         try:
             out = work()

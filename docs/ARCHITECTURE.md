@@ -2785,6 +2785,57 @@ restarts anything.
 baseline (7 days per hour cell, 4 spreads, 6 dB) are choices, not tuned values, and neither has been run on real data;
 the RF baseline reads stored `rf.band_power` summaries only, in UTC hours, and claims nothing about a radio.
 
+<a id="adr-0052"></a>
+### ADR-0052: Owner controls and recurring observations for incident review
+
+Accepted by the owner on 2026-12-29 in [North Star v1.1](NORTH-STAR.md).
+The owner needs to review repeated concerns during travel while home monitoring continues.
+Extend ADR-0049 with source-linked journey reviews. Keep the original observations and
+distinguish a reporter's warning from an inference. Carry forward ADR-0048 for unknown
+devices. Only revocable enrolled references support equipment recurrence. Compute counts
+from authorized, unexpired events so withdrawal reaches derived views. No identity graph.
+
+Always classify coarse clothing colors during person detection. Store only event labels,
+subject to the same access and lifecycle as the observation. Color can be wrong and repeated
+colors cannot identify a person. Upgrade servers before nodes for additive metadata.
+Keep recording, retention and owner location history configurable with §9 defaults and safeguards.
+
+The sole exception to earlier receive-only policy is a future separate, explicitly authorized
+transmit mode subject to every §8 interlock. Acquisition remains receive-only. Unsupported
+hardware stays disabled. No approval to operate a transmitter or change the running receiver
+is implied. Record hardware evidence separately. Roll back by disabling new producers before
+restoring earlier consumers and retain historical measurements.
+
+<a id="adr-0053"></a>
+### ADR-0053: Keep manual travel reports outside household history
+
+2026-12-29. Experimental. A household administrator can read household exports. The owner
+needs a narrower boundary for personal safety marks. Use an opt-in SQLite journal in a
+private directory. Bind it to a dedicated administrator name and current credential salt
+through local provisioning. Check a live browser session and the binding inside the journal
+transaction. Credential changes require deliberate local recovery. The host operator is trusted.
+
+Commit a manual transition and revision together. Preserve current state across history
+expiry. Keep the active review separate from historical warnings. Use random report IDs for
+idempotent, bounded handoff and reserve capacity for manual actions. Copies remain sensitive
+and unverified. Keep them out of the event bus, household exports and automated backups.
+See [operation, limits and rollback](PRIVATE-JOURNEYS.md). Automatic pairing remains open. See ADR-0054 for local GPS.
+
+<a id="adr-0054"></a>
+### ADR-0054: Keep portable GPS coverage in the private journal
+
+2026-12-29. Experimental. An explicitly started worker consumes the local gpsd feed.
+Use an exclusive worker lock and poll outside the journal transaction. Check the control
+revision again before commit so a racing owner action takes precedence. Keep the home
+center in a separate protected file. Process coordinates and accuracy locally, recording
+only coverage intervals, segments, movement categories and minimal recovery state.
+A local clock gap breaks coverage. An ambiguous boundary resets the home dwell timer.
+
+Extend existing private journals transactionally on first use. No household envelope,
+spool or export changes. Expire coverage with the journal. Older binaries ignore these
+tables and cannot coordinate with the new worker. Stop it before rollback. See the
+[operator guide](PRIVATE-JOURNEYS.md) for lifecycle and manual overrides.
+
 ## Open questions
 - Zone polygons are in image space; world-space mapping would be needed for speed or distance.
 - Clock reconciliation across nodes with `timestamp_uncertainty_ms`.

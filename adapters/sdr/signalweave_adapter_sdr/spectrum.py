@@ -48,6 +48,7 @@ import os
 import re
 import threading
 import time
+import weakref
 from datetime import datetime, timedelta
 from typing import Protocol
 
@@ -470,6 +471,11 @@ class _Job:
         self.thread: threading.Thread
 
 
+# A prepared-setting switch can replace the adapter while a cancelled driver call
+# still owns the receiver. The worker keeps its thread alive until close completes.
+_RETIRING: weakref.WeakValueDictionary[tuple[str, str], threading.Thread] = weakref.WeakValueDictionary()
+
+
 class SpectrumAdapter(SensorAdapter):
     adapter_name = "spectrum"
 
@@ -592,6 +598,7 @@ class SpectrumAdapter(SensorAdapter):
             if running:
                 job.thread.join(STOP_WAIT_S)
                 if job.thread.is_alive():  # the source is in use: the worker closes it when the driver returns
+                    _RETIRING[self.node_id, self.sensor_id] = job.thread
                     log.warning("%s: the radio does not answer; its stream is closed when it does", self.sensor_id)
                     super().stop()
                     return
@@ -684,6 +691,9 @@ class SpectrumAdapter(SensorAdapter):
 
     def poll(self, now: datetime):
         job = self._job
+        retiring = _RETIRING.get((self.node_id, self.sensor_id))
+        if retiring is not None and retiring.is_alive() and job is None:
+            raise TimeoutError(Reason("SDR setting switch waiting for the previous receiver to close"))
         if job and job.thread.is_alive():
             if time.monotonic() > job.due:
                 raise TimeoutError(Reason("SDR measurement is stuck: a driver call does not return"))
