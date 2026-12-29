@@ -43,7 +43,8 @@ for measurements and [the operator handbook](OPERATOR-HANDBOOK.md) for operating
 - [ ] Test explicit upgrades and rollback on the Pi. Check that credentials, policy, zones, spool, instance
   and audit history survive. Verify the new version before removing any known-good release.
   Done so far: install, update, rollback, sensor changes, a new password and removal on one Pi (2026-12-23), a restart (2026-12-24) and
-  the server (2026-12-22, amd64). Open: a power cut, a fresh SD card and the failure cases above in full.
+  the server (2026-12-22, amd64), and ten restarts of the node and a reboot with every event accounted for (2026-12-28).
+  Open: a power cut, a fresh SD card and the failure cases above in full.
 
 ## 3. Validate real sensing
 

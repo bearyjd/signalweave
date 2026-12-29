@@ -172,8 +172,8 @@ preview frame instead; it is not an event and is never sent to core.
 
 ## What core overrides
 - `retention_category` is capped per type, whatever the sender asks for (a shorter one is kept): `rf.spectrum`, `rf.sweep`,
-  `sensor.zones`, `sensor.lines`, `sensor.adapter`, `sensor.option`, `node.status`, `node.software` and presence: short;
-  `sensor.health`: long; `audit.privacy_drop`: audit; all others: standard.
+  `sensor.zones`, `sensor.lines`, `sensor.adapter`, `sensor.option`, `node.status`, `node.software` and
+  `presence.enrolled_device`: short; `sensor.health`: long; `audit.privacy_drop`: audit; all others: standard.
 - Timestamps more than `SW_MAX_FUTURE_S` (default 1 h) ahead are not stored and **not acknowledged**: the
   edge keeps the event and offers it again, so a wrong clock delays data instead of losing it.
 - After a presence withdrawal, older presence events for that ref are refused.

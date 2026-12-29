@@ -48,10 +48,10 @@ sequenceDiagram
 | `apps/core` | Ingest, store, retention sweep, hash-chained audit, rate limit, Home Assistant states | proven in simulation + containers; HA tried with made-up data |
 | `apps/api` | Local accounts, roles, queries, export/delete, metrics, dashboard | tested; headless-browser checked |
 | `apps/lab` | Consent store, synthetic fixtures, experiments | tested |
-| `adapters/gps` | sim, `gpsd` | gpsd tested against a fake server |
+| `adapters/gps` | sim, `gpsd` | gpsd tested against a fake server; run with a receiver indoors, never a fix |
 | `adapters/sdr` | sim, `spectrum` (SoapySDR/file/synthetic) | DSP tested on synthetic IQ; SoapySDR tried briefly on one bladeRF (experimental) |
 | `adapters/vision` | sim, `camera` (masks, detector, tracker, zones) | tested on video files; one USB webcam, one person counted once |
-| `adapters/environment` | sim weather, enrolled `presence` | tested on a fixture neighbour table |
+| `adapters/environment` | sim weather, `presence` (enrolled devices; how many others, if set, ADR-0048) | tested on a fixture neighbour table |
 | `packages/*` | Event schema and privacy policy, adapter SDK, analytics | tested |
 
 ## Data stages
@@ -81,7 +81,8 @@ preview frame may be written, if enabled).
 | 0015 | Rain is rolled up per 15 minutes, and triggers keep the rollup in step with deletion | accepted |
 | 0016 | Node instance numbers and duplicate node id detection | accepted |
 
-Later records (0017 on) give their status under their own heading.
+Later records (0017 on) give their status under their own heading. Lists headed "Owner to confirm" in them were accepted
+as built on 2026-12-29 (ROADMAP.md).
 
 ### ADR-0001: Python for the MVP
 Accepted. Revisit hot paths (IQ, inference) only if hardware benchmarks require it.
@@ -427,14 +428,14 @@ access from every node, or a mirror).
 Accepted as **experimental** (proposed 2026-12-14, implemented 2026-12-16 as `backend = "container"` of
 `type = "isolated"`). Verified only on one amd64 host with rootless podman 5.7.0 (kernel with Landlock ABI 8):
 `tests/test_container_plugins.py` (stand-in engine, no container) and `tests/container_backend_smoke.sh` (real
-podman). **Not verified**: an arm64 image (built only in CI under QEMU, never run), a Raspberry Pi, a host whose kernel has no Landlock (on the
+podman). **Not verified**: the plugins in an arm64 image (CI runs the image, not the plugins), a Raspberry Pi, a host whose kernel has no Landlock (on the
 test host Landlock also took effect inside the container, so the container-only path was not exercised for real),
 `--device` passing, Docker, cgroup limits on a host where podman lacks the controllers (only reported, see below).
 
 **Problem.** Isolated plugins (ADR-0011) need Landlock for their file allow-list. Stock Raspberry Pi OS has
 none (measured on a Pi 5, kernel 6.18.65+rpt), so plugins refuse to start on the main target hardware.
 
-**Decision (proposed).** On such a host the supervisor starts each plugin as its own container, with the same
+**Decision.** On such a host the supervisor starts each plugin as its own container, with the same
 JSON-lines protocol on stdin/stdout and the same per-event checks:
 ```
 podman run -i --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \

@@ -4,6 +4,9 @@
 > 64-bit Linux. **Nothing was run on ARM hardware** and no software was downloaded or executed: this is a reading
 > of upstream documents, package indexes and registry metadata only.
 >
+> - This is the survey as it was made. What SignalWeave has since run on a Pi 5 (edge outside containers, camera
+>   detector, a bladeRF) is in [HARDWARE-BENCHMARKS.md](HARDWARE-BENCHMARKS.md). The project's arm64 image is built and run
+>   in CI on an arm64 runner; it has never run on a Pi.
 > - **ARM64 yes** means a source below shows an aarch64 binary, wheel or distro package, or architecture-independent
 >   code. It does not mean the project works, or performs adequately, on a Pi 5.
 > - **Unclear** means the point could not be opened or confirmed from a primary source. It is not a "no".
@@ -67,8 +70,8 @@ No recommendation (embed, wrap, separate, avoid) needs to be reversed on this ev
    ([page](https://www.home-assistant.io/installation/raspberrypi-other/)).
 4. **Pi 5 USB power.** Downstream USB gets 1.6 A only with a 5 A (25 W) capable supply, otherwise 600 mA
    ([source](https://raw.githubusercontent.com/raspberrypi/documentation/master/documentation/asciidoc/computers/raspberry-pi/power-supplies.adoc)).
-   For a bus-powered bladeRF, plan on the 27 W supply or the board's 5 V input. USB 3 sample-rate throughput on a
-   Pi 5 remains untested.
+   For a bus-powered bladeRF, plan on the 27 W supply or the board's 5 V input. USB 3 throughput was measured later
+   (HARDWARE-BENCHMARKS.md, B2: clean up to 20 MSPS requested, samples lost at 30).
 5. **TimescaleDB's "8GB RAM recommended"** is a further reason to keep it deferred (ADR-0003).
 6. **Debian trixie has no stable SDRangel package and an older libbladeRF** (0.2024.05). Check that the packaged
    libbladeRF supports the firmware and FPGA image in use before relying on it.

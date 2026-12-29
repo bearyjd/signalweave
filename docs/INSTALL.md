@@ -383,7 +383,8 @@ One with something in it may be the data of another program: look into it before
 
 ### Update
 
-The server first, then each Pi:
+The server first, then each Pi. Keep this order: an older server refuses what a newer node may send, such as lines, or the
+settings of a camera or radio, and what it refused is lost.
 
 ```sh
 git pull
@@ -620,7 +621,8 @@ A server that was installed elsewhere is moved with:
 python3 scripts/signalweave_init.py --bind 192.168.1.50 --reissue-certs
 ```
 
-Repeat every `--host` name that you gave at the install, or the new certificates lack it. Then [tell each Pi](#the-server-has-a-new-address) that has a node already, with `--bundle` if the server came from one. If the address is the one the server had before, nothing has to be moved.
+The new certificates keep the names of the old ones, so `--host` names need not be repeated
+([Certificate expiry](DEPLOYMENT.md#certificate-expiry)). Then [tell each Pi](#the-server-has-a-new-address) that has a node already, with `--bundle` if the server came from one. If the address is the one the server had before, nothing has to be moved.
 
 ### Clocks without internet
 
