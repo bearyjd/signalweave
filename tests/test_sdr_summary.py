@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from signalweave_adapter_sdr.summary import SummaryAdapter
@@ -11,6 +11,7 @@ VALUES = dict(band="test", calibrated=True, power=-75, floor=-89, occupancy=0.3)
 
 def test_valid_reading():
     adapter = SummaryAdapter("radio", "pico", synthetic=True)
+    adapter.start()
     assert adapter.capabilities().event_types == ("rf.band_power", "sensor.health")
     assert adapter.capabilities().timestamp_precision_ms == 1000
     assert adapter.poll(NOW) == [] and not adapter.ready
@@ -30,6 +31,7 @@ def test_valid_reading():
     ({"calibrated": False, "overflow": True, "suspect": True}, ["uncalibrated", "overflow", "rate_suspect"])])
 def test_diagnostic_only(extra, flags):
     adapter = SummaryAdapter("radio", "pico", synthetic=True)
+    adapter.start()
     assert adapter.offer(NOW, "summary-test", **(VALUES | extra))
     event, = adapter.poll(NOW)
     assert event.event_type == "sensor.health" and event.metadata == {"state": "degraded"}
@@ -42,12 +44,14 @@ def test_diagnostic_only(extra, flags):
                                    {"band": "aa:bb:cc:dd:ee:ff"}, {"band": "not a label"}])
 def test_refusals(extra, caplog):
     adapter = SummaryAdapter("radio", "pico", synthetic=True)
+    adapter.start()
     assert adapter.offer(NOW, "summary-test", **(VALUES | extra)) is False
     assert not adapter.poll(NOW) and not caplog.text
 
 
 def test_queue_bounds():
     adapter = SummaryAdapter("radio", "pico", synthetic=True)
+    adapter.start()
     assert adapter.offer(NOW, "", **VALUES) is False
     for i in range(64):
         assert adapter.offer(NOW, f"summary-{i}", **(VALUES | {"occupancy": i % 2}))
@@ -60,6 +64,7 @@ def test_source_and_time():
     with pytest.raises(ValueError):
         SummaryAdapter("radio", "pico", synthetic="yes")
     adapter = SummaryAdapter("radio", "pico", synthetic=True)
+    adapter.start()
     assert adapter.offer(None, "summary-test", **VALUES) is False
     assert adapter.offer(NOW.replace(tzinfo=None), "summary-test", **VALUES) is False
     assert adapter.offer(NOW, None, **VALUES) is False
@@ -76,5 +81,49 @@ def test_source_and_time():
 
 def test_identifier_shaped_id_blocked():
     adapter = SummaryAdapter("radio", "pico", synthetic=True)
+    adapter.start()
     assert adapter.offer(NOW, "123456789012345", **VALUES) is False
+    assert adapter.poll(NOW) == []
+
+def test_stop_disables_input_and_old_reports_do_not_recover_the_sensor():
+    adapter = SummaryAdapter("radio", "pico", synthetic=True)
+    assert adapter.offer(NOW, "before-start", **VALUES) is False
+    assert adapter.poll(NOW) == []
+    adapter.start()
+    assert adapter.health.state == "running"
+    assert adapter.offer(NOW, "pending-one", **VALUES)
+    assert adapter.offer(NOW, "pending-two", **VALUES)
+    adapter.start()
+    adapter.stop()
+    adapter.stop()
+    assert adapter.health.state == "stopped" and adapter.dropped == 2
+    assert adapter.offer(NOW, "after-stop", **VALUES) is False
+    adapter.start()
+    assert adapter.poll(NOW) == [] and not adapter.ready
+    adapter.set_moving(True)
+    for seconds in (-16, -15, 0, 1):
+        assert adapter.offer(NOW + timedelta(seconds=seconds), f"reading-{seconds}", **VALUES)
+    adapter.set_moving(False)
+    events = adapter.poll(NOW)
+    assert [e.event_id for e in events] == ["reading--15", "reading-0"]
+    assert all(e.metadata["moving"] for e in events)
+    assert adapter.ready and adapter.dropped == 4
+    adapter.stop()
+    assert not adapter.ready
+
+
+def test_restart_during_offer(monkeypatch):
+    from signalweave_adapter_sdr import summary
+
+    adapter = SummaryAdapter("radio", "pico", synthetic=True)
+    adapter.start()
+    validate = summary.validate_event
+
+    def restart(data):
+        adapter.stop()
+        adapter.start()
+        return validate(data)
+
+    monkeypatch.setattr(summary, "validate_event", restart)
+    assert adapter.offer(NOW, "during-restart", **VALUES) is False
     assert adapter.poll(NOW) == []

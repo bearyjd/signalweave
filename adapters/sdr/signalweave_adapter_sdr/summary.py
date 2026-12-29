@@ -1,10 +1,11 @@
 """Receive-only bridge for a cooperating capture process. Never opens hardware or a socket."""
 from datetime import datetime
 from queue import Empty, Full, Queue
+from threading import Lock
 
-from signalweave_events import Event, make_event, validate_event
+from signalweave_events import Event, make_event, parse_ts, validate_event
 from signalweave_events.privacy import EVENT_ID, LABEL, violation
-from signalweave_sdk import Capabilities, SensorAdapter
+from signalweave_sdk import Capabilities, SensorAdapter, seconds_since
 
 
 class SummaryAdapter(SensorAdapter):
@@ -18,8 +19,27 @@ class SummaryAdapter(SensorAdapter):
         if type(synthetic) is not bool:
             raise ValueError("expected a boolean source class")
         self.synthetic = synthetic
-        self._queue: Queue[Event] = Queue(maxsize=64)
+        self._lock = Lock()
+        self._queue: Queue[Event] | None = None
+        self._travel = False
         self.dropped = 0
+
+    def start(self):
+        with self._lock:
+            if self._queue is None:
+                self._queue = Queue(maxsize=64)
+            super().start()
+
+    def stop(self):
+        with self._lock:
+            if self._queue is not None:
+                self.dropped += self._queue.qsize()
+            self._queue = None
+            self.ready = self.fault_pending = False
+            super().stop()
+
+    def set_moving(self, moving: bool):
+        self._travel = moving
 
     def capabilities(self):
         return Capabilities(("rf.band_power", "sensor.health"), timestamp_precision_ms=1000.0,
@@ -28,6 +48,9 @@ class SummaryAdapter(SensorAdapter):
     def offer(self, when: datetime, event_id: str, *, band: str, calibrated: bool,
               power: float, floor: float, occupancy: float, overflow: bool = False, suspect: bool = False) -> bool:
         """Power and floor are dBm only for a calibrated source. Never log rejected input."""
+        queue = self._queue
+        if queue is None:
+            return False
         if not isinstance(event_id, str) or not EVENT_ID.fullmatch(event_id):
             return False
         if not isinstance(band, str) or not LABEL.fullmatch(band):
@@ -50,6 +73,8 @@ class SummaryAdapter(SensorAdapter):
         kind = "sensor.health" if flags else "rf.band_power"
         metadata = ({"state": "degraded"} if flags else
                     {"band": band, "power_dbm": power, "noise_floor_dbm": floor, "occupancy": occupancy})
+        if self._travel and not flags:
+            metadata["moving"] = True
         event = make_event(node_id=self.node_id, sensor_id=self.sensor_id, when=when, event_id=event_id,
                            event_type=kind, stage="aggregate", metadata=metadata, adapter=self.adapter_name,
                            synthetic=self.synthetic, timestamp_uncertainty_ms=1000, quality_flags=flags,
@@ -57,20 +82,30 @@ class SummaryAdapter(SensorAdapter):
         data = event.to_dict()
         if validate_event(data) or violation(data):
             return False
-        try:
-            self._queue.put_nowait(event)
-        except Full:
-            self.dropped += 1
-            return False
+        with self._lock:
+            if queue is not self._queue:
+                return False
+            try:
+                queue.put_nowait(event)
+            except Full:
+                self.dropped += 1
+                return False
         return True
 
     def poll(self, now: datetime):
         events = []
+        if self._queue is None:
+            return events
         for _ in range(16):
             try:
-                events.append(self._queue.get_nowait())
+                event = self._queue.get_nowait()
             except Empty:
                 break
+            at = parse_ts(event.timestamp)
+            if at > now or seconds_since(now, at) > 15:
+                self.dropped += 1
+                continue
+            events.append(event)
         self.ready = bool(events) and events[-1].event_type == "rf.band_power"
         # Prevent the supervisor from appending an OK heartbeat after a quality failure.
         self.fault_pending = bool(events) and not self.ready

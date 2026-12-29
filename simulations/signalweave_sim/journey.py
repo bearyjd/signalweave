@@ -24,6 +24,7 @@ def run(root: Path, concerns=True, *, capture=None):
     spool = Spool(str(root / "edge.db"))
     trip = Journey()
     receiver = SummaryAdapter("receiver", "pico", synthetic=True)
+    receiver.start()
     policies = {n: PrivacyFilter(PrivacyPolicy(), n) for n in ("home", "pico")}
 
     def emit(node, sensor, kind, meta, flags=None):
@@ -87,6 +88,7 @@ def run(root: Path, concerns=True, *, capture=None):
 
             trip.reports = {k: json.loads(v) for k, v in journal.execute("SELECT * FROM reports")}
 
+    receiver.stop()
     for _seq, payload in list(spool.pending()):
         result = core.ingest(payload, now, source_node="pico")
         if result != "accepted" or core.ingest(payload, now, source_node="pico") != "duplicate":
