@@ -23,6 +23,47 @@ All dates are fixed in UTC. Each trip starts at 14:00 on 29 December 2026.
   episodes for enrolled equipment and drain the spool. The control has no safety reports
   and no review request. No decision attributes a device to a person.
 
+## Portable GPS input
+
+Experimental. The replay generates synthetic gpsd TPV messages for the outward and
+return legs. The same local evaluator can attach to a single existing GpsdGps instance
+before its first poll. The caller chooses a portable receiver with position set to false.
+Fixed nodes do not bind automatically. The adapter continues publishing its ordinary
+gps.fix events at the configured period. Poll frequently enough to hear new reports
+within 15 seconds. No additional GPS connection or RF stream is opened.
+
+```python
+from time import monotonic
+from signalweave_analytics.journey import Journey
+
+trip = Journey()
+gps = adapter.bind_journey(trip)  # existing portable GpsdGps with position=False
+# The edge loop polls the adapter. Use the same time base for owner actions.
+trip.report(source_id, gps.elapsed(monotonic()), "mark")
+```
+
+The evaluator needs a 2D or 3D fix, UTC timestamp ending in Z, speed in m/s,
+coordinates and a horizontal error estimate in metres. It uses eph or the combined
+length of epx and epy. Track is optional. Errors above 30 m, age over 15 seconds,
+future timestamps and jumps beyond 100 m/s plus both error bounds break coverage.
+No speed is inferred when the receiver omits it. The last accepted UTC time prevents
+a repeated fix from restoring coverage. A clock correction can leave coverage
+unknown until timestamps advance again.
+
+Coordinates stay in the transient evaluator for distance checks. Save only Journey
+state. A gap clears position anchors and suspends dwell. After a process restart
+the movement dwell needs a new anchor. For a restored trip after a device reboot,
+pass reboot=True to bind_journey. A lower uptime also triggers this recovery.
+It preserves report order and manual pause, clears dwell and adds a coverage gap
+if required. The elapsed time across the outage is unknown. Continue using
+gps.elapsed for marks and controls. A restored snapshot must belong to this node
+and journey. The caller owns checkpoint storage and reboot detection.
+
+The simulator checks a synthetic home area. The adapter by itself cannot confirm
+return home. Live geofence configuration, automatic binding to the private journal,
+phone fallback, hardware accuracy and power-loss trials remain open. The replay
+folder contains no raw coordinates, bearings or speeds.
+
 ## Manual session rules
 
 The shared `Journey.control(at, action)` method accepts start, pause, resume and end with

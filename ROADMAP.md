@@ -13,7 +13,7 @@ M4 secures evidence, M5 adds Android and M6 verifies field operation.
 | Step | Available evidence | Open acceptance work |
 |---|---|---|
 | M0 | ADR-0052, preflight, source mapping and baseline | Confirm Pico inventory and release checks |
-| M1 | Synthetic replay, [owner controls and manual report transfer](docs/PRIVATE-JOURNEYS.md), dashboard_journey.py | Automatic private sync, field validation and full GPS handoff |
+| M1 | [Synthetic GPS replay and gpsd binding](docs/JOURNEY-REPLAY.md), [owner controls and manual report transfer](docs/PRIVATE-JOURNEYS.md), dashboard_journey.py | Automatic private sync, journal wiring, home geofence, phone fallback and field validation |
 | M2 | test_vision.py, test_event_history.py and test_timeline.py | Field evaluation and incident exclusions from baseline learning |
 | M3 | test_sdr_summary.py, synthetic overflow | Wire the existing approved producer on Pico, benchmark resource limits |
 | M4 | Synthetic report, manifest and altered-file test | Encrypted segment buffer, holds, expiry, recovery |

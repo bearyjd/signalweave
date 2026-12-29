@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import socket
 import threading
+import time
 from datetime import datetime
 
 from signalweave_events import make_event, parse_ts
@@ -95,6 +96,7 @@ class GpsdGps(SensorAdapter):
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
+        self._portable = None
         self._sends_position = sends_position(self.config)
         self._motion = Motion(self.config) if tells_motion(self.config) else None
         self._sock: socket.socket | None = None
@@ -102,6 +104,18 @@ class GpsdGps(SensorAdapter):
         self._failed_at: datetime | None = None  # the last failed connect
         self._connect_error: Exception | None = None
         self._reset()
+
+    def bind_journey(self, trip, *, clock=time.monotonic, reboot=False):
+        """Opt in locally before polling. Use the same monotonic clock for controls and marks."""
+        if self._sends_position:
+            raise ValueError("portable journeys require position=false")
+        from signalweave_analytics.portable import PortableGPS
+
+        reading = clock()
+        reset = reboot or (trip.received is not None and reading < trip.received)
+        self._portable = PortableGPS(trip, restart_at=reading if reset else None)
+        self._clock = clock
+        return self._portable
 
     def _reset(self) -> None:
         self._buf = b""
@@ -121,6 +135,7 @@ class GpsdGps(SensorAdapter):
             self._attempt = None
         self._failed_at, self._connect_error = None, None
         self._close()
+        self._portable = None
         if self._motion:  # switched off, it says nothing
             self._motion, self.moving = Motion(self.config), None
         super().stop()
@@ -197,6 +212,9 @@ class GpsdGps(SensorAdapter):
             return  # tolerate noise; staleness detection catches a stream that is all noise
         if cls == "TPV":
             self._tpv, self._last_tpv_at = msg, now
+            if self._portable:
+                self._portable.observe(msg, now, self._clock())
+                self._tpv = {k: msg[k] for k in ("mode", "time", "ept") if k in msg}
             if self._motion:
                 fix = msg.get("mode", 0) in (2, 3) and "time" in msg
                 if self._motion.see(msg.get("speed") if fix else None, now):
@@ -207,6 +225,13 @@ class GpsdGps(SensorAdapter):
             self._pps = msg
 
     def poll(self, now: datetime):
+        try:
+            return self._poll(now)
+        finally:
+            if self._portable:
+                self._portable.tick(self._clock())
+
+    def _poll(self, now):
         if self._motion:  # first: also when gpsd cannot be reached, a lost receiver must not count as moving for good
             self._motion.expire(now)
             self.moving = self._motion.moving

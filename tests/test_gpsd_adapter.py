@@ -175,3 +175,44 @@ def test_an_unreachable_gpsd_is_tried_once_per_retry_period(monkeypatch):
             a._attempt["thread"].join(2)
     assert len(tries) == 3 and failures >= 1  # at 0, 5 and 10 s, not every second
     time.sleep(0)
+
+
+def test_portable_observer_on_existing_connection(gpsd):
+    from signalweave_analytics.journey import Journey
+    from signalweave_events import format_ts
+
+    trip = Journey()
+    with pytest.raises(ValueError):
+        gpsd.adapter().bind_journey(trip)
+    adapter = gpsd.adapter(position=False, period_s=0)
+    elapsed = 0
+    adapter.bind_journey(trip, clock=lambda: elapsed)
+    connect(gpsd, adapter)
+    for elapsed in (0, 10, 20, 30):
+        now = NOW + timedelta(seconds=elapsed)
+        gpsd.send(dict(TPV, time=format_ts(now), lon=elapsed * 0.0001, speed=8, eph=3, provenance={"synthetic": True}))
+        for _ in range(200):
+            events = adapter.poll(now)
+            if trip.last == elapsed:
+                break
+            socket.socket().close()
+        assert trip.last == elapsed
+        assert events[0].metadata == {"fix": "3d", "pps": False}
+        assert "lat" not in adapter._tpv and "lon" not in adapter._tpv
+    assert trip.mode == "vehicular"
+    elapsed = 46
+    with pytest.raises(TimeoutError):
+        adapter.poll(NOW + timedelta(seconds=elapsed))
+    assert trip.started and not trip.covered
+    adapter.stop()
+
+
+def test_portable_automatically_recovers_lower_uptime(gpsd):
+    from signalweave_analytics.journey import Journey
+
+    trip = Journey()
+    trip.control(1000, "start")
+    adapter = gpsd.adapter(position=False)
+    gps = adapter.bind_journey(trip, clock=lambda: 3)
+    assert gps.elapsed(4) == 1001 and trip.started and trip.segment == 1
+    adapter.stop()

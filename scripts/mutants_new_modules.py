@@ -48,6 +48,8 @@ class Target:
 
 TARGETS: dict[str, Target] = {
     "sdr_summary": Target("adapters/sdr/signalweave_adapter_sdr/summary.py", ("tests/test_sdr_summary.py",)),
+    "portable": Target("packages/analytics/signalweave_analytics/portable.py",
+                       ("tests/test_portable.py", "tests/test_gaps_portable.py")),
     "private_journal": Target("apps/api/signalweave_api/journeys.py",
                               ("tests/test_private_journal.py", "tests/test_gaps_private_journal.py")),
     "journey": Target("packages/analytics/signalweave_analytics/journey.py", ("tests/test_journey.py",)),
@@ -298,6 +300,12 @@ TARGETS: dict[str, Target] = {
 # Survivors that are not behaviour: "<target>:<enclosing function>:<kind>:<source of the node>#<n>" -> why. The key is
 # printed next to every survivor.
 EQUIVALENT: dict[str, str] = {
+    "portable:PortableGPS._gap:swap:self._clear()#1":
+        "Invalidating the journey fix and clearing the independent in-memory position anchors commute.",
+    "portable:PortableGPS.observe:const:30#1":
+        "An east-west error over 30 also makes the final hypot exceed 30 and rejects the fix.",
+    "portable:PortableGPS.observe:const:30#2":
+        "A north-south error over 30 also makes the final hypot exceed 30 and rejects the fix.",
     "private_journal:transaction:swap:db.execute('PRAGMA secure_delete=ON')#1":
         "SQLite enables secure deletion on this connection before either DELETE in both orders.",
     "private_journal:transaction:swap:db.execute('DELETE FROM journal WHERE at<=?', (cutoff,))#1":

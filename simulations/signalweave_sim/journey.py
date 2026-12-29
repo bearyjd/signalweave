@@ -9,6 +9,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from signalweave_adapter_sdr.summary import SummaryAdapter
 from signalweave_analytics.journey import Journey, enrolled_episodes
+from signalweave_analytics.portable import PortableGPS
 from signalweave_core import CoreService
 from signalweave_edge.privacy import PrivacyFilter, PrivacyPolicy
 from signalweave_edge.spool import Spool
@@ -68,16 +69,20 @@ def run(root: Path, concerns=True, *, capture=None):
 
     # Private reports use a separate local journal. They never enter household history.
     journal = open_journal(root / "reports.db")
-    distance = 0
+    gps = PortableGPS(trip)
+    longitude = 0.0
     for at in range(0, 1221, 10):
         now = START + timedelta(seconds=at)
         moving = any(a <= at < b for a, b in ((30, 100), (130, 220), (350, 430), (560, 620)))
-        distance = distance + 80 if moving else 0
+        if moving:
+            longitude += 0.00072 if at < 350 else -0.00072 * 16 / 14
         gap = 140 <= at <= 170
-        speed = 8 if moving else 0.2
+        speed = (8 if at < 350 else 8 * 16 / 14) if moving else 0.2
         emit("pico", "gps", "gps.fix", {"fix": "none"} if gap else {"fix": "3d", "moving": moving},
              ["no_fix"] if gap else [])
-        trip.fix(at, speed=speed, accuracy=50 if gap else 5, displacement=distance, home=at >= 620)
+        tpv = {"class": "TPV", "mode": 1 if gap else 3, "time": format_ts(now), "eph": 5,
+               "speed": speed, "lat": 0.0, "lon": longitude, "provenance": {"synthetic": True}}
+        gps.observe(tpv, now, at, home=abs(longitude) < 0.0001)
         if at in (50, 60, 120, 410):
             emit("pico", "equipment", "presence.enrolled_device", {"enrollment_ref": "kit", "present": at != 120})
         if at == 320:
@@ -103,6 +108,7 @@ def run(root: Path, concerns=True, *, capture=None):
             spool = Spool(str(root / "edge.db"))
             journal = open_journal(root / "reports.db")
             trip = restore(journal)
+            gps = PortableGPS(trip)
 
     receiver.stop()
     for _seq, payload in list(spool.pending()):
