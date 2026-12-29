@@ -165,7 +165,7 @@ class AuthStore:
             db.execute("DELETE FROM given_passwords WHERE name=?", (name,))
             if given:
                 db.execute("INSERT INTO given_passwords VALUES (?,?)", (name, salt))
-                forget_asked(db, name)
+            forget_asked(db, name)  # of any new password, not only a given one
             db.execute("DELETE FROM sessions WHERE name=?", (name,))  # credential change ends sessions
 
     def delete_user(self, name: str, db: sqlite3.Connection | None = None) -> None:

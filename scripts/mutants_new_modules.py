@@ -173,6 +173,7 @@ TARGETS: dict[str, Target] = {
                             "_what_is_left", "_switched_off", "_put_in_order", "mark_published", "chosen",
                             "_drawn_for", "revert_blocker", "commanded_settings", "_command_result",
                              "unanswered_changes", "commands")),
+    "aside": Target("apps/edge/signalweave_edge/aside.py", ("tests/test_spool_expiry.py",)),
     "losses": Target("apps/edge/signalweave_edge/losses.py", ("tests/test_storage_faults.py",)),
     "tokens": Target("apps/api/signalweave_api/tokens.py", ("tests/test_api_tokens.py",)),
     "new_names": Target("apps/api/signalweave_api/places.py", ("tests/test_accounts.py",
@@ -1001,6 +1002,10 @@ EQUIVALENT: dict[str, str] = {
         "the clocks change at whole seconds",
     "spans:hours_of_week:arith:end - timedelta(microseconds=1)#1":
         "an hour that ends as the clocks change is then counted by the minute, with the same sums",
+    "aside:AsideFiles.__init__:const:0.0#1":
+        "The first look is due at once either way: a monotonic clock is past one second on a running machine.",
+    "aside:AsideFiles._look:const:0.0#1":
+        "A monotonic clock does not go back, so the floor is never used.",
     "losses:<module>:const:128#1":
         "the fixed size of the file: any size that holds the numbers does",
     "losses:LossRecord.__init__:const:0.0#1":
@@ -1072,8 +1077,6 @@ EQUIVALENT: dict[str, str] = {
         "different tables, in one transaction",
     "audit_page:CoreService.audit_page:const:1#1":
         "one more row than is needed is read, to see whether there are older ones: two more tell the same",
-    "accounts:AuthStore.set_user:swap:db.execute('INSERT INTO given_passwords VALUES (?,?)', (name, salt))#1":
-        "different tables, in one transaction",
     "accounts:AuthStore.delete_user:swap:db.execute('DELETE FROM given_passwords WHERE name=?', (name,))#1":
         "different tables, in one transaction",
     "accounts:AuthStore.delete_user:swap:forget_limit(db, name)#1": "different tables, in one transaction",

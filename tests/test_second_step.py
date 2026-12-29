@@ -1304,3 +1304,14 @@ def test_this_version_goes_on_with_accounts_of_the_released_one(tmp_path, releas
     second = SecondStep(AuthStore(str(file)))
     assert second.state("ada") == "off" and second.accounts() == ("nobody", [
         {"name": "ada", "role": "admin", "on": False}])
+
+
+def test_a_password_somebody_chose_forgets_what_was_recorded_of_the_old_one(tmp_path):
+    store = AuthStore(str(tmp_path / "auth.db"))
+    store.set_user("ann", "correct horse battery", "admin")
+    with store._db() as db:
+        db.execute("INSERT INTO token_days (what, day, address) VALUES (?,?,?)",
+                   (auth_module.CODE_ASKED + "ann", "2026-01-05", "test"))
+    store.set_user("ann", "a quite different one", "admin")  # not a given password
+    with store._db() as db:
+        assert not db.execute("SELECT 1 FROM token_days WHERE what=?", (auth_module.CODE_ASKED + "ann",)).fetchall()

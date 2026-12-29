@@ -99,7 +99,8 @@ LOST_FIX = ("Look for the reason, or it will happen again: the network or the se
 DAMAGED_TEXT = ("This node's store of undelivered events was damaged {count} time{s} and replaced. Events that were "
                 "still in it are missing here.")
 DAMAGED_FIX = ("Check the node's disk or memory card. The damaged file is kept beside the spool, with .damaged- in its "
-               "name: delete it once nobody needs it. This note goes 7 days after the last damage.")
+               "name: delete it once nobody needs it (a node with a current version does so after 30 days). This note "
+               "goes 7 days after the last damage.")
 NODE_STORAGE_TEXT = ("This node cannot write to its own disk. It keeps new events in memory ({count} now) and still "
                      "sends them, but loses them if it stops.")
 NODE_STORAGE_FIX = ("On the node, free space (df -h) or check the disk. Do not restart its edge service before that: "

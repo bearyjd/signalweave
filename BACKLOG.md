@@ -828,10 +828,12 @@
   saved alerts), recovery without a manual restart; `disk_low` under `SW_DISK_WARN_MB` (default 1024, read at startup); used size, reusable space and
   file size reported apart, so the size warning clears after deleting. A request that fails for the store does not claim that nothing was done, and
   people who are not signed in are not told about the storage.
-- [ ] Owner decision: should damaged spools kept on a node be deleted after some time? They hold readable events, with presence and location, that
-  retention, deletion and withdrawal do not reach (PRIVACY.md, Limits; THREAT-MODEL.md, T9).
-- [ ] Owner decision: may people who are not signed in be told that the server's storage has failed? Today they read only that this is not available
-  now.
+- [x] Owner decision (2026-12-29): damaged spools that were set aside on a node are deleted after 30 days, because they hold readable events, with
+  presence and location, that retention, deletion and withdrawal do not reach. Built, experimental (ADR-0025, `signalweave_edge/aside.py`,
+  `tests/test_spool_expiry.py`, temporary files and a simulated clock).
+- [ ] The 30 days not tried on a Pi. A node that is off keeps the files longer (at most one day is counted for each start).
+- [x] Owner decision (2026-12-29): people who are not signed in are not told that the server's storage has failed, and there is no notice page.
+  They read only that this is not available now, as built.
 - [ ] A damaged spool journal (`-wal`) beside an intact spool is not noticed: SQLite drops the newest events in it without an error.
 - [ ] On Python 3.11 a damaged spool that cannot be renamed can still lose its journal when it is closed. The image uses 3.12, where it does not.
 - [ ] Storage faults not tried: PostgreSQL (at most the error classification is tested), a full file system, a containerised server, a Pi.
@@ -1105,7 +1107,8 @@
   first values. Then decide whether such time counts as not watched or not known.
 - [ ] Owner decisions on moved cameras: keep a coarse outline on the node's disk, so that a move across a restart is noticed (now: no); stop the preview
   while a camera counts as moved, because its masks may not fit (now: only the advisory); whether an unlit night counts as not watched (now: a note).
-- [ ] Owner decisions: push through a cloud service (not planned), stored feedback on alerts, the attention gap clock.
+- [x] Owner decisions (2026-12-29): no stored feedback on unusual hours, and the attention gap clock stays as built. Push through a cloud service stays
+  not planned.
 
 ### Dashboard for a household (2026-12-22, branch `fix/dashboard-finish`)
 - [x] Retention: shortening any category, by level or by days (form or `PUT /api/retention`), needs a dry-run count and a confirmation with that count
@@ -1131,7 +1134,7 @@
 - [ ] Tests for the SQLite-only branch of `privacy_surface.forget_count` (4 surviving mutants, older code).
 - [ ] Remove shell commands from `/api/attention` for non-admins on the server, as the digest and progress routes do. Today only the page hides them.
 - [ ] The checklist step "a real sensor has reported" opens again once every real reading and working report has expired or was deleted.
-- [ ] Owner decision: typed display names for nodes, sensors and zones.
+- [x] Owner decision (2026-12-29): no typed display names for nodes, sensors and zones.
 
 ### Choose a prepared sensor in the dashboard (2026-12-24, branch `feat/sensor-options`, experimental, ADR-0031)
 - [x] `[[option]]` blocks, `sensor.option` events, commands that carry only names, `GET /api/sensor-options`, a card in Admin, buttons in the setup
@@ -1239,4 +1242,4 @@
   pinned name the setup command says `git checkout` although the folder is there already.
 - [ ] Owner decision: camera packages always in, as built (`--no-camera` leaves them out)?
 - [ ] Owner decision: `--wheels` refuses folders with other versions than the list, as built?
-- [ ] Owner decision: a signing key. Until then a bundle proves only what ADR-0039 says.
+- [ ] A signing key: the owner holds any, offline (decided 2026-12-29). None exists; until then a bundle proves only what ADR-0039 says.

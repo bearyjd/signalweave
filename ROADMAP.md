@@ -26,7 +26,7 @@ The order is a judgement: value to the person running a site first, then what ot
 |---|---|---|---|
 | 1 | **Alerts outside the dashboard**, on the site's own network | Core sends chosen rules to one HTTP address ([guide](docs/ALERTS.md)), experimental, and mails them through a server on the network (experimental, ADR-0044, tried only with a stand-in). Tried with a real Home Assistant 2026.12.3 and made-up events, up to what it hands to the push service; not tried with a phone | A saved rule reaches a phone through a real Home Assistant, with the dashboard closed; then the mail reaches a mailbox through a real server on the network. See the limits below |
 | 2 | **"Was it watching?" with every count** | Built, experimental (ADR-0029): the dashboard, history, exports, reports, timeline, alerts and messages, walk test, radio, presence and unrecognized devices, metrics and Home Assistant say it. Changed detector and radio settings are listed, if the node names them (made-up data only). Missing: a mark on the radio baseline, and changes in alert messages. Tested with made-up data, an earlier state also in a running Home Assistant; not tried with a real camera that failed | Every count, chart, API answer and export says which part of its period was not watched, and when zones or settings changed |
-| 3 | **Setup and updates from a phone or browser** | Two commands on the server and a [guide](docs/INSTALL.md), with a checklist in the dashboard. Sensors that were prepared at the install can be chosen in the dashboard, and `pi_deploy.py add` adds a Pi in one command (experimental, ADR-0031, not tried on a Pi). A node can be switched to a version that was brought to it, and back, from the dashboard (experimental, off by default, ADR-0037, tried on one Pi, without a power cut). A helper on the server, off until it is installed, starts it after a reboot and lets an admin switch to a version that was prepared there, go back, and make a backup (experimental, ADR-0043, tried with real podman and systemd in a container: no reboot of a real computer yet). A server from a bundle can be switched there too, to what `prepare --bundle` loaded (experimental, podman simulated in the tests). Bringing a version to the server or a node still needs a terminal | A new site gets to its first real event, and to a new version and back, without a terminal after the first install |
+| 3 | **Setup and updates from a phone or browser** | Two commands on the server and a [guide](docs/INSTALL.md), with a checklist in the dashboard. Sensors that were prepared at the install can be chosen in the dashboard, and `pi_deploy.py add` adds a Pi in one command (experimental, ADR-0031, not tried on a Pi). A node can be switched to a version that was brought to it, and back, from the dashboard (experimental, off by default, ADR-0037, tried on one Pi, without a power cut). A helper on the server, off until it is installed, starts it after a reboot and lets an admin switch to a version that was prepared there, go back, and make a backup (experimental, ADR-0043, tried with real podman and systemd in a container: no reboot of a real computer yet). A server from a bundle can be switched there too, to what `prepare --bundle` loaded (experimental, podman simulated in the tests). Bringing a version to the server or a node still needs a terminal | A new site gets to its first real event, and to a new version and back, without a terminal after the first install. Counts as done (decided 2026-12-29), with a terminal for the first install, a new Pi, `edge.toml` and bringing a version |
 | 4 | **Count check** | Built, experimental (ADR-0030): an admin taps for each one that enters a zone, or passes a line in or out, and the Overview shows hits, misses and false counts. Tested with made-up data; not tried at a real camera | A person tallies passes by hand, and the dashboard shows hits, misses and false counts for that camera and zone |
 | 5 | **Camera view checks**: frozen, blocked or moved | A camera that stops sending pictures is reported. One that repeats the same picture is reported if the check is switched on for it (experimental, off by default, ADR-0032): the time is then not watched. One that is covered, in the dark or was moved gets a note beside its counts and an advisory, if those checks are on (experimental, off by default, ADR-0035); its counts and what is watched stay as they are. Missing: a measurement on a real camera, and only then a mark on the counts themselves | Each fault is reported as a health problem, and the affected counts are marked (item 2). Masks and zones are never changed by themselves |
 | 6 | **Line crossing with direction** | Zones, and the way a track moved in the picture (left, right, up, down). People and cars that pass sideways are followed better since ADR-0036 (made-up tracks only), so zone counts can go up where people pass one at a time, and down where several are in view. Since ADR-0038 a node counts at a line, in and out (experimental, made-up tracks only); it is drawn in the dashboard, which shows the passages in tables, by week too, and in the CSV report. A count check can be made of a line. Still to do: a count by hand at a real camera | A line drawn in the editor counts in and out, and turning back on it counts as neither |
@@ -69,6 +69,8 @@ Software cannot replace these. Until they are measured, the claims stay `experim
 "Proven" needs a dated entry in [the benchmark log](research/HARDWARE-BENCHMARKS.md): device, firmware, OS, method, result.
 
 ## Later, if someone needs it
+Decided by the owner on 2026-12-28: not part of finishing this roadmap.
+
 Finding network cameras by themselves (ONVIF; an RTSP address is accepted today, but was never tried with a real camera), AI accelerators, radar or thermal sensors for
 places where a camera is not welcome, other languages, seasonal patterns, PostgreSQL beyond experimental.
 
@@ -81,30 +83,24 @@ places where a camera is not welcome, other languages, seasonal patterns, Postgr
 The rules behind this are in [AGENTS.md](AGENTS.md) and [docs/PRIVACY.md](docs/PRIVACY.md). Isolated lab experiments with
 consenting test devices stay separate from the product (ADR-0007).
 
-## Waiting for an owner decision
-- Setup and updates from a browser (item 3). The first part, choosing a prepared sensor, is built and off by default (ADR-0031). Open:
-  - Whether that part goes in at all: it widens what an admin session can do (ADR-0010). Recommended: yes.
-  - Whether item 3 counts as done if the first install, a new Pi and what is written in `edge.toml` still need a terminal. Recommended: yes.
-  - Whether the guide recommends `--remote-updates`. Recommended: only after a power cut during a switch on a real Pi. The run with versions that fail on purpose is done ([measured](research/HARDWARE-BENCHMARKS.md)).
-  - What the guide recommends to offer. Recommended: GPS and radio; a camera only when it is named, because any admin could then start it. The
-    guide says so today; this can be changed.
-  - Pairing a new node by a code or an SD card image, which needs a new network address on the server. Recommended: no, keep SSH.
-  - Who holds a signing key for releases, where, and how it is replaced. Recommended: the owner, offline; nothing that needs it before it exists.
-  - Whether the server fetches new versions from the internet by itself. Recommended: no, upload only.
-- What "deleted" means to a person who deletes data, given backups and journals.
-- Whether damaged edge spools that were set aside are deleted after a time.
-- Count check (ADR-0030), built with these defaults: only admins run one, operators read the results and viewers see nothing of it;
-  only the totals are kept, as long as standard data (90 days), never the single taps; a range is given from 10 judged passes on, and
-  the guide advises 20; a count may come 5 seconds before to 10 seconds after a tap.
-- Reports (item 7). Built with these answers until the owner says otherwise:
-  - Who may download one? Every signed-in account, viewers too: the pages already show these totals. Against it: a file cannot be taken back.
-  - Is each download put in the audit log? Yes, one record.
-  - Is there a row for the whole site beside those for the zones? Yes, first in each period.
-  - When does a week begin? On Monday, as on the dashboard.
-  - Are days and weeks that are not over in the file? Only if the range names them; the column `ended` then says `no`.
-- Whether signed-out people are told of a storage failure, and whether there is a notice page without sign-in.
-- Whether feedback on unusual hours is stored, and which clock decides when a gap needs attention.
-- Whether display names may be typed freely.
+## Decisions of the owner
+Nothing on this list waits for a decision. Decided on 2026-12-29: the built defaults and the written recommendations are
+accepted.
+- Setup and updates from a browser (item 3):
+  - Choosing a prepared sensor in the dashboard stays (ADR-0031, off by default).
+  - Item 3 counts as done although the first install, a new Pi and what is written in `edge.toml` need a terminal. So does
+    bringing a new version to the server or a node (decided on 2026-12-28): nothing is uploaded from the browser.
+  - The guide recommends `--remote-updates` only after a power cut during a switch was tried on a real Pi. It was not yet.
+  - The guide offers GPS and radio, and a camera only when it is named.
+  - A new node keeps being installed over SSH: no pairing code and no SD card image.
+  - The owner holds any signing key for releases, offline. None exists, and nothing needs one before it does.
+  - The server does not fetch new versions from the internet by itself.
+- "Deleted" means removed from the live database. Backups, snapshots and remnants on an SSD remain.
+- A damaged edge spool that was set aside is deleted after 30 days (built, experimental; ADR-0025, [PRIVACY.md](docs/PRIVACY.md), Limits).
+- Count check (ADR-0030) and reports (item 7) stay as built.
+- Signed-out people are not told of a storage failure, and there is no notice page without sign-in.
+- Feedback on unusual hours is not stored, and the clock that decides when a gap needs attention stays as built.
+- Names of nodes, sensors and zones are not typed freely as display names.
 
 ## The comparison
 [Traffic Monitor](https://github.com/glossyio/traffic-monitor/releases) (open source, on a Pi) is closest: its 0.8.0 added

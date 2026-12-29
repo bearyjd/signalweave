@@ -23,7 +23,7 @@ before the capability is enabled.
 | Sensor description and property-zone outlines (adapter name, version, zone polygons, lines) | Dashboard map and adapter list | operational | 7d, operators only | Privacy masks are never reported. |
 | Settings commands (which adapters were switched, zone names, who sent them, result) | Accountability and delivery | operational | 90d; also in the audit log | Admin only to send; operators can read them. Carry no sensor data. |
 | Weather, sensor health | Context, reliability | public/operational | 90d (faults 730d) | |
-| Damaged spool set aside on a node (the undelivered events in it, of any kind) | Only copy of undelivered readings | sensitive | **none: until a person deletes it** | At most ten files, mode 0600, on the node only; see Limits (ADR-0025). |
+| Damaged spool set aside on a node (the undelivered events in it, of any kind) | Only copy of undelivered readings | sensitive | **30 days** from when the node set it aside, by the time the node can vouch for (see Limits) | At most ten files, mode 0600, on the node only; see Limits (ADR-0025). The node deletes it, or a person before that. |
 | Audit log | Accountability | operational | 365d (configurable, at least 30d) | Reasons, known field names, user names, client IPs; no sensor values. Sender-chosen ids are stored hashed. |
 | Saved alert rules (event type, zone name, weekdays, hours, cooldown) and quiet hours | Banners in the open dashboard | operational | until deleted; changes also in the audit log | No free text. What matched is not stored: banners and the alert history are computed from the events on each request (ADR-0027). |
 | Camera list (node and sensor name, since when it is expected, what it can detect, its present zones and lines by name with a short hash of each shape, first and last day of its earliest vehicle events) | Say whether a count is complete, also after a camera died | operational | does not expire | Never a shape. Outlives the events; "Delete" and "Forget" do not remove it. A removed camera stays on it. |
@@ -47,7 +47,7 @@ before the capability is enabled.
 - Camera masks applied to pixels before detection and preview; events in masked zones are dropped at the
   edge and only counted, so no record says when masked activity happened.
 - The privacy card says so when a preview file is configured: it then does not claim that faces are not stored.
-- The edge erases an event's content once core confirms it, except in a damaged spool that was set aside (see Limits);
+- The edge erases an event's content once core confirms it, except in a damaged spool that was set aside, which is deleted after 30 days (see Limits);
   the preview file is removed when the camera closes.
 - Track ids are random per visit: a returning vehicle is not recognised.
 - Presence discards unknown addresses immediately. Withdrawal applies on the next poll, and core then
@@ -154,18 +154,27 @@ event, by retention or by request, and remove the row with its last one, so it l
 was computed from. It is not exported: the events are.
 
 ## Limits
-- **A damaged spool on a node is kept** (`<spool>.damaged-<n>`, with its `-wal` and `-shm`, mode 0600, at most ten; ADR-0025),
-  because it may be the only copy of undelivered readings. It can hold any event of that node, with presence, location and
-  camera events, also ones that core confirmed afterwards. It has no time limit: retention, deletion, forgetting a node and
-  withdrawal of consent do not reach it. The dashboard says that there is one (`spool_damaged`, for 7 days); a person has to
-  delete it on the node, and should when a consent is withdrawn. An age limit is an open decision of the owner.
+- **A damaged spool on a node is kept for 30 days** (`<spool>.damaged-<n>`, with its `-wal` and `-shm`, mode 0600, at most
+  ten; ADR-0025), because it may be the only copy of undelivered readings. It can hold any event of that node, with presence,
+  location and camera events, also ones that core confirmed afterwards. Until the node deletes it, retention, deletion,
+  forgetting a node and withdrawal of consent do not reach it. The dashboard says that there is one (`spool_damaged`, for
+  7 days); a person can delete it on the node at once, and should when a consent is withdrawn.
+  **The 30 days are usually longer on the calendar.** They are the time the node can vouch for, because its clock can be wrong:
+  the time it runs, and for each start at most one day of the time before it, so a clock that is wrong at a start can make them
+  up to a day shorter for that start. A node that is stopped, or often switched off,
+  keeps the files longer, and a node that is never started again keeps them for good. Files from before this rule have
+  their 30 days from the first start with it. A file that was changed starts again. Only the node's own names are
+  deleted: a copy under another name, a link and a file whose set-aside was not finished (`-part`) stay. So does everything if
+  `SW_SPOOL_PATH` is itself a link: what is set aside is then the link, and the data behind it stays. A deletion that
+  fails is logged and tried every hour. It is an ordinary deletion: see the next points on what may remain.
 - Forgetting deletes events, not the camera's preview frame or its sidecar file (boxes, and coarse start/stop/stand-still
   counts of up to 72 hours); the Forget result says so. The login throttle keeps a hash of a typed user name, never the name.
 - A value pattern cannot catch every identifier (for example a MAC written without separators). The allowlist is the main control; short labels (zone, band and enrollment names) are the residual risk, so do not name them after people.
 - To check an enrolled device is still there, the presence adapter sends it an empty UDP datagram. Nothing is sent to other devices.
 - Withdrawal notices reach core only while the presence adapter runs and can reach it.
 - Camera preview and any video source you configure can show people; keep preview off unless needed.
-- Deletion does not reach backups, filesystem snapshots or SSD remanence.
+- "Deleted" means removed from the live database (decided by the owner on 2026-12-29). Deletion does not reach backups,
+  filesystem snapshots or SSD remanence.
 - In the database file, SQLite can leave copies of deleted ids (never seen: event contents) in unused index space. If the
   database is busy, deleted rows can stay in its write-ahead log for a while after a deletion is reported as done; core
   logs a warning and keeps trying (ADR-0017, item 10).
