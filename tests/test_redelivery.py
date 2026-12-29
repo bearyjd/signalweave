@@ -3,6 +3,7 @@ import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
+import pytest
 import signalweave_edge.spool as spool_module
 from signalweave_adapter_env.presence import Enrollments, PresenceAdapter
 from signalweave_core import CoreService
@@ -52,6 +53,7 @@ def ids(rows):
     return [json.loads(payload)["event_id"] for _, payload in rows]
 
 
+@pytest.mark.sqlite_only  # restores a copy made with SQLite's own backup call
 def test_a_withdrawal_that_core_had_confirmed_is_sent_again_after_a_restart(tmp_path):
     table, enrolled = tmp_path / "arp", str(tmp_path / "e.json")
     table.write_text(f"192.168.1.9 dev eth0 lladdr {MINE}  ref 1 used 5/1/5probes 1 REACHABLE \n")
