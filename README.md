@@ -2,6 +2,8 @@
 
 # SignalWeave
 
+**[North Star v1.1](docs/NORTH-STAR.md)** governs product priorities and acceptance.
+
 **Multimodal sensing, sensor fusion, and temporal pattern analysis.**
 
 Repository: https://github.com/bearyjd/signalweave (CI runs there; no hosted deployment). You can run it from

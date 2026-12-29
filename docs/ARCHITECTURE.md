@@ -2785,6 +2785,27 @@ restarts anything.
 baseline (7 days per hour cell, 4 spreads, 6 dB) are choices, not tuned values, and neither has been run on real data;
 the RF baseline reads stored `rf.band_power` summaries only, in UTC hours, and claims nothing about a radio.
 
+<a id="adr-0052"></a>
+### ADR-0052: Owner controls and recurring observations for incident review
+
+Accepted by the owner on 2026-12-29 in [North Star v1.1](NORTH-STAR.md).
+The owner needs to review repeated concerns during travel while home monitoring continues.
+Extend ADR-0049 with source-linked journey reviews. Keep the original observations and
+distinguish a reporter's warning from an inference. Carry forward ADR-0048 for unknown
+devices. Only revocable enrolled references support equipment recurrence. Compute counts
+from authorized, unexpired events so withdrawal reaches derived views. No identity graph.
+
+Always classify coarse clothing colors during person detection. Store only event labels,
+subject to the same access and lifecycle as the observation. Color can be wrong and repeated
+colors cannot identify a person. Upgrade servers before nodes for additive metadata.
+Keep recording, retention and owner location history configurable with §9 defaults and safeguards.
+
+The sole exception to earlier receive-only policy is a future separate, explicitly authorized
+transmit mode subject to every §8 interlock. Acquisition remains receive-only. Unsupported
+hardware stays disabled. No approval to operate a transmitter or change the running receiver
+is implied. Record hardware evidence separately. Roll back by disabling new producers before
+restoring earlier consumers and retain historical measurements.
+
 ## Open questions
 - Zone polygons are in image space; world-space mapping would be needed for speed or distance.
 - Clock reconciliation across nodes with `timestamp_uncertainty_ms`.

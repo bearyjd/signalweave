@@ -1,5 +1,17 @@
 # Roadmap
 
+**[North Star v1.1](docs/NORTH-STAR.md)** governs product priorities and acceptance.
+Earlier planning below is historical. Preserve measurements and open hardware checks.
+
+## Active milestones
+
+Follow §11 in order. M0 establishes the baseline, M1 delivers offline journey review,
+M2 covers concurrent home activity and clothing history, M3 integrates Pico summaries,
+M4 secures evidence, M5 adds Android and M6 verifies field operation.
+All remain open until their acceptance evidence is recorded.
+
+## Historical roadmap
+
 What SignalWeave needs to become a finished product, in order. Revised 2026-12-23 after a comparison with about 26 other
 products. Details and small items are in the [backlog](BACKLOG.md), hardware steps in the
 [Pi deployment and reliability plan](docs/PI-OPERATIONS-PLAN.md). An item is not a promise, and has no date.
