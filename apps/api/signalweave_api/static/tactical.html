@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SignalWeave Tactical · Synthetic rehearsal</title>
+<link rel="stylesheet" href="tactical.css">
+</head>
+<body>
+<header>
+  <div class="brand"><svg aria-hidden="true" width="36" height="32" viewBox="0 0 36 32">
+    <path d="M1 17h6l5-12 6 22 5-18 5 8h7" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+  </svg>SignalWeave <span>Tactical</span></div>
+  <strong class="badge">Simulation · No live sensors</strong>
+</header>
+<nav aria-label="Tactical workspace">
+  <button aria-current="page">Now</button><button>Review</button><button>Patterns</button><button>Evidence</button><button>System</button>
+</nav>
+<div class="controls">
+  <label>Scenario <select id="scenario"><option value="journey">Marked journey</option><option value="control">Quiet control</option></select></label>
+  <label>Replay point <select id="point"></select></label>
+  <button id="next">Next step →</button>
+  <button id="reset">Reset</button>
+</div>
+<p id="notice" role="status"></p>
+<main tabindex="-1"><p>Loading synthetic replay…</p></main>
+<footer>Practice marks stay in this tab until reset or reload. No recording, external contact or private journal access.</footer>
+<script src="tactical.js"></script>
+</body>
+</html>

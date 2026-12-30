@@ -1859,6 +1859,13 @@ def fusion(page, shot):
         page.click("#patternsout a:text-is('Export CSV')")
     check("Aggregate export", "gps_node_hours" in download.value.path().read_text())
     page.get_by_role("button", name="Tactical", exact=True).click()
+    with page.expect_popup() as rehearsal:
+        page.get_by_role("link", name="Open simulation in a new tab").click()
+    demo = rehearsal.value
+    comparison = demo.locator("main h1")
+    comparison.wait_for()
+    check("Dashboard rehearsal loads", comparison.text_content() == "Stopped")
+    demo.close()
     page.fill("#tacticalform [name=end]", day)
     page.click("#tacticalform button")
     page.wait_for_selector("#tacticalout summary:text-is('Evidence timeline · UTC')")

@@ -15,6 +15,10 @@ probability with evidence and uncertainty ([North Star §7](docs/NORTH-STAR.md#s
 [ADR-0058](docs/ARCHITECTURE.md#adr-0058)), without claiming identity or building a
 persistent identity graph.
 
+[Try Tactical offline](docs/JOURNEY-REPLAY.md#interactive-tactical-rehearsal) with
+`.venv/bin/python scripts/journey_demo.py --tactical /tmp/Tactical.html`.
+Open the file in a browser and use **Next step** to reconnect, or **Reset** to rehearse from departure.
+
 [Replay a synthetic journey](docs/JOURNEY-REPLAY.md) with
 `.venv/bin/python scripts/journey_demo.py`. Unwanted accompaniment review is experimental.
 The optional [private journey journal](docs/PRIVATE-JOURNEYS.md) supports owner marks and offline report imports.

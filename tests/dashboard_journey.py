@@ -44,6 +44,7 @@ def run(page, url):
         if action == "Pause":
             expect(page.locator("#journeygps")).to_have_text("Journey GPS paused.")
     expect(page.locator("#journeystate")).to_contain_text("Urgent mark")
+    expect(page.locator("#journeystats")).to_contain_text("Incident marks1")
     page.locator("#journeyfile").locator("..").locator("summary").click()
     file = page.locator("#journeyfile")
     data = {"reports": [dict(id=str(uuid4()), action="nearby", at=format_ts(datetime.now(timezone.utc)))]}
@@ -63,6 +64,7 @@ def run(page, url):
     expect(rows).to_have_count(0)
     expect(page.locator("#journeycoverage li")).to_have_count(0)
     expect(page.locator("#journeygps")).to_be_empty()
+    expect(page.locator("#journeystats")).to_be_empty()
     sign_in(page, url, "secondreader")
     expect(page.locator("#tabs").get_by_text("Journey")).to_be_hidden()
     assert page.request.get(url + "/api/journey").status == 403

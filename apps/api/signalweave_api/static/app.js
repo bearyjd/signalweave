@@ -1818,7 +1818,8 @@ let journeyGeneration = 0, journeyWriting = false;
 function forgetJourney() {
   ++journeyGeneration;
   journeyWriting = false;
-  for (const name of ["buttons", "state", "review", "rows", "message", "gps", "coverage"]) $("#journey" + name).replaceChildren();
+  for (const name of ["buttons", "state", "review", "rows", "message", "gps", "coverage", "stats"]) $("#journey" + name).replaceChildren();
+  $("#journeyhelp").open = false;
   $("#journeyfile").value = "";
   $("#journeyimport").disabled = false;
   $("#journeyfile").closest("details").open = false;
@@ -1846,6 +1847,13 @@ function drawJourney(data) {
   if (data.history_reasons.includes("explicit_distress")) reasons.push("An urgent mark was saved.");
   if (data.history_reasons.includes("phone_reported_travel")) reasons.push("A phone warning reported travel with you.");
   $("#journeyreview").textContent = reasons.join(" ") || "No urgent marks or travel warnings recorded in this period.";
+  const counts = [["Incident marks", "mark"], ["Urgent marks", "distress"],
+    ["Phone travel reports", "travel"], ["Nearby scans", "nearby"]];
+  $("#journeystats").replaceChildren(...counts.map(([label, action]) => {
+    const item = el("div", label);
+    item.append(el("strong", String(data.entries.filter(entry => entry.action === action).length)));
+    return item;
+  }));
   $("#journeyrows").replaceChildren(...data.entries.slice().reverse().map(entry =>
     el("li", when(entry.at) + " · " + journeyActions[entry.action] + (entry.imported ? " · imported" : "")
       + (entry.segment ? " · segment " + entry.segment : "")
@@ -1984,7 +1992,18 @@ function comparePatterns(parent, data, params) {
 }
 function tacticalFindings(parent, data, day, site) {
   const t = data.tactical, card = reviewCard(parent, t.question + " · synthetic review");
+  card.classList.add("fieldhero");
   card.append(el("p", t.answer));
+  const stats = el("div", undefined, "stats fieldstats");
+  for (const [name,count] of [["Findings", t.findings.length], ["Recurring patterns", data.patterns.length],
+                             ["GPS gaps", data.coverage.gaps.length]]) {
+    const item = el("div", name);
+    item.append(el("strong", String(count)));
+    stats.append(item);
+  }
+  card.append(stats);
+  if (!data.coverage.covered_node_hours) card.append(el("p", "GPS coverage unavailable. Missing observations are possible."));
+  else if (data.coverage.gaps.length) card.append(el("p", "Coverage is partial. Inspect the gaps in the timeline."));
   for (const finding of t.findings) evidence(card, finding.text, [finding.uncertainty, finding.citations.join(", ")]);
   card.append(el("h3", "Other explanations"), el("p", t.alternative_explanations.join(" · ")), el("p", t.uncertainty.join(" ")));
   const timeline = data.patterns.flatMap(p => p.observations.map(o => ({

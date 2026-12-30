@@ -103,3 +103,17 @@ def test_unassigned_report_persists_separately(tmp_path):
     recovered = restore(journal)
     assert not recovered.reports and "next" in recovered.unassigned
     journal.close()
+
+
+def test_offline_tactical_matches_dashboard_fixture(tmp_path):
+    page = tmp_path / "Tactical.html"
+    command = [sys.executable, str(DEMO), "--tactical", str(page)]
+    subprocess.run(command, cwd=tmp_path, check=True)
+    body = page.read_text(encoding="utf-8")
+    data = json.loads(body.split('id="fixture">')[1].split("</script>")[0])
+    static = DEMO.parents[1] / "apps/api/signalweave_api/static"
+    assert data == json.loads((static / "tactical.json").read_text())
+    assert all(trip["provenance"]["synthetic"] is True for trip in data.values())
+    assert "<script src=" not in body and 'rel="stylesheet"' not in body
+    assert subprocess.run(command, cwd=tmp_path, capture_output=True).returncode != 0
+    assert page.read_text(encoding="utf-8") == body
