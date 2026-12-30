@@ -16,7 +16,7 @@ Machine-readable: `packages/event-schema/signalweave_events/schemas/event.v1.jso
 | `quality` | `{score 0..1, flags[]}`; flags come from the closed list under [Quality flags](#quality-flags). |
 | `stage` | `raw | normalized | derived | aggregate | audit`. |
 | `retention_category` | `ephemeral(1d) | short(7d) | standard(90d) | long(730d) | audit(365d)`; defaults configurable. |
-| `privacy_class` | `public | operational | sensitive | identifier`. **`identifier` is rejected in production.** |
+| `privacy_class` | `public | operational | sensitive | identifier`. **`identifier` is rejected in production**; the lab profile accepts identifier events, with real ones still checked against the allowlist. |
 | `provenance` | `{adapter, adapter_version, synthetic, chain[]}`. Chain grows as stages transform an event (not yet populated beyond the origin). |
 | `metadata` | Type-specific; allowlisted per event type at the edge and in core. |
 
@@ -31,7 +31,7 @@ Required keys, without which an event is refused: `fix` (gps.fix); `band`, `powe
 `band`, `bins_dbm` (rf.spectrum); `band`, `power_dbm` (rf.sweep); `temp_c` (weather); `name`, `open` (contact); `enrollment_ref`,
 `present` (presence.enrolled_device); `present`, `count` (presence.unrecognized); `state` (sensor.health); `adapter`, `synthetic` (sensor.adapter); `polygon` (sensor.zones); `view` (sensor.view);
 `option`, `synthetic`, `chosen` (sensor.option); `seq`, `result` (node.command); `remote_settings`, `commands_refused` (node.status);
-`switchable`, `last_switch` (node.software); `track_id` (vision, except motion and the crossings of a line).
+`switchable`, `last_switch` (node.software); `kind` and the matching identifier key (wireless.identifier_observed: `mac` for the MAC kinds, `imsi`, `imei` or `tpms_id`); `track_id` (vision, except motion and the crossings of a line).
 
 | Type | Metadata |
 |---|---|
@@ -57,10 +57,12 @@ Required keys, without which an event is refused: `fix` (gps.fix); `band`, `powe
 | `sensor.option` | option, synthetic, chosen (all required), adapter, fallback. One per choice that can be made for a sensor in the dashboard (ADR-0031, experimental), sent with the sensor's description and hourly, by a node that has options and a command key. `option` is a label without 12 hex digits in a row, `installed` or `absent`; `adapter` is one of camera, gpsd, sdr, sim-vision, sim-gps, sim-sdr, sim-weather, or null for `absent`; `chosen` marks the one in use; `fallback` the one that the node gave up because it kept crashing. Never a setting. Kept as long as `sensor.adapter`; operators only |
 | `node.software` | active, previous, staged, switchable, last_switch, last_to, reason, boot, seq. The versions of the software on a node installed with `--remote-updates` (ADR-0037, experimental), sent by the edge supervisor at start, on a change and hourly; no other node sends it. Each version is `src-` and 12 hex digits, from a checksum of its files when `pi_deploy.py` chooses the name, or null: `active` runs, `previous` and `staged` can be switched to (null also if they cannot). `last_switch` is none, trying, done or went_back, `last_to` where it led, and `reason` (not_delivered, not_started, interrupted, refused) why it went back. `boot` and `seq` order the reports as for `node.status`. Never a path, an address or a name. Kept as long as `sensor.option`; read by operators, admins, and an API token with an operator's view and single events |
 | `audit.privacy_drop` | reason, dropped_event_type, dropped_event_id |
+| `wireless.identifier_observed` | kind (required: wifi_mac, bt_mac, ble_mac, imsi, imei or tpms_id), and the matching identifier key (required): `mac` for the three MAC kinds (lowercase colon-separated), `imsi` (14–15 digits), `imei` (15 digits) or `tpms_id` (8 lowercase hex digits); optional rssi_dbm. Envelope: `stage = raw`, `retention_category = ephemeral`, `privacy_class = identifier`. Production drops it; the lab profile keeps it for synthetic and real captures (experimental, optional identifier plugins). No other identifier key may be present for a kind, and no other metadata key is accepted. `provenance.synthetic` must be true for simulated values and false for real captures |
 
 Fixed lists: `fix`: none, 2d, 3d. `direction`: left, right, up, down, stationary, inbound, outbound, unknown. Vehicle `category`: bicycle,
 car, motorcycle, bus, truck, sedan, suv, pickup, van. Animal `category`: bird, cat, dog. `color`: white, black, gray, silver, red, orange,
-yellow, green, blue, purple, unknown. `reason` of `audit.privacy_drop`: identifier_blocked, unregistered_event_type, unregistered_metadata,
+yellow, green, blue, purple, unknown. `kind` of `wireless.identifier_observed`: wifi_mac, bt_mac, ble_mac, imsi, imei, tpms_id.
+`reason` of `audit.privacy_drop`: identifier_blocked, unregistered_event_type, unregistered_metadata,
 invalid_label.
 
 `*_dbm` values are only absolute if the SDR is calibrated; otherwise they are dBFS and carry the

@@ -69,7 +69,7 @@ Setup and calibration pain seen across these: per-node, per-device-type calibrat
 calibration coverage was found for PPM, gain or sample-rate quirks in the Gqrx README or the OpenWebRX Setup Guide.
 
 Where SignalWeave differs or is behind (inference, not measurement):
-- Different: none of the products opened emits aggregate-only, identifier-free RF activity events with a tested forbidden-key list. This rests on one search round, so absence of a product here is weak evidence.
+- Different: none of the products opened emits aggregate-only, identifier-free RF activity events with a tested identifier-shape check. This rests on one search round, so absence of a product here is weak evidence.
 - Behind on setup: PiAware is flash, plug in, claim; Ultrafeeder is five steps; SignalWeave's Pi quick start takes about 45 minutes, with no user test comparing them.
 - Behind on ecosystem: no Home Assistant add-on or SD image for SignalWeave's radio path.
 

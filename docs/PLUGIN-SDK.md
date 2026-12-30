@@ -32,7 +32,9 @@ class SensorAdapter(abc.ABC):
 Rules for adapter authors:
 1. Never block `poll` indefinitely; do hardware I/O with timeouts.
 2. Emit only schema-valid events; set `timestamp_uncertainty_ms` honestly.
-3. No identifiers in production event types. Identifier-class events are for the lab profile and need `provenance.synthetic=true`.
+3. No identifiers in production event types. Identifier-class events are for the lab profile (production drops them). `wireless.identifier_observed`
+   needs `kind` and its matching identifier key (`mac`, `imsi`, `imei` or `tpms_id`) in normalized form; set `provenance.synthetic=true`
+   for simulated values and `false` for real captures.
 4. RF adapters are **receive-only** and publish aggregates, not IQ, by default.
 5. Declare capabilities truthfully (`requires_hardware`).
 6. `settings_id` returns `signalweave_sdk.fingerprint({...})`, a hash and never a setting. Leave out what names one

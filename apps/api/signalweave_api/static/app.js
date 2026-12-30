@@ -1497,7 +1497,7 @@ async function admin() {
   const n = ++adminGen;
   clearTimeout(poll);  // this asks for the same, and starts it again
   $("#lab").textContent = me.profile === "lab"
-    ? "This is the LAB profile: synthetic identifier events are accepted."
+    ? "This is the LAB profile: synthetic and valid real identifier events are accepted."
     : "Production profile. The lab is a separate deployment with its own data.";
   document.querySelectorAll(".admin").forEach((n) => (n.hidden = me.role !== "admin"));
   loadServer();  // by itself: it goes on while the server is away and the rest of this fails

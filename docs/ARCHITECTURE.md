@@ -105,7 +105,7 @@ long-range queries need it. TimescaleDB is split-licensed; not needed yet.
 
 ### ADR-0004: Privacy enforced in code, fail closed
 Accepted. A shared policy (`signalweave_events/privacy.py`) admits only registered event types and
-metadata keys, and rejects forbidden keys and identifier-shaped values. It runs at the edge and
+metadata keys, and rejects identifier-shaped values. It runs at the edge and
 again in core. Audit records hold reasons and field paths, never rejected values.
 
 ### ADR-0005: Wrap mature projects
@@ -2643,7 +2643,7 @@ track everybody who comes near.
 6. What a moving box does differently is written on the node, in the sensor's own settings. The server cannot set it.
 
 **Consequences.** The suite cannot say that the same device was near twice, so it cannot detect a follower by itself,
-and it says so. `FORBIDDEN_KEYS`, the identifier check and the rules of AGENTS.md are unchanged.
+and it says so. The identifier check and the rules of AGENTS.md are unchanged.
 
 **Cost of reversing.** High for item 2: it would need another ADR, the owner's approval and new rules for retention,
 access and consent.

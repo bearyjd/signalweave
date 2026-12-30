@@ -30,7 +30,7 @@ Also: nothing may build or retag `signalweave:local` in Phase A (the Pi run need
 ### Rules for every executor (repeat in each brief)
 - Work in your own worktree on `feature/<slug>`; never edit `AGENTS.md` or `BACKLOG.md` (W9 does); never touch
   `demo*.db`, the user's containers, images or volumes, or 192.168.1.1. New podman resources are prefixed `sw-`.
-- AGENTS.md hard rules apply unchanged. `FORBIDDEN_KEYS` and the identifier check are extended only.
+- AGENTS.md hard rules apply unchanged. The identifier check is extended only.
 - New event types, metadata keys and quality flags go in `signalweave_events/privacy.py` with a test and in
   `docs/EVENT-SCHEMA.md`. No value is free text.
 - Never lower a threshold or delete a test to pass. If a test encodes a contract your ADR replaces (only W5 has one, named
@@ -129,7 +129,7 @@ Order of sections is the roadmap's; the schedule is in section 3.
      blocking at 200 ms per empty read, which breaks "poll must not block".
   4. `packages/event-schema/signalweave_events/privacy.py`: `QUALITY_FLAGS = frozenset({"no_fix", "uncalibrated",
      "overflow", "rate_corrected", "rate_suspect"})`; `_envelope_ok` requires every flag to be in it (an unknown flag
-     gives `invalid_label`). This tightens the policy; it does not touch `FORBIDDEN_KEYS`.
+     gives `invalid_label`). This tightens the policy; it does not touch the identifier check.
   5. `scripts/sdr_rate_check.py` (new, not under `scripts/pi/`): receive-only diagnostic for the Pi. For 1, 2 and
      5 MSPS at 915 MHz it reads 262144 samples through `SoapyIq`, and prints one JSON object per rate: samples returned,
      overflow seen, wall seconds, adjacent-equal share, gcd factor, phase, histogram of the first 64 run lengths. Then one

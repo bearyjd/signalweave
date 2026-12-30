@@ -11,7 +11,7 @@ import pytest
 from signalweave_analytics import baseline_drift, unusual_bands
 from signalweave_core import CoreService, advisories, homeassistant, opsmetrics
 from signalweave_events import make_event
-from signalweave_events.privacy import ADVISORY_CAUSES, ATTENTION_CAUSES, EVENT_TYPES, FORBIDDEN_KEYS
+from signalweave_events.privacy import ADVISORY_CAUSES, ATTENTION_CAUSES, EVENT_TYPES
 
 ROOT = Path(__file__).resolve().parent.parent
 LAST = date(2026, 12, 17)
@@ -123,7 +123,7 @@ def test_the_baseline_reads_only_summary_numbers_and_never_a_transmitter():
     e = rf(NOW, -60.0)
     assert set(EVENT_TYPES["rf.band_power"]) == {"band", "center_hz", "bandwidth_hz", "noise_floor_dbm", "power_dbm",
                                                 "occupancy", "moving"}  # `moving`: a yes or no of the node itself
-    assert not (set(e["metadata"]) & set(FORBIDDEN_KEYS))
+    assert set(e["metadata"]) <= set(EVENT_TYPES["rf.band_power"])
     src = (ROOT / "packages/analytics/signalweave_analytics/rf_baseline.py").read_text()
     assert "rf.spectrum" not in src and "bins_dbm" not in src  # no samples, no payload
 

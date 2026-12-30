@@ -38,7 +38,8 @@ const NAMES = {
     "node.command": "Answer to a settings change",
     "node.status": "Node report",
     "node.software": "Versions on a node",
-    "audit.privacy_drop": "Dropped by the privacy filter"
+    "audit.privacy_drop": "Dropped by the privacy filter",
+    "wireless.identifier_observed": "Wireless identifier"
   },
   "view": {
     "ok": "nothing found",
@@ -219,9 +220,12 @@ const NAMES = {
     "hours": "hours",
     "humidity_pct": "humidity (%)",
     "id": "id",
+    "imei": "IMEI",
+    "imsi": "IMSI",
     "kind": "about",
     "lat": "latitude",
     "level": "level",
+    "mac": "MAC address",
     "given": "has to choose another password at the next sign-in",
     "limited": "sees only places it is given",
     "lon": "longitude",
@@ -247,6 +251,7 @@ const NAMES = {
     "reports": "could remove health reports",
     "requires_hardware": "needs a device",
     "restart_backoff_s": "waiting before a restart (s)",
+    "rssi_dbm": "signal (dBm)",
     "restarts_recent": "recent restarts",
     "result": "result",
     "reverts": "puts back change",
@@ -262,6 +267,7 @@ const NAMES = {
     "source": "source",
     "spool_damaged": "damaged stores replaced",
     "spool_fault": "own disk",
+    "tpms_id": "TPMS ID",
     "spool_held": "events held in memory",
     "spool_backlog": "events waiting to be sent",
     "spool_evicted": "events lost from a full store",
@@ -362,6 +368,8 @@ const SAY = {
     m.last_switch && m.last_switch !== "none" && `last switch: ${spaced(m.last_switch)}`, m.reason && spaced(m.reason)),
   "node.command": (m) => joined(`change ${m.seq}: ${m.result === "applied" ? "applied" : "refused"}`, m.reason && spaced(m.reason)),
   "audit.privacy_drop": (m) => joined(plainName("drop", m.reason), m.dropped_event_type && eventName(m.dropped_event_type)),
+  "wireless.identifier_observed": (m) => joined(m.kind, m.mac || m.imsi || m.imei || m.tpms_id,
+    typeof m.rssi_dbm === "number" && `${Math.round(m.rssi_dbm)} dBm`),
 };
 const sayObject = (m) => joined(m.upper_color && "Upper clothing " + m.upper_color, m.lower_color && "Lower clothing " + m.lower_color,
   [known(m.color), known(m.category)].filter(Boolean).join(" "), moving(m), stay(m.dwell_s));

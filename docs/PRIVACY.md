@@ -46,7 +46,7 @@ before the capability is enabled.
 | API tokens (ADR-0033): name, what it may read, who made it, when it ends, when and from which address it was last used, SHA-256 of the secret, and for a token limited to places the names of those zones and lines | Read access for a tool of the site | sensitive | until 30 days after its end; the secret's hash goes when it is revoked; the addresses seen on a day, for the limit of the audit records, 3 days more. Deleted by the API while it runs, within about an hour | Admins only. Off until one is made. A token can be limited to zones and lines (experimental). The secret is shown once. The audit log keeps the address of a tool, at most 5 a day for each token and kind of record. A token with single events copies out what its view shows: what the tool keeps is not under the retention of this server. Copies leave tokens out. The accounts file also keeps the addresses that used the fixed metrics token on a day, at most 5, for 3 days more, and the audit log gets them as `metrics.used` (experimental). |
 
 ## Enforced in code (tested)
-- Allowlist of event types, metadata keys and value shapes (no free text); forbidden keys; identifier-shaped values blocked, at edge and core.
+- Allowlist of event types, metadata keys and value shapes (no free text); identifier-shaped values blocked, at edge and core.
 - Camera masks applied to pixels before detection and preview; events in masked zones are dropped at the
   edge and only counted, so no record says when masked activity happened.
 - The privacy card says so when a preview file is configured: it then does not claim that faces are not stored.
@@ -199,7 +199,9 @@ identification of unknown visitors.
 
 ## Lab
 Synthetic fixtures (non-assignable ranges), consent records with purpose and expiry, withdrawal
-deletes observations. No capture code. **Facial and plate recognition experiments are not built**:
+deletes observations. The lab profile also accepts registered identifier events (`wireless.identifier_observed`, experimental,
+from optional plugins); real captures are marked `provenance.synthetic=false`, checked against the allowlist and kept as
+`ephemeral` (1 day). Production still drops every identifier event. **Facial and plate recognition experiments are not built**:
 they await legal review (item 3) and an explicit decision.
 
 ## Legal questions requiring independent verification (**LEGAL-VERIFY**)

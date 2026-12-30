@@ -12,7 +12,6 @@ from datetime import datetime
 from signalweave_events import Event, make_event
 from signalweave_events.privacy import (
     EVENT_TYPES,
-    FORBIDDEN_KEYS,
     GENERATED_ID_RE,
     IDENTIFIER_RE,
     LABEL,
@@ -20,7 +19,7 @@ from signalweave_events.privacy import (
     permitted,
 )
 
-__all__ = ["FORBIDDEN_KEYS", "PrivacyFilter", "PrivacyPolicy"]
+__all__ = ["PrivacyFilter", "PrivacyPolicy"]
 
 
 def _ref(event_id: str) -> str:

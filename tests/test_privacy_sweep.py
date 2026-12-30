@@ -52,10 +52,9 @@ def audit_text(core) -> str:
 
 
 # -- the registry ------------------------------------------------------------------------------------
-def test_no_registered_key_is_forbidden_and_every_value_kind_is_closed():
+def test_every_value_kind_is_closed():
     for kind, keys in P.EVENT_TYPES.items():
         for key, spec in keys.items():
-            assert key.lower() not in P.FORBIDDEN_KEYS, (kind, key)
             assert spec in (P.NUM, P.BOOL, P.NUMS) or isinstance(spec, (frozenset, re.Pattern)), (kind, key)
 
 
@@ -105,20 +104,6 @@ def prod():
     c.close()
 
 
-@pytest.mark.parametrize("key", sorted(P.FORBIDDEN_KEYS))
-@pytest.mark.parametrize("where", ["metadata", "nested", "list"])
-def test_a_forbidden_key_anywhere_in_the_metadata_is_refused(prod, key, where):
-    d = base_event()
-    if where == "metadata":
-        d["metadata"][key] = "x"
-    elif where == "nested":
-        d["metadata"]["temp_c"] = {key.upper(): 1}
-    else:
-        d["metadata"]["raining"] = [{key: 1}]
-    assert raw(prod, d) == "rejected"
-    assert prod.db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
-
-
 @pytest.mark.parametrize("field", ["sensor_id", "node_id", "zone", "event_id"])
 @pytest.mark.parametrize("value", [MAC, IMSI, "Alice's car"])
 def test_an_identifier_or_free_text_in_an_envelope_label_is_refused(prod, field, value):
@@ -162,24 +147,65 @@ def test_free_text_in_a_label_valued_key_is_refused(prod, text):
         assert put(prod, "n1", "s1", kind, T0, meta, synthetic=False) == "rejected", (kind, text)
 
 
-def test_the_lab_exemption_is_for_synthetic_events_only():
+def test_lab_real_events_are_checked_while_synthetic_ones_are_unchecked():
     c = CoreService(":memory:", profile="lab")
     try:
         d = base_event()
         d["metadata"]["mac"] = MAC
-        assert raw(c, d) == "accepted"  # synthetic fixture
+        assert raw(c, d) == "accepted"  # synthetic fixture, unchecked
         d2 = base_event()
         d2["event_id"] = "sweep-base-0002"
         d2["provenance"]["synthetic"] = False
         d2["metadata"]["mac"] = MAC
-        assert raw(c, d2) == "rejected"
+        assert raw(c, d2) == "rejected"  # real, but mac is not a key of weather.observation
         d3 = base_event()
         d3["event_id"] = "sweep-base-0003"
         d3["privacy_class"] = "identifier"
         d3["provenance"]["synthetic"] = False
+        d3["metadata"]["mac"] = MAC
         assert raw(c, d3) == "rejected"
     finally:
         c.close()
+
+
+@pytest.mark.parametrize(("kind", "key", "value"), [
+    ("wifi_mac", "mac", "2a:11:22:33:44:55"),
+    ("bt_mac", "mac", "aa:bb:cc:dd:ee:ff"),
+    ("ble_mac", "mac", "c2:00:00:00:00:01"),
+    ("imsi", "imsi", "00101012345678"),
+    ("imsi", "imsi", "310150123456789"),
+    ("imei", "imei", "001234567890123"),
+    ("tpms_id", "tpms_id", "01a2b3c4"),
+])
+def test_wireless_identifier_events_have_one_kind_and_its_key(kind, key, value):
+    e = make_event(sensor_id="s1", node_id="n1", event_type="wireless.identifier_observed", when=T0,
+                   adapter="plugin", synthetic=False, privacy_class="identifier", stage="raw",
+                   retention_category="ephemeral", metadata={"kind": kind, key: value, "rssi_dbm": -65}).to_dict()
+    assert P.violation(e) == "identifier_blocked"
+    assert P.permitted(e, "production") == "identifier_blocked"
+    assert P.permitted(e, "lab") is None
+    synthetic = {**e, "provenance": {**e["provenance"], "synthetic": True}}
+    assert P.permitted(synthetic, "production") == "identifier_blocked"
+    assert P.permitted(synthetic, "lab") is None
+    other = "mac" if key == "tpms_id" else "tpms_id"
+    for bad in ({"kind": kind}, {"kind": kind, key: value, other: value},
+                {"kind": kind, key: value, "other": 1}, {"kind": kind, key: "bad shape"},
+                {"kind": "made_up", key: value}):
+        assert P.permitted({**e, "metadata": bad}, "lab") == "unregistered_metadata", bad
+    assert P.permitted({**e, "zone": "aa:bb:cc:dd:ee:ff"}, "lab") == "invalid_label"
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("mac", "AA:BB:CC:DD:EE:FF"), ("mac", "aa:bb:cc:dd:ee"), ("mac", "aa-bb-cc-dd-ee-ff"),
+    ("imsi", "1234567890123"), ("imsi", "1234567890123456"),
+    ("imei", "12345678901234"), ("tpms_id", "01A2B3C4"), ("tpms_id", "01a2b3c"),
+])
+def test_wireless_identifier_shapes_are_normalised(key, value):
+    kind = "wifi_mac" if key == "mac" else key
+    e = make_event(sensor_id="s1", node_id="n1", event_type="wireless.identifier_observed", when=T0,
+                   adapter="plugin", synthetic=False, privacy_class="identifier",
+                   metadata={"kind": kind, key: value}).to_dict()
+    assert P.permitted(e, "lab") == "unregistered_metadata"
 
 
 def test_a_rejection_never_writes_what_the_sender_chose_into_the_audit_log(prod):
@@ -221,18 +247,8 @@ def sim(tmp_path_factory):
     return db, str(path / "auth.db"), start
 
 
-def _all_keys(obj):
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            yield str(k).lower()
-            yield from _all_keys(v)
-    elif isinstance(obj, list):
-        for v in obj:
-            yield from _all_keys(v)
-
-
 def test_every_stored_event_of_the_simulator_meets_the_production_policy(sim):
-    """The registry is what the simulator writes: no key is on no list, and nothing is stored that production
+    """The registry is what the simulator writes: every key is registered, and nothing is stored that production
     would refuse (the lab profile stores synthetic events unchecked, so this is what keeps it honest)."""
     with closing(CoreService(sim[0], backfill=False)) as core:
         bodies = core.db.execute("SELECT body FROM events").fetchall()
@@ -240,13 +256,12 @@ def test_every_stored_event_of_the_simulator_meets_the_production_policy(sim):
     for (body,) in bodies:
         e = json.loads(body)
         assert P.violation(e) is None, (e["event_type"], P.violation(e))
-        assert not set(_all_keys(e)) & P.FORBIDDEN_KEYS
         assert set(e["metadata"]) <= set(P.EVENT_TYPES[e["event_type"]])
         seen.add(e["event_type"])
     assert len(seen) >= 8
 
 
-def test_export_rows_hold_the_envelope_and_no_identifier_or_forbidden_key(sim):
+def test_export_rows_hold_the_envelope_and_no_identifier(sim):
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
     from signalweave_api.app import create_app
@@ -265,7 +280,6 @@ def test_export_rows_hold_the_envelope_and_no_identifier_or_forbidden_key(sim):
                 "privacy_class", "provenance", "metadata"}
     for e in rows:
         assert set(e) == envelope
-        assert not set(_all_keys(e)) & P.FORBIDDEN_KEYS
         assert P.violation(e) is None
 
 

@@ -68,14 +68,20 @@ def test_core_rejects_identifier_even_if_edge_is_bypassed():
     assert core.audit_log()[0][1] == "reject.identifier_blocked"
 
 
-def test_lab_profile_accepts_only_synthetic_identifiers():
+def test_lab_profile_accepts_synthetic_and_valid_real_identifiers():
     r = run_scenario(Scenario(days=1, profile="lab", emit_synthetic_identifiers=True))
     ids = r.core.events("wireless.identifier_observed")
     assert ids and all(e["provenance"]["synthetic"] for e in ids)
     core = CoreService(profile="lab")
-    e = make_event(sensor_id="s", node_id="n", event_type="wireless.identifier_observed", when=T0,
-                   adapter="real", synthetic=False, privacy_class="identifier")
-    assert core.ingest(json.dumps(e.to_dict()), T0) == "rejected"
+    real = make_event(sensor_id="s", node_id="n", event_type="wireless.identifier_observed", when=T0,
+                      adapter="real", synthetic=False, privacy_class="identifier", stage="raw",
+                      retention_category="ephemeral",
+                      metadata={"kind": "wifi_mac", "mac": "2a:11:22:33:44:55", "rssi_dbm": -65})
+    assert core.ingest(json.dumps(real.to_dict()), T0) == "accepted"
+    missing_key = make_event(sensor_id="s", node_id="n", event_type="wireless.identifier_observed", when=T0,
+                             adapter="real", synthetic=False, privacy_class="identifier",
+                             metadata={"kind": "wifi_mac"})
+    assert core.ingest(json.dumps(missing_key.to_dict()), T0) == "rejected"
 
 
 def test_sensor_outage_does_not_stop_other_adapters_and_emits_health():

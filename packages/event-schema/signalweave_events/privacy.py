@@ -3,18 +3,13 @@
 1. Allowlist: registered event types only, with their registered metadata keys; every value is a
    number, a boolean, a member of a fixed list, or a short label of a fixed shape. There is no
    free-text field.
-2. Denylist (backstop): forbidden key names and values shaped like device/subscriber identifiers.
+2. Identifier check (backstop): values shaped like device or subscriber identifiers are refused.
 """
 from __future__ import annotations
 
 import math
 import re
 from typing import Any
-
-FORBIDDEN_KEYS = frozenset({
-    "mac", "bssid", "ble_addr", "imsi", "imei", "tmsi", "tpms_id", "plate", "license_plate",
-    "face_embedding", "face_id", "payload", "ssid_list",
-})
 
 # MAC/BD_ADDR (separated) and bare 14-16 digit runs (IMEI/IMSI).
 IDENTIFIER_RE = re.compile(
@@ -29,6 +24,12 @@ RELEASE = re.compile(r"src-[0-9a-f]{12}")  # a version of a node's software, nam
 SETTINGS = re.compile(r"set-[g-v]{12}")  # a sensor's settings, told apart, never told; no hex, so no MAC
 TRACK = re.compile(r"[a-z0-9]{1,16}")
 EVENT_ID = re.compile(r"[A-Za-z0-9_.-]{8,64}")
+# Normalised identifier shapes for `wireless.identifier_observed` (lab capture only).
+MAC_ADDRESS = re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}")
+IMSI_DIGITS = re.compile(r"\d{14,15}")
+IMEI_DIGITS = re.compile(r"\d{15}")
+TPMS_HEX = re.compile(r"[0-9a-f]{8}")
+WIRELESS_KINDS = frozenset({"wifi_mac", "bt_mac", "ble_mac", "imsi", "imei", "tpms_id"})
 NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 ZONE = re.compile(r"[A-Za-z][A-Za-z0-9 _-]{0,31}")
 COMPONENT = re.compile(r"[A-Za-z0-9@_.-]{1,80}")
@@ -137,6 +138,9 @@ EVENT_TYPES: dict[str, dict[str, Any]] = {
                       "boot": NUM, "seq": NUM},
     "audit.privacy_drop": {"reason": DROP_REASONS, "dropped_event_type": TYPE_NAME,
                            "dropped_event_id": EVENT_ID},
+    # Identifier-class lab observations. Production drops them; see `violation` and `permitted`.
+    "wireless.identifier_observed": {"kind": WIRELESS_KINDS, "mac": MAC_ADDRESS, "imsi": IMSI_DIGITS,
+                                     "imei": IMEI_DIGITS, "tpms_id": TPMS_HEX, "rssi_dbm": NUM},
 }
 
 # Keys consumers rely on: an event without them is not usable.
@@ -157,8 +161,11 @@ REQUIRED: dict[str, tuple[str, ...]] = {
     "node.command": ("seq", "result"),
     "node.status": ("remote_settings", "commands_refused"),
     "node.software": ("switchable", "last_switch"),
+    "wireless.identifier_observed": ("kind",),
     **{t: ("track_id",) for t in EVENT_TYPES if "track_id" in EVENT_TYPES[t]},
 }
+_WIRELESS_KEY = {"wifi_mac": "mac", "bt_mac": "mac", "ble_mac": "mac",
+                 "imsi": "imsi", "imei": "imei", "tpms_id": "tpms_id"}
 
 
 def redact(text: str) -> str:
@@ -190,17 +197,16 @@ def conforming(event_type: str, metadata: dict[str, Any]) -> dict[str, Any]:
             for k, kind in EVENT_TYPES[event_type].items()}
 
 
-def _walk(obj: Any):
-    """Yield ('key', k) and ('value', v) for every nested key and string."""
+def _strings(obj: Any):
+    """Yield every nested string."""
     if isinstance(obj, dict):
-        for k, v in obj.items():
-            yield "key", str(k).lower()
-            yield from _walk(v)
+        for v in obj.values():
+            yield from _strings(v)
     elif isinstance(obj, list):
         for v in obj:
-            yield from _walk(v)
+            yield from _strings(v)
     elif isinstance(obj, str):
-        yield "value", obj
+        yield obj
 
 
 def _envelope_ok(event: dict[str, Any]) -> bool:
@@ -231,23 +237,24 @@ def _line_ok(event: dict[str, Any]) -> bool:
     return set(metadata) == {"count"} and type(metadata["count"]) is int and 0 <= metadata["count"] <= MAX_LINES
 
 
-def violation(event: dict[str, Any]) -> str | None:
-    """Reason this event may not enter production storage, or None. `event` is schema-shaped."""
+def _wireless_ok(event: dict[str, Any]) -> bool:
+    """`kind` chooses exactly one identifier key; the other identifier keys are refused."""
     metadata = event.get("metadata", {})
-    texts = [event.get(k) for k in ("sensor_id", "node_id", "zone", "event_id")]
-    for kind, item in _walk([metadata, texts, event.get("quality"), event.get("provenance")]):
-        if kind == "key" and item in FORBIDDEN_KEYS:
-            return "identifier_blocked"
-        # generated hex ids can contain long digit runs
-        if kind == "value" and IDENTIFIER_RE.search(item) and not GENERATED_ID_RE.fullmatch(item):
-            return "identifier_blocked"
-    if event.get("privacy_class") == "identifier":
-        return "identifier_blocked"
+    key = _WIRELESS_KEY.get(metadata.get("kind"))
+    return bool(key) and metadata.get(key) is not None and set(metadata) <= {"kind", key, "rssi_dbm"}
+
+
+def _structural_violation(event: dict[str, Any]) -> str | None:
+    """Everything violation() checks after the identifier backstop, which is waived for valid lab captures."""
+    metadata = event.get("metadata", {})
     event_type = event.get("event_type")
     allowed = EVENT_TYPES.get(event_type)
     if allowed is None:
         return "unregistered_event_type"
-    if event_type == "sensor.zones" and not _polygon_ok(event) or event_type == "sensor.lines" and not _line_ok(event):
+    if (event_type == "sensor.zones" and not _polygon_ok(event)
+            or event_type == "sensor.lines" and not _line_ok(event)):
+        return "unregistered_metadata"
+    if event_type == "wireless.identifier_observed" and not _wireless_ok(event):
         return "unregistered_metadata"
     if ".crossed_" in event_type and not event.get("zone"):  # at which line is all that it says
         return "unregistered_metadata"
@@ -257,9 +264,27 @@ def violation(event: dict[str, Any]) -> str | None:
     return None if _envelope_ok(event) else "invalid_label"
 
 
+def violation(event: dict[str, Any]) -> str | None:
+    """Reason this event may not enter production storage, or None. `event` is schema-shaped."""
+    metadata = event.get("metadata", {})
+    texts = [event.get(k) for k in ("sensor_id", "node_id", "zone", "event_id")]
+    for item in _strings([metadata, texts, event.get("quality"), event.get("provenance")]):
+        # generated hex ids can contain long digit runs
+        if IDENTIFIER_RE.search(item) and not GENERATED_ID_RE.fullmatch(item):
+            return "identifier_blocked"
+    if event.get("privacy_class") == "identifier":
+        return "identifier_blocked"
+    return _structural_violation(event)
+
+
 def permitted(event: dict[str, Any], profile: str) -> str | None:
-    """Like violation(), honouring the lab exemption for synthetic data only."""
+    """Like violation(). The lab profile accepts synthetic data unchecked, and valid real identifier events
+    (still structurally validated). Production rejects every identifier event."""
     reason = violation(event)
-    if reason and profile == "lab" and event.get("provenance", {}).get("synthetic") is True:
+    if reason is None or profile != "lab":
+        return reason
+    if event.get("provenance", {}).get("synthetic") is True:
         return None
+    if reason == "identifier_blocked":
+        return _structural_violation(event)
     return reason

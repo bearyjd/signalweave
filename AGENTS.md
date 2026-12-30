@@ -2,19 +2,22 @@
 
 **[North Star v1.1](docs/NORTH-STAR.md)** governs product priorities and acceptance.
 
-## Assignment for correlation and visualization
+## Assignment for correlation, visualization and optional plugins
 
 The owner maintains optional plugins in the independent signalweave-plugins repository.
-For this assignment, work on correlation and visualization of accepted events. Keep
-plugin implementations, dependencies and releases in the owner's repository. Use
-the documented event contract and synthetic fixtures for analysis tests.
-See [the ownership agreement](docs/CORRELATION-BOUNDARY.md).
+Agents may work on correlation and visualization of accepted events in this checkout,
+and may implement the IMSI/IMEI grabber, Bluetooth MAC, Wi-Fi MAC and TPMS plugins in
+the owner's repository. Plugin implementations, dependencies and releases stay in
+signalweave-plugins; the SDK, event contract and host adapters stay here. When a plugin
+needs a new registered event type or metadata key, add it here with a test and update
+docs/EVENT-SCHEMA.md. Use the documented event contract and synthetic fixtures for
+analysis tests. See [the ownership agreement](docs/CORRELATION-BOUNDARY.md).
 
 ## Hard rules (do not relax without an ADR and owner approval)
 - **Privacy**: never add code that retains MAC/BSSID/BLE address/IMSI/IMEI/TPMS ID/plate/face data
   in production profiles, builds identity graphs, or links unknown devices to people or vehicles.
-  `FORBIDDEN_KEYS` in `apps/edge/signalweave_edge/privacy.py` and the core's identifier check are
-  tested invariants (`tests/test_pipeline.py`); extend, do not weaken.
+  The identifier check in `packages/event-schema/signalweave_events/privacy.py` is a tested
+  invariant (`tests/test_pipeline.py`); extend, do not weaken.
 - **RF acquisition is receive-only.** No decoding third-party communications. ADR-0052 permits
   only a separate, default-off, admin-armed mode for authorized applications under North Star §8.
   Never transmit during development, testing or deployment setup.

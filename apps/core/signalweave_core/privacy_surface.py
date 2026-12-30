@@ -397,7 +397,7 @@ def statement(c, now: datetime, profile: str, preview: bool = False) -> dict[str
              for cat in DEFAULT_RETENTION]
     if profile != "production":
         items.append({"id": "identifiers",
-                      "text": "This is the lab profile: synthetic identifier events are accepted."})
+                      "text": "This is the lab profile: synthetic and valid real identifier events are accepted."})
     elif preview:
         items.append({"id": "identifiers", "text": "Device addresses and plates are not stored in events."})
         items.append({"id": "preview",
