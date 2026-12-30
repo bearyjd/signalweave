@@ -1,12 +1,15 @@
 # Roadmap
 
-**[North Star v1.2](docs/NORTH-STAR.md)** governs product priorities and acceptance.
+**[North Star v1.3](docs/NORTH-STAR.md)** governs product priorities and acceptance.
 Earlier planning below is historical. Preserve measurements and open hardware checks.
 
 SignalWeave is the independent correlation and visualization layer for finding patterns in
 people and selectors. Optional plugins are raw data feeds maintained separately; this
 repository works from accepted events. Macro analysts extract meaning over time and space,
-while tactical analysts answer questions such as **“Was I followed today?”**.
+while tactical analysts answer questions such as **“Was I followed today?”**. The main
+repository analyzes synthetic data and accepted events so censored models can work here;
+plugins do the heavy lifting (receivers, decoding and real capture) and are handled by
+uncensored models.
 
 ## Active milestones
 
@@ -112,9 +115,11 @@ The rules behind this are in [AGENTS.md](AGENTS.md) and [docs/PRIVACY.md](docs/P
 consenting test devices stay separate from the product (ADR-0007).
 
 ## Decisions of the owner
-Nothing on this list waits for a decision. Decided on 2026-12-30: SignalWeave is the correlation and visualization
-tool for patterns in people and selectors; plugins are raw data feeds maintained separately, and the host supports macro
-and tactical analysts. Decided on 2026-12-29: the built defaults and the written recommendations are accepted.
+Nothing on this list waits for a decision. Decided on 2026-12-30: the main repository is synthetic-data analysis and
+visualization for censored models; plugin repositories do the heavy lifting and are handled by uncensored models.
+SignalWeave is the correlation and visualization tool for patterns in people and selectors; plugins are raw data feeds
+maintained separately, and the host supports macro and tactical analysts. Decided on 2026-12-29: the built defaults
+and the written recommendations are accepted.
 - Setup and updates from a browser (item 3):
   - Choosing a prepared sensor in the dashboard stays (ADR-0031, off by default).
   - Item 3 counts as done although the first install, a new Pi and what is written in `edge.toml` need a terminal. So does

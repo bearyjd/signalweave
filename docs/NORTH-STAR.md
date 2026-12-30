@@ -1,6 +1,6 @@
 # SignalWeave | North Star and Codex execution prompt
 
-**Version 1.2 · 30 December 2026 · Authoritative project direction**
+**Version 1.3 · 30 December 2026 · Authoritative project direction**
 **Repository** [bearyjd/signalweave](https://github.com/bearyjd/signalweave) · **License** AGPL-3.0-or-later
 
 ## Owner change log
@@ -29,6 +29,15 @@
   video/appearance workflow is one such raw-feed plugin; the host correlates all accepted
   feeds. See [ADR-0055](ARCHITECTURE.md#adr-0055) and
   [ownership and integration](CORRELATION-BOUNDARY.md).
+- **30 December 2026 · v1.3** Owner set the repository and model working split. The
+  visualization and correlation layer in this GitHub main repository is developed, tested
+  and demonstrated on accepted events and **synthetic data**, so censored models can work
+  here without raw captures, hardware or sensitive identifiers. Optional plugin
+  repositories do the **heavy lifting** — receivers, hardware I/O, decoding, capture parsing
+  and real-world feed handling — and are maintained separately by uncensored models.
+  Plugins release independently and feed accepted events to the host; only the event
+  contract crosses between the repositories. See [ADR-0056](ARCHITECTURE.md#adr-0056) and
+  [ownership and integration](CORRELATION-BOUNDARY.md).
 
 ## 1. Mandate to Codex
 
@@ -56,6 +65,17 @@ For home and travel, answer four questions with a timeline and inspectable evide
 
 The host stitches accepted observations into explainable **“seen again”** patterns: the same appearance or selector observed over time, distance and direction, including different GPS coordinates. It may say that a person in blue clothing was seen at two stops or that a lab identifier recurred at two nodes. It must not claim those observations are the same individual unless the source actually establishes it, and it must not link an unknown device to a person or vehicle. In production profiles raw selectors are dropped, so identifier recurrence is a lab or approved-projection feature. A successful review might say **“Two separate concerns were recorded during this journey. You marked an incident at 14:06. Your phone reported an unwanted tracker at 14:21. GPS coverage was intermittent for six minutes. The same clothing description was recorded at the 14:06 stop and again 2.4 km away at 15:10. Review both events.”** Never give an all-clear when sensors are absent. Do not assign anyone a stalking probability.
 
+### Repository and model split
+
+Manage the two repositories independently around the accepted-event contract:
+
+| Repository | Owns | Works on synthetic data? | Typical model |
+|---|---|---|---|
+| **SignalWeave main** (GitHub) | Correlation, visualization, analyst views, event contract, SDK and host tests | **Yes — the default working mode** | **Censored models** should be able to change and verify analysis and visuals using accepted events and synthetic fixtures alone |
+| **Plugin repositories** (`git.grepon.cc`) | Raw feeds, receivers, hardware I/O, decoding, capture parsing, plugin packaging and releases | Synthetic fixtures for tests; real capture, hardware and raw-feed handling are the heavy lifting | **Uncensored models** handle the heavy lifting and hardware-facing work |
+
+Keep the main repository friendly to censored models: analysis routes, demos and regression tests must run from synthetic data and accepted events without checking out a plugin repository, opening a receiver, possessing hardware or needing real identifiers. Synthetic fixtures keep `provenance.synthetic = true`. Plugins own real capture and feed only schema-valid accepted events across the boundary; a missing or updated plugin never stops the visualization layer.
+
 ## 3. Start with the running project
 
 Inspect the current branch, working tree, AGENTS.md, README, ROADMAP, deployment manifests, migrations, tests, SDK, event schema, privacy policy, Pi operations and hardware benchmarks. Record the baseline commit and test results. Trace one real code path from adapter through policy, spool, transport, validation, storage and API to dashboard. Identify where mobile processing belongs before adding dependencies.
@@ -77,7 +97,7 @@ The December 2026 baseline is a starting point to verify against the checkout.
 | Atlas | Proposed home core, authenticated review, long-term aggregates, selected incident archive and optional Home Assistant bridge | Other nodes operate without it |
 | Tower | Optional local analysis of approved incident material | No real-time dependency |
 
-Maintain separate acquisition and analysis boundaries. Use existing edge and server stacks. Optional raw-feed plugins run at the acquisition edge and are maintained separately; the host correlates only their accepted events, so an unavailable or updated plugin never stops the visualization layer. Add a lightweight local evaluator on Pico sharing deterministic rule code with the core. Avoid a container per function unless isolation or measurements justify it. Use one hardware owner per device. Consume existing outputs through adapters. Never start a second SDR stream against an active receiver.
+Maintain separate acquisition and analysis boundaries. Use existing edge and server stacks. Optional raw-feed plugins run at the acquisition edge, do the heavy lifting and are maintained separately by uncensored models; the host correlates only their accepted events and its analysis work stays synthetic-data friendly for censored models, so an unavailable or updated plugin never stops the visualization layer. Add a lightweight local evaluator on Pico sharing deterministic rule code with the core. Avoid a container per function unless isolation or measurements justify it. Use one hardware owner per device. Consume existing outputs through adapters. Never start a second SDR stream against an active receiver.
 
 Process observations through validation and minimization **before** durable buffering. Persist accepted events once locally, evaluate locally, then forward via the existing acknowledged transport. Use durable idempotent writes and replay-safe notification keys. Independently transfer selected evidence using authenticated resumable transfers and checksum verification. Do not send media through routine MQTT topics. A VPN such as Tailscale is optional. Keep application authentication and node permissions.
 
@@ -238,6 +258,7 @@ Keep optional check-ins and trusted-contact sharing disabled until configured by
 - Exercise no fix, stale fixes, impossible jumps, source disagreement, poor accuracy, manual pause, time-zone changes, reboot and out-of-order data.
 - Test a busy street, repeated blue clothing, long single visit, neighboring masked zone, shared transit, nearby-only tracker scan and ordinary RF changes. Assert no identity or following claim.
 - Show repeated observations across time, distance and direction, including different GPS coordinates and missing fixes. Assert that people and selector sightings are labelled as recurring observations, not identities, and that missing coverage or coordinates never invent a distance, direction or all-clear. Test a macro pattern review and a tactical “Was I followed today?” review on the same data.
+- Keep the main-repository analysis and visualization test path synthetic-only: it must pass with no plugin checkout, live receiver, hardware or external network, so censored models can work on it safely. Verify synthetic provenance on every fixture and that host behavior does not depend on uncensored plugin work.
 - Test delayed acknowledgements, duplicate delivery, expired replay, full disk, unavailable encryption, camera obstruction, brownout recovery, concurrent export and deletion, and unauthorized household access.
 - Validate bounded memory, spool growth, end-to-end alert latency, camera frame loss, thermal throttling, battery draw when available and recovery time. Report workload, duration and hardware. Use a provisional target of two seconds for local mark acknowledgement under nominal load. Report measured percentiles.
 - Track false alerts per covered home hour and per journey, missed scripted events, duplicate reviews and missing evidence. Publish denominators and separate simulated from field results. Avoid unsupported effectiveness claims.
@@ -248,6 +269,6 @@ Run the repository's documented setup, Ruff and pytest commands. Run dashboard s
 
 Deliver working code, reviewed schema changes, migrations and rollback, reproducible fixtures, updated architecture and threat model, a source mapping table, configuration examples without secrets, Pico preflight and operator runbook, dashboard and Android instructions, benchmark records and a short release checklist. Include a traceability table linking each milestone to code, tests, evidence and remaining gaps.
 
-At each handoff, lead with what the owner can run today. Give the exact demo command, expected observations, changed files, test results, assumptions, unresolved hardware facts and next executable milestone. Keep the north star stable as implementation evolves. Update status in the roadmap and measurements in the benchmark log. Record explicit owner-approved changes to this mandate by date and rationale. Keep raw-feed plugins in their separate repository and this GitHub repository as the independent correlation and visualization consumer.
+At each handoff, lead with what the owner can run today. Give the exact demo command, expected observations, changed files, test results, assumptions, unresolved hardware facts and next executable milestone. Keep the north star stable as implementation evolves. Update status in the roadmap and measurements in the benchmark log. Record explicit owner-approved changes to this mandate by date and rationale. Keep raw-feed plugins in their separate repository and this GitHub repository as the independent correlation and visualization consumer. Keep the main repository's analysis demos and tests synthetic-data friendly for censored models; send heavy hardware and raw-capture plugin work to the uncensored-model plugin repositories.
 
 **Begin now with M0 and M1.** Continue through unblocked milestones. The measure of success is whether the owner can review a concerning event across home and travel, understand the limits of the evidence and preserve it safely even when the network fails.

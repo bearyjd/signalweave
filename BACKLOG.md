@@ -1,9 +1,10 @@
 # Backlog
 
-**[North Star v1.2](docs/NORTH-STAR.md)** governs product priorities and acceptance.
+**[North Star v1.3](docs/NORTH-STAR.md)** governs product priorities and acceptance.
 Earlier planning below is historical. Preserve measurements and open hardware checks.
 
-## Correlation and analyst views (North Star v1.2)
+## Correlation and analyst views (North Star v1.3)
+- [ ] Keep a synthetic-only analysis smoke path for censored models: run it with no plugin checkout, hardware, raw capture or network, and assert synthetic provenance on its fixtures.
 - [ ] Add a shared correlation read model over accepted events (person/appearance episodes and selectors) with source lineage, coverage, distance, direction, expiry and withdrawal rules.
 - [ ] Build a **“seen again”** view that stitches observations over time, distance and direction, including different GPS coordinates, and labels them as recurring observations rather than identities.
 - [ ] Build a **macro** review workspace to filter, group, compare and export patterns across longer periods and sites, with rates per covered hour and coverage changes.

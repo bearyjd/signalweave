@@ -4,9 +4,11 @@ Source: `packages/plugin-sdk/signalweave_sdk/adapter.py`. `SDK_API_VERSION = "1"
 
 The owner maintains optional plugins as raw data feeds in the separate
 [signalweave-plugin-mobile-bt-tpms](https://git.grepon.cc/barbed2369/signalweave-plugin-mobile-bt-tpms)
-repository. The SignalWeave host on GitHub consumes their accepted events for correlation
-and visualization and works independently of plugin releases. See
-[integration and ownership](CORRELATION-BOUNDARY.md).
+repository. Plugin repositories do the heavy lifting (receivers, hardware I/O, decoding,
+capture parsing and releases) and are handled by uncensored models. The SignalWeave host on
+GitHub consumes their accepted events for correlation and visualization, works from
+synthetic fixtures and works independently of plugin releases, keeping host analysis
+friendly to censored models. See [integration and ownership](CORRELATION-BOUNDARY.md).
 
 ## Contract
 

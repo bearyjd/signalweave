@@ -2,7 +2,7 @@
 
 # SignalWeave
 
-**[North Star v1.2](docs/NORTH-STAR.md)** governs product priorities and acceptance.
+**[North Star v1.3](docs/NORTH-STAR.md)** governs product priorities and acceptance.
 
 **Offline-first correlation and visualization to find patterns in people and selectors.**
 
@@ -25,8 +25,11 @@ longitudinal analytics and controlled RF privacy research. Licence: AGPL-3.0-or-
 ([LICENSE](LICENSE), [ADR-0006](docs/ARCHITECTURE.md)).
 
 [Correlation and visualization](docs/CORRELATION-BOUNDARY.md) work from validated events as an
-independent layer hosted on GitHub. Optional plugins are raw data feeds in a
-[separate repository](https://git.grepon.cc/barbed2369/signalweave-plugin-mobile-bt-tpms) with its own release cycle.
+independent layer hosted on GitHub. Its analysis work is developed and tested on synthetic
+data, so censored models can work here without hardware or raw captures. Optional plugins
+are raw data feeds in a
+[separate repository](https://git.grepon.cc/barbed2369/signalweave-plugin-mobile-bt-tpms) with its own release cycle;
+the heavy lifting lives there and is handled by uncensored models.
 
 ## How it fits together
 

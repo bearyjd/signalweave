@@ -13,6 +13,21 @@ code, open receivers or require a plugin to be online. A plugin update that keep
 SDK, configuration and event contract stable needs no host release; a plugin that needs
 a new event type or metadata key waits for a compatible host release first.
 
+## Repository management and model split
+
+- **Main repository (GitHub):** the visualization and correlation layer. Its analysis
+  work, demos and tests should run on accepted events and **synthetic data** alone. Keep
+  it friendly to **censored models**: no plugin checkout, live receiver, hardware, raw
+  capture or external network is needed to change and verify analysis and visuals.
+- **Plugin repositories (`git.grepon.cc`):** raw feeds and the heavy lifting — receivers,
+  hardware I/O, decoding, capture parsing, packaging and releases. Maintain these
+  separately with **uncensored models**. Plugins emit accepted events for the host and
+  never need a host checkout to update when the event contract is stable.
+- **The boundary:** only the SDK, configuration and event contract cross between
+  repositories. Synthetic fixtures keep `provenance.synthetic = true`. Upgrade the host
+  for new event types or metadata keys before a plugin relies on them; keep the host
+  working when a plugin is absent.
+
 ## What crosses the boundary
 
 - The edge validates observations against the [event schema](EVENT-SCHEMA.md).

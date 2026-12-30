@@ -1,6 +1,6 @@
 # AGENTS.md: instructions for coding agents working on SignalWeave
 
-**[North Star v1.2](docs/NORTH-STAR.md)** governs product priorities and acceptance.
+**[North Star v1.3](docs/NORTH-STAR.md)** governs product priorities and acceptance.
 
 ## Assignment for correlation, visualization and optional plugins
 
@@ -18,6 +18,12 @@ work independently of plugin releases. When a plugin needs a new registered even
 metadata key, add it here with a test and update docs/EVENT-SCHEMA.md. Use the documented
 event contract and synthetic fixtures for analysis tests. See
 [the ownership agreement](docs/CORRELATION-BOUNDARY.md).
+
+**Model split:** keep the main repository's analysis work synthetic-data friendly and
+verifiable for **censored models** — accepted events and synthetic fixtures only, with no
+plugin checkout, live receiver, hardware, raw capture or external network needed. Plugin
+repositories do the heavy lifting (receivers, hardware I/O, decoding, capture parsing and
+releases) and are handled by **uncensored models**.
 
 ## Hard rules (do not relax without an ADR and owner approval)
 - **Privacy**: never add code that retains MAC/BSSID/BLE address/IMSI/IMEI/TPMS ID/plate/face data

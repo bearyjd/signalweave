@@ -2860,6 +2860,26 @@ for new event types or metadata keys, and older cores still refuse unknown event
 of reversing is moderate: the data contract and visualization layer are shared, while the
 plugin repository boundary remains a release and ownership choice.
 
+<a id="adr-0056"></a>
+### ADR-0056: Main repository analyzes synthetic data; plugins do the heavy lifting
+
+2026-12-30. Accepted by the owner in [North Star v1.3](NORTH-STAR.md). Experimental.
+The GitHub main repository is developed, tested and demonstrated for correlation and
+visualization against accepted events and synthetic data. It must remain usable by
+**censored models**: analysis paths need no plugin checkout, live receiver, hardware, raw
+identifier capture or external network. Synthetic fixtures keep `provenance.synthetic = true`.
+
+Optional plugin repositories own the **heavy lifting** — receivers, hardware I/O, decoding,
+real capture parsing, packaging and releases — and are maintained separately by
+**uncensored models**. Only schema-valid accepted events cross back to the host. The host
+stays independent, so a plugin release or missing plugin never blocks visualization.
+
+**Consequences.** Censored-model changes stay within synthetic tests and host analysis.
+The host adds event types or metadata keys with synthetic tests and a compatible release
+before plugins rely on them. Real captures stay in plugin work until represented as accepted
+events. The cost of reversing is low to moderate: repository ownership, test fixtures and
+model routing can change without changing the event contract.
+
 ## Open questions
 - Zone polygons are in image space; world-space mapping would be needed for speed or distance.
 - Clock reconciliation across nodes with `timestamp_uncertainty_ms`.
