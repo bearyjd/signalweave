@@ -10,7 +10,10 @@ SignalWeave serves two analyst styles: **macro** review to find patterns and ext
 meaning over time and space, and **tactical** review to answer a narrow question such as
 **“Was I followed today?”**. The host stitches accepted observations into inspectable
 **“seen again”** patterns across time, distance and direction — including different GPS
-coordinates — without claiming identity.
+coordinates — and can report a bounded, inspectable same-person or same-vehicle association
+probability with evidence and uncertainty ([North Star §7](docs/NORTH-STAR.md#same-person-association-experimental),
+[ADR-0058](docs/ARCHITECTURE.md#adr-0058)), without claiming identity or building a
+persistent identity graph.
 
 [Replay a synthetic journey](docs/JOURNEY-REPLAY.md) with
 `.venv/bin/python scripts/journey_demo.py`. Unwanted accompaniment review is experimental.
@@ -65,7 +68,7 @@ checks, trials and offline recovery.
 | Privacy: allowlist policy, masks, identifier blocking, consented presence | Tested |
 | API with local accounts and roles; web dashboard | Tested; checked in a headless browser |
 | Analytics: arrivals, dwell, occupancy, heatmap, anomalies, hour-of-week and rain-stratified baselines | Tested on synthetic data only |
-| Correlation and visualization: patterns in people and selectors, macro and tactical analyst views | Timeline, private journey review, identifier event contract and synthetic [Multi-INT fusion](docs/MULTI-INT-FUSION.md) “seen again” review exist; interactive dashboard analyst workspaces are **planned** |
+| Correlation and visualization: patterns in people and selectors, macro and tactical analyst views | Timeline, private journey review, identifier event contract and synthetic [Multi-INT fusion](docs/MULTI-INT-FUSION.md) “seen again” review exist; bounded selector-to-person/vehicle association probability, interactive dashboard analyst workspaces and filters are **planned** |
 | TLS deployment with per-node MQTT permissions | Tested on one amd64 host with rootless podman |
 | Camera detection (YOLOX-nano), zones, tracking | Video files, one sample image, one USB webcam (**one person counted live, one trial**) |
 | SDR aggregate spectrum | **Experimental** on one xA9. The original mismatched stack produced held blocks and overflow flags. [Matched measurements](research/overnight/20261221-radio-comparison/README.md) |
@@ -107,7 +110,7 @@ simulated sensors. It also covers updates, backups, troubleshooting and removal.
 
 ## Non-negotiables
 1. Capture is receive-only. The separate authorized mode in ADR-0052 is unavailable. No communication payloads; no subscriber or equipment identifiers in production.
-2. No persistent identities for unknown people, vehicles or devices; no identity graphs.
+2. No persistent identities for unknown people, vehicles or devices; no identity graphs. Bounded, inspectable selector-to-person or selector-to-vehicle association probabilities within a review window are allowed ([North Star §7](docs/NORTH-STAR.md#same-person-association-experimental), [ADR-0058](docs/ARCHITECTURE.md#adr-0058)).
 3. Local-first: no telemetry or cloud upload.
 4. Lab research uses synthetic fixtures and enrolled, consenting participants only.
 5. No hardware claim without a recorded measurement.

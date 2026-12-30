@@ -40,8 +40,9 @@
   [ownership and integration](CORRELATION-BOUNDARY.md).
 - **30 December 2026 · v1.4** Owner asked for a host **correlation engine** that can
   associate a coarse appearance (for example, a person in a blue shirt) with the same MAC
-  and the same IMSI seen in time and space, and assign an inspectable **probability that
-  the observations refer to the same person**. The probability must start from a declared
+  and the same IMSI seen in time and space (and for a vehicle with its selector
+  observations), and assign an inspectable **probability that the observations refer to
+  the same person or vehicle**. The probability must start from a declared
   low prior, improve as independent consistent observations accumulate over time, and
   fall when evidence conflicts. It is an experimental bounded association estimate, not
   proof of identity, a persistent person ID, an identity graph or a stalking probability.
@@ -49,7 +50,8 @@
   sources, uncertainty, coverage gaps and alternative explanations. Lab identifier events
   can support a MAC+IMSI association; production profiles without selectors report that
   selector evidence is unavailable unless an approved minimized projection exists. See
-  [§7 Same-person association](#same-person-association-experimental).
+  [§7 Same-person and same-vehicle association](#same-person-association-experimental) and
+  [ADR-0058](ARCHITECTURE.md#adr-0058).
 
 ## 1. Mandate to Codex
 
@@ -75,7 +77,7 @@ For home and travel, answer four questions with a timeline and inspectable evide
 3. Is there credible reason to review possible unwanted accompaniment or escalating behavior?
 4. What did the sensors actually establish, what did they miss, and what can I preserve?
 
-The host stitches accepted observations into explainable **“seen again”** patterns: the same appearance or selector observed over time, distance and direction, including different GPS coordinates. It may say that a person in blue clothing was seen at two stops or that a lab identifier recurred at two nodes. It must not claim those observations are the same individual unless the source actually establishes it. The host may also present a bounded, experimental **same-person association probability** connecting an appearance cohort (such as blue upper clothing) with a selector bundle such as the same MAC and the same IMSI observed in the same time and space window. The probability is an inspectable estimate, not an identity claim: it starts from a declared low prior, rises with independent consistent visits, falls on contradiction, does not increase from copied reports or missing coverage, stays below certainty, and carries its evidence, uncertainty and alternatives. Appearance and selector records remain distinct and retain their lineage. In production profiles raw selectors are dropped, so identifier recurrence and MAC+IMSI association are lab or approved-projection features; without selectors the host says selector evidence is unavailable. A successful review might say **“Two separate concerns were recorded during this journey. You marked an incident at 14:06. Your phone reported an unwanted tracker at 14:21. GPS coverage was intermittent for six minutes. The same clothing description was recorded at the 14:06 stop and again 2.4 km away at 15:10. Review both events.”** Never give an all-clear when sensors are absent and never claim someone was followed. Do not assign anyone a stalking probability.
+The host stitches accepted observations into explainable **“seen again”** patterns: the same appearance or selector observed over time, distance and direction, including different GPS coordinates. It may say that a person in blue clothing was seen at two stops or that a lab identifier recurred at two nodes. It must not claim those observations are the same individual unless the source actually establishes it. The host may also present a bounded, experimental **same-person or same-vehicle association probability** connecting an appearance cohort (such as blue upper clothing) with a selector bundle such as the same MAC and the same IMSI observed in the same time and space window, or a vehicle observation with its selector observations. The probability is an inspectable estimate, not an identity claim: it starts from a declared low prior, rises with independent consistent visits, falls on contradiction, does not increase from copied reports or missing coverage, stays below certainty, and carries its evidence, uncertainty and alternatives. Appearance and selector records remain distinct and retain their lineage. In production profiles raw selectors are dropped, so identifier recurrence and MAC+IMSI association are lab or approved-projection features; without selectors the host says selector evidence is unavailable. A successful review might say **“Two separate concerns were recorded during this journey. You marked an incident at 14:06. Your phone reported an unwanted tracker at 14:21. GPS coverage was intermittent for six minutes. The same clothing description was recorded at the 14:06 stop and again 2.4 km away at 15:10. Review both events.”** Never give an all-clear when sensors are absent and never claim someone was followed. Do not assign anyone a stalking probability.
 
 ### Repository and model split
 
@@ -155,7 +157,7 @@ Inventory actual sources first. Produce a mapping table for each feed with trans
 | Consented enrolled equipment | Revocable enrollment references for presence and recurrence during authorized enrollment only |
 | Other previously collected identifiers | Require an upstream minimized event or aggregate. Reject raw third-party identifiers and stable substitutes before storage |
 
-Preserve repository invariants at both edge and core. No production collection, decoding, retention or correlation of IMSI, IMEI, MAC, BSSID, BLE addresses, TPMS IDs, plates, faces or equivalent persistent third-party tokens. No persistent identity graphs, biometric search, cross-location re-identification outside a bounded review window or unknown-device-to-person attribution beyond the experimental same-person association probability in [§7](#same-person-association-experimental). Lab identifier events may support that bounded MAC+IMSI association; production profiles retain no raw selectors unless an approved minimized projection exists. Hashing a persistent identifier does not remove this restriction. Do not import a legacy identity database. For mixed feeds request a safe source projection. Reject noncompliant records without logging their contents. Report accepted, duplicate, expired and rejected counts by bounded reason code.
+Preserve repository invariants at both edge and core. No production collection, decoding, retention or correlation of IMSI, IMEI, MAC, BSSID, BLE addresses, TPMS IDs, plates, faces or equivalent persistent third-party tokens. No persistent identity graphs, biometric search, cross-location re-identification outside a bounded review window or unknown-device-to-person or unknown-device-to-vehicle attribution beyond the experimental same-person or same-vehicle association probability in [§7](#same-person-association-experimental). Lab identifier events may support that bounded MAC+IMSI association; production profiles retain no raw selectors unless an approved minimized projection exists. Hashing a persistent identifier does not remove this restriction. Do not import a legacy identity database. For mixed feeds request a safe source projection. Reject noncompliant records without logging their contents. Report accepted, duplicate, expired and rejected counts by bounded reason code.
 
 Use `signalweave_sdk.SensorAdapter` with nonblocking polling, bounded queues and isolated failures. Reuse `gps.fix`, `rf.band_power`, `rf.spectrum`, `contact.state`, `sensor.health`, existing vision events and consent withdrawal semantics. Inspect actual schema before coding. Current GPS fields may need explicit allowlisted extensions for accuracy and speed. Do not assume they exist.
 
@@ -170,12 +172,12 @@ Propose and register only necessary additions, such as `mobility.transition`, `j
 
 ### Residential
 
-Use configured property zones, masked areas, local time, day of week, weather when available and actual sensor uptime. Measure arrivals, departures, dwell, repeat passes, extended stops, approaches, contact changes and camera obstruction. Combine adjacent frames into one episode. Distinguish a single long visit from separate visits. Keep each source episode separate, and let the host correlate episodes by time, place, direction, distance and coarse appearance only as inspectable “seen again” observations. Never turn them into a persistent identity track or claim that separate episodes are the same person; only the bounded experimental same-person association in the correlation rules may state a probability rather than an identity claim.
+Use configured property zones, masked areas, local time, day of week, weather when available and actual sensor uptime. Measure arrivals, departures, dwell, repeat passes, extended stops, approaches, contact changes and camera obstruction. Combine adjacent frames into one episode. Distinguish a single long visit from separate visits. Keep each source episode separate, and let the host correlate episodes by time, place, direction, distance and coarse appearance only as inspectable “seen again” observations. Never turn them into a persistent identity track or claim that separate episodes are the same person; only the bounded experimental same-person or same-vehicle association in the correlation rules may state a probability rather than an identity claim.
 
 Whenever person detection runs, always classify coarse upper and lower clothing colors on
 eligible masked frames, including outside incidents. Keep labels with the event for its retention
 period and support historical filtering and episode counts by color, zone and time. Respect
-withdrawal, deletion and access scope. Do not retain crops for classification. Show side-by-side redacted thumbnails, time, direction, zone, dwell and uncertainty. Three distinct episodes may be described as “Three visits involving blue clothing.” Do not label them the same person; only a bounded same-person association probability may express that estimate. Include unknown color for poor light. Do not persist appearance vectors or rare combinations of attributes. If safe masking is unavailable, use event descriptions only.
+withdrawal, deletion and access scope. Do not retain crops for classification. Show side-by-side redacted thumbnails, time, direction, zone, dwell and uncertainty. Three distinct episodes may be described as “Three visits involving blue clothing.” Do not label them the same person; only a bounded same-person or same-vehicle association probability may express that estimate. Include unknown color for poor light. Do not persist appearance vectors or rare combinations of attributes. If safe masking is unavailable, use event descriptions only.
 
 Reuse the existing hour-of-week baseline. Start with a configurable 30-day window, show sample count and covered minutes, and flag insufficient history. Exclude outages, replay duplicates and incident periods from baseline learning. Compare rates per covered hour. Avoid learning repeated concerning activity as normal without review. Display observed values, reference ranges and changes in duration or proximity.
 
@@ -211,16 +213,19 @@ The host correlates accepted observations from all raw-feed plugins and built-in
 - **Place and context** — home, journey stops, zones, shared roads, crowds and ordinary alternative explanations.
 - **Source lineage** — copies of one report cannot corroborate each other, and derived views remain subject to source expiry, withdrawal and access scope.
 
-Provide two complementary workspaces over the same accepted data. A **macro review** aggregates across longer periods and sites, supports filtering, grouping, comparison and export, and shows rates per covered hour and changes in coverage. A **tactical review** focuses on one journey, day or recent window and answers **“Was I followed today?”** with cited observations, missing coverage, uncertainty and alternative explanations. Neither view may present an appearance match as an identity match, build a hidden identity graph, or claim an identifier match in a production profile that retains no raw selectors. The bounded same-person association probability below may be shown with its evidence and uncertainty. Allow the analyst to move between a tactical finding and the longer history that gives it meaning.
+Provide two complementary workspaces over the same accepted data. A **macro review** aggregates across longer periods and sites, supports filtering, grouping, comparison and export, and shows rates per covered hour and changes in coverage. A **tactical review** focuses on one journey, day or recent window and answers **“Was I followed today?”** with cited observations, missing coverage, uncertainty and alternative explanations. Neither view may present an appearance match as an identity match, build a hidden identity graph, or claim an identifier match in a production profile that retains no raw selectors. The bounded same-person or same-vehicle association probability below may be shown with its evidence and uncertainty. Allow the analyst to move between a tactical finding and the longer history that gives it meaning.
 
-### Same-person association (experimental)
+<a id="same-person-association-experimental"></a>
+### Same-person and same-vehicle association (experimental)
 
 The host may run a deterministic correlation engine over accepted events and maintain
 bounded hypotheses connecting one coarse appearance cohort (for example blue upper
 clothing; additional attributes such as gender only when an accepted closed-list event
 field exists) with one selector bundle containing the same MAC and the same IMSI seen in
-time and space. Keep the original appearance, enrollment and selector observations intact
-and separate; an association references them and carries source lineage.
+time and space, or connecting a vehicle observation with its selector observations. Keep
+the original appearance, vehicle, enrollment and selector observations intact and
+separate; an association references them and carries source lineage. See
+[ADR-0058](ARCHITECTURE.md#adr-0058) for the owner-approved governance exception.
 
 - **Gating** — group MAC and IMSI observations into one selector bundle when they occur
   together within a short time tolerance at the same node or within a small location
@@ -232,8 +237,8 @@ and separate; an association references them and carries source lineage.
   sequentially. Each distinct, independent visit contributes evidence from time
   proximity, spatial separation, appearance agreement, selector completeness, source
   independence and coverage. Copied reports, repeat frames and multiple samples from one
-  visit count once. Consistent independent visits raise the same-person probability over
-  time; contradictory evidence (such as a distant simultaneous sighting or a clear
+  visit count once. Consistent independent visits raise the same-person or same-vehicle
+  probability over time; contradictory evidence (such as a distant simultaneous sighting or a clear
   appearance mismatch) lowers it; missing coverage or location leaves it uncertain and
   widens the stated interval rather than raising it. Cap the probability below certainty
   and show its history, each evidence contribution, sensitivity to the prior or weights,
@@ -241,7 +246,7 @@ and separate; an association references them and carries source lineage.
   fixtures; do not claim real-world accuracy without measurement.
 - **Bounds** — the association is scoped to a review window, never assigns a permanent
   person ID or merges observations transitively into an identity graph, and never states
-  that a MAC+IMSI bundle proves a person's identity or that anyone followed the owner.
+  that a MAC+IMSI bundle proves a person's or vehicle's identity or that anyone followed the owner.
   Keep it distinct from any stalking probability. In a production profile with no
   selectors, report that selector evidence is unavailable; a minimized projection must be
   approved and documented before production uses selector association.
@@ -289,7 +294,7 @@ Keep optional check-ins and trusted-contact sharing disabled until configured by
 |---|---|---|
 | M0 | Authority links, inventory, migration plan, baseline tests and capability matrix | Reproduce existing synthetic path without hardware |
 | M1 | GPS replay, state machine, accepted event import, local rule engine and dashboard timeline | One offline journey, two manual marks, one tracker warning and a reconnect produce one coherent review |
-| M2 | Parallel residential operation, zone episodes, cross-source correlation, bounded same-person association probability and baseline analysis | Home stays active while Pico travels. Repeated frames count once. A macro view extracts a visible pattern over time and a tactical view answers “Was I followed today?” with time, distance and direction evidence where available. A lab MAC+IMSI bundle and blue-clothing appearance show an inspectable probability that improves with independent visits and falls on contradiction |
+| M2 | Parallel residential operation, zone episodes, cross-source correlation, bounded same-person and same-vehicle association probability and baseline analysis | Home stays active while Pico travels. Repeated frames count once. A macro view extracts a visible pattern over time and a tactical view answers “Was I followed today?” with time, distance and direction evidence where available. A lab MAC+IMSI bundle and blue-clothing appearance, or a vehicle observation and its selector, show an inspectable probability that improves with independent visits and falls on contradiction |
 | M3 | Pico summary adapter, quality monitoring and resource controls | Invalid RF samples create diagnostics only. Active SDR service remains uninterrupted |
 | M4 | Evidence buffer, private review, export, expiry and restore | Overlapping marks, power loss, disk pressure, late mark and checksum failure are visible |
 | M5 | Android pairing, offline marks, location fallback and secure sync | An offline phone reconnects once without duplicate incidents |
@@ -302,7 +307,7 @@ Keep optional check-ins and trusted-contact sharing disabled until configured by
 - Reject fresh, nested, legacy and disguised forbidden identifiers at both policy boundaries. Verify consent withdrawal and no sensitive values in error paths.
 - Exercise no fix, stale fixes, impossible jumps, source disagreement, poor accuracy, manual pause, time-zone changes, reboot and out-of-order data.
 - Test a busy street, repeated blue clothing, long single visit, neighboring masked zone, shared transit, nearby-only tracker scan and ordinary RF changes. Assert no identity or following claim.
-- Test the same-person association engine: a blue-clothing appearance matching the same MAC and IMSI in time and space gains probability only with independent consistent visits, loses probability on contradiction, resists duplicate reports and missing coverage, reports incomplete selector bundles and missing GPS, stays below certainty and produces no persistent identity. Verify production reports unavailable selector evidence when identifiers are dropped.
+- Test the same-person and same-vehicle association engine: a blue-clothing appearance matching the same MAC and IMSI in time and space, or a vehicle matching its selector, gains probability only with independent consistent visits, loses probability on contradiction, resists duplicate reports and missing coverage, reports incomplete selector bundles and missing GPS, stays below certainty and produces no persistent identity. Verify production reports unavailable selector evidence when identifiers are dropped.
 - Show repeated observations across time, distance and direction, including different GPS coordinates and missing fixes. Assert that people and selector sightings are labelled as recurring observations, not identities, and that missing coverage or coordinates never invent a distance, direction or all-clear. Test a macro pattern review and a tactical “Was I followed today?” review on the same data.
 - Keep the main-repository analysis and visualization test path synthetic-only: it must pass with no plugin checkout, live receiver, hardware or external network, so censored models can work on it safely. Verify synthetic provenance on every fixture and that host behavior does not depend on uncensored plugin work.
 - Test delayed acknowledgements, duplicate delivery, expired replay, full disk, unavailable encryption, camera obstruction, brownout recovery, concurrent export and deletion, and unauthorized household access.

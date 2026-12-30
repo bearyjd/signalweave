@@ -5,8 +5,9 @@
 ## Assignment for correlation, visualization and optional plugins
 
 SignalWeave is the independent **correlation and visualization** layer for finding
-patterns in people and selectors, serving macro analysts who extract meaning over time
-and tactical analysts who ask “Was I followed today?”. Optional plugins are raw data
+patterns in people and selectors — including bounded, inspectable associations between
+device selectors and person or vehicle observations — serving macro analysts who extract
+meaning over time and tactical analysts who ask “Was I followed today?”. Optional plugins are raw data
 feeds maintained separately in the owner's
 [signalweave-plugin-mobile-bt-tpms](https://git.grepon.cc/barbed2369/signalweave-plugin-mobile-bt-tpms)
 repository on `git.grepon.cc`; the separate video/appearance workflow is another raw
@@ -27,7 +28,13 @@ releases) and are handled by **uncensored models**.
 
 ## Hard rules (do not relax without an ADR and owner approval)
 - **Privacy**: never add code that retains MAC/BSSID/BLE address/IMSI/IMEI/TPMS ID/plate/face data
-  in production profiles, builds identity graphs, or links unknown devices to people or vehicles.
+  in production profiles, builds persistent identity graphs, or claims a selector proves a person's or
+  vehicle's identity. The owner-approved exception in North Star §7 and
+  [ADR-0058](docs/ARCHITECTURE.md#adr-0058) explicitly permits bounded, inspectable associations
+  between accepted selector observations and person or vehicle observations over time and space:
+  report a review-window probability with lineage, uncertainty, gaps and alternatives, without a
+  persistent person/vehicle ID or transitive identity graph. Lab identifier events can support these
+  associations; production profiles drop raw identifiers unless an approved minimized projection exists.
   The identifier check in `packages/event-schema/signalweave_events/privacy.py` is a tested
   invariant (`tests/test_pipeline.py`); extend, do not weaken.
 - **RF acquisition is receive-only.** No decoding third-party communications. ADR-0052 permits

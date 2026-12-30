@@ -30,7 +30,7 @@ Sensors | edge host | LAN | broker | core/DB | API clients | lab.
 | T14 | GPS spoofing | Clock offset recorded | **Open**: no cross-check against NTP |
 | T15 | Stolen device | None in software | **Open**: use disk encryption. A node holds what it has not delivered, and any damaged spool set aside in the last 30 days it ran |
 | T16 | Supply chain | Images pinned by index digest; the image installs Python packages from hash-pinned lists (`--require-hashes`, ADR-0013); CI actions pinned by commit; pip-audit job; model checksum | Partial: no image signing; CI does not build the image with the vision list |
-| T17 | Re-identification from aggregates | No cross-modal joins on unknown subjects | Policy only |
+| T17 | Re-identification from aggregates | Bounded, inspectable review-window association probabilities only (North Star §7, ADR-0058); no persistent person or vehicle ID, transitive identity graph or production raw identifiers | Policy only; lab identifiers or an approved minimized projection |
 | T18 | Secrets disclosure from the deploy directory | 0700 directory, gitignored | Files inside are world-readable; keep `ca.key` offline |
 | T19 | Forged or replayed settings command, or a hijacked admin turning collection on | Admin role only and audited; HMAC per node; node-side check of node, expiry, sequence; closed vocabulary (switch existing adapters, replace zones and lines; no new adapters or sources, masks and profile untouched); off unless the node has its key | A hijacked admin session can still switch provisioned sensors on or off; core holds every node's key, so a compromised core can sign commands; a stolen node password can publish a false "applied" answer for its own node. On a node with prepared choices it can do more: T23, and with `--remote-updates`: T28 |
 | T20 | A node's valid credentials used to disturb another node | Per-node topic ACL (a node publishes and reads only its own topics, checked from outside the server's network by tests/two_host/identity-and-acl.sh); the broker sets client id = username, so no one can take over another node's session (tests/compose_secure_smoke.sh holds a node connected, then connects another valid account with its client id) | An account holds one session, so a stolen password still lets its holder disconnect that one node by connecting as it (the thief can already publish as that node); revoke it |
@@ -58,6 +58,8 @@ each, then a check of those fixes that found 8 more; all fixed with regression t
 
 ## Residual risks
 Physical access, a malicious administrator, and legal exposure (PRIVACY.md).
+Association probabilities (ADR-0058) are estimates: sparse, ambiguous, missing or misattributed
+evidence can mislead. They are bounded review aids, never proof of identity or a stalking probability.
 
 ## Journey review and controls (ADR-0052)
 

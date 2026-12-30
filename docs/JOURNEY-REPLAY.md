@@ -21,7 +21,9 @@ All dates are fixed in UTC. Each trip starts at 14:00 on 29 December 2026.
   citing both reasons, two marks with missing camera evidence and no audio.
 - Both trips return home at 14:20:20 after a sustained stop. Both report two presence
   episodes for enrolled equipment and drain the spool. The control has no safety reports
-  and no review request. No decision attributes a device to a person.
+  and no review request. No decision in this demonstration attributes a device to a person; the separate
+  experimental association rule (North Star §7, ADR-0058) may report a bounded probability without a
+  persistent identity.
 
 ## Portable GPS input
 

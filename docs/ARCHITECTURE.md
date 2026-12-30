@@ -2852,7 +2852,9 @@ and source lineage. It serves **macro** analysts who extract meaning across long
 and sites, and **tactical** analysts who answer questions such as “Was I followed today?”.
 An appearance match is not an identity match. Production profiles retain no raw identifiers,
 so selector recurrence there needs an approved minimized projection; lab identifier events
-remain experimental. No persistent identity graph is built.
+remain experimental. No persistent identity graph is built. ADR-0058 later permits bounded,
+inspectable same-person or same-vehicle association probabilities within a review window
+without relaxing these identifier or identity-graph bounds.
 
 **Consequences.** Correlation algorithms, views and exports belong here; driver, decoding
 and capture work belongs in plugin repositories. Consumers need a compatible host release
@@ -2894,7 +2896,9 @@ identifier values in production.
 
 The pure `signalweave_analytics.fusion` read model keeps appearance, enrolled-reference
 and lab-selector patterns separate, reports source lineage, straight-line distance,
-direction, GPS gaps and ambiguity, and never claims identity. Copies of one report do not
+direction, GPS gaps and ambiguity, and never claims identity. ADR-0058 adds a bounded,
+inspectable association probability over the same accepted events without relaxing the
+no-identity-graph or production identifier rules. Copies of one report do not
 corroborate each other and withdrawal clears linked enrollment history. The generated
 HTML pages are static reviews, not a replacement for interactive dashboard workspaces.
 The CI workflow pins its actions and uses the network only for checkout, setup and artifact
@@ -2904,6 +2908,31 @@ upload. See [Multi-INT fusion](MULTI-INT-FUSION.md).
 models; real capture remains plugin work. Selector recurrence in production needs an
 approved minimized projection. The cost of reversing is low: the review files and CI job
 are additive to the event contract and existing dashboard.
+
+<a id="adr-0058"></a>
+### ADR-0058: Bounded device-to-person and device-to-vehicle association is allowed
+
+2026-12-30. Accepted by the owner in [North Star v1.4](NORTH-STAR.md). Experimental.
+SignalWeave's program purpose includes taking accepted selector observations (such as MAC,
+IMSI, IMEI or TPMS identifiers) and associating them with person or vehicle observations
+over time and space. This owner-approved exception supersedes the older blanket rule in
+`AGENTS.md` against linking unknown devices to people or vehicles. The host may return a
+bounded, inspectable **same-person** or **same-vehicle** association probability within a
+review window, with cited source lineage, sequential evidence, uncertainty, coverage gaps
+and alternative explanations.
+
+The exception does not relax identifier retention or minimization: production profiles
+still retain no raw identifiers; lab identifier events can support the association; a
+production selector association needs an approved minimized projection. Associations
+never assign a persistent person or vehicle ID, merge observations transitively into an
+identity graph, state that a selector proves identity, or turn the result into a stalking
+probability. Original appearance, vehicle and selector observations remain separate, and
+an association record references them.
+
+**Consequences.** Host correlation can now serve the program's core goal directly while
+preserving fail-closed privacy and inspectable evidence. The cost of reversing is low:
+association records are derived read-model output and do not change the event contract
+or production identifier retention.
 
 ## Open questions
 - Zone polygons are in image space; world-space mapping would be needed for speed or distance.

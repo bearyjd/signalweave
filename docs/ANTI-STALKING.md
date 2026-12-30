@@ -23,7 +23,9 @@ It may still be telling somebody where it is, and so where you are.
 ## What it does not do
 
 - It does not say who is following you.
-- It does not recognise a phone, a car or a tracker that you did not register, however often it has been near.
+- It does not recognise a phone, a car or a tracker that you did not register, however often it has been near. A bounded,
+  inspectable review-window association probability from accepted selector observations is a separate experimental
+  correlation rule ([North Star §7](NORTH-STAR.md#same-person-association-experimental), [ADR-0058](ARCHITECTURE.md#adr-0058)), not a persistent identity.
 - It does not decide that anything is "following" you or "does not belong".
 - It does not keep or send the identifiers of devices that are not registered as yours, and builds no history of any
   one of them. If you turn it on, it records when there were some, and how many. It takes no identifiers from another tool: known identifier fields, MAC addresses written with colons or
@@ -34,6 +36,11 @@ It may still be telling somebody where it is, and so where you are.
 One thing does look at other devices: the sensor for your own devices reads the list of addresses on your local
 network, compares each with your registered ones by a keyed hash, and discards the rest at once. If you turn it on, it keeps how
 many there were.
+
+The experimental association rule may link accepted selector observations with a person or vehicle
+within a review window, but creates no persistent identity or identity graph and remains lab-first in
+production profiles that retain no raw identifiers. It never states that a selector proves identity or
+that anyone followed you.
 
 The reason for these limits: a system that can follow other people's devices for a person who is followed can follow
 anybody who passes by. The rules are in [AGENTS.md](../AGENTS.md) and [PRIVACY.md](PRIVACY.md).

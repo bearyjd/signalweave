@@ -8,7 +8,11 @@ repository. Plugin repositories do the heavy lifting (receivers, hardware I/O, d
 capture parsing and releases) and are handled by uncensored models. The SignalWeave host on
 GitHub consumes their accepted events for correlation and visualization, works from
 synthetic fixtures and works independently of plugin releases, keeping host analysis
-friendly to censored models. See [integration and ownership](CORRELATION-BOUNDARY.md).
+friendly to censored models. Host analysis can present recurring observations and, under
+[North Star §7](NORTH-STAR.md#same-person-association-experimental) and
+[ADR-0058](ARCHITECTURE.md#adr-0058), bounded review-window same-person or same-vehicle
+association probabilities from accepted selector and person/vehicle observations without a
+persistent identity or identity graph. See [integration and ownership](CORRELATION-BOUNDARY.md).
 
 ## Contract
 
@@ -39,7 +43,8 @@ Rules for adapter authors:
 2. Emit only schema-valid events; set `timestamp_uncertainty_ms` honestly.
 3. No identifiers in production event types. Identifier-class events are for the lab profile (production drops them). `wireless.identifier_observed`
    needs `kind` and its matching identifier key (`mac`, `imsi`, `imei` or `tpms_id`) in normalized form; set `provenance.synthetic=true`
-   for simulated values and `false` for real captures.
+   for simulated values and `false` for real captures. Lab identifier events can support the bounded same-person or same-vehicle
+   association probability (North Star §7, ADR-0058).
 4. RF adapters are **receive-only** and publish aggregates, not IQ, by default.
 5. Declare capabilities truthfully (`requires_hardware`).
 6. `settings_id` returns `signalweave_sdk.fingerprint({...})`, a hash and never a setting. Leave out what names one

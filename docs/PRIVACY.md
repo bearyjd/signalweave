@@ -19,6 +19,7 @@ before the capability is enabled.
 | Whether the node moves (only with `motion = true` on its GPS, off by default, experimental, ADR-0046) | Other radio settings on the road; readings from there kept apart | sensitive: it says when somebody travelled | as the GPS events and radio readings it is in | No position or speed is sent for it. Viewers are not told it in event lists, but they can infer it: from the band names of the `mobile` settings, and from how often radio readings arrive. |
 | Enrolled device presence (label, home/away) | Household presence | sensitive | 7d, erased on withdrawal | Only enrolled devices; consent recorded. Your own equipment (`--own-equipment`: router, printer, server) is recognised and never reported. |
 | Enrollment file (label, keyed hash, consent note, own-equipment mark) | Matching | sensitive | until withdrawn | The hash key sits in the same file: anyone who can read it can test guesses. |
+| Bounded selector-to-person/vehicle association (experimental, ADR-0058) | Review-window same-person or same-vehicle estimate with lineage, evidence, gaps and alternatives | sensitive | derived from accepted events; scoped to its review window; no separate persistent store | Associations reference original observations and assign no persistent ID; no identity graph. Lab identifier events support MAC+IMSI association; production without raw identifiers reports selector evidence unavailable unless an approved minimized projection exists. |
 | Detection sidecar (optional, beside the preview frame): boxes of the latest detections with a class, and coarse start/stop/stand-still counts on a 16x12 grid (experimental) | Zone editor overlay and suggested zones | sensitive | overwritten with each frame, removed when the camera closes; counts only in the adapter's memory, 72 h | Operators only, through the guarded preview route; boxes touching a mask or a masked zone are left out, and cells they touch count nothing; a camera not told which zones are masked (isolated) writes no box and no count; no id, image or path (ADR-0021). |
 | Checksums of the last 64 different pictures of a camera, one looked at a second (optional, `view_checks = ["frozen"]`, off by default, experimental) | Notice that a camera keeps sending the same picture | operational | in the camera process's memory only; gone when the camera is switched off or the node stops | Made with masks and masked zones blacked out, so nothing that happens there changes the answer. No picture is kept for it. Never sent, logged or written: the node reports only the fault `PictureFrozen` (ADR-0032). |
 | A coarse outline of what a camera sees: how strong the edges are in each of 160x90 cells, averaged over ten minutes; the same being summed for the present minute; the mean brightness (optional, `view_checks` with `"blocked"` or `"moved"`, off by default, experimental) | Notice that a camera was covered or moved | sensitive | in the camera process's memory only; gone when the camera is switched off or the node stops, and learned again after that | It is no picture, but it would show where a house, a door or a parked car stands. A person or a plate that passes fades in it, and at 160x90 none could be recognised. Masks and masked zones, with a border, are not in it. Never sent, logged or written (ADR-0035). |
@@ -195,13 +196,18 @@ was computed from. It is not exported: the events are.
 ## Prohibited by design
 Persistent identities for unknown people, vehicles or devices; identity graphs; communication
 payloads; subscriber or equipment identifiers in production; transmission by the acquisition service; automatic biometric
-identification of unknown visitors.
+identification of unknown visitors. Bounded, inspectable same-person or same-vehicle association
+probabilities within a review window are allowed under [North Star §7](NORTH-STAR.md#same-person-association-experimental)
+and [ADR-0058](ARCHITECTURE.md#adr-0058); they assign no persistent ID and build no identity graph.
 
 ## Lab
 Synthetic fixtures (non-assignable ranges), consent records with purpose and expiry, withdrawal
 deletes observations. The lab profile also accepts registered identifier events (`wireless.identifier_observed`, experimental,
 from optional plugins); real captures are marked `provenance.synthetic=false`, checked against the allowlist and kept as
-`ephemeral` (1 day). Production still drops every identifier event. **Facial and plate recognition experiments are not built**:
+`ephemeral` (1 day). Production still drops every identifier event; without an approved minimized
+projection, production reports selector evidence unavailable for the bounded association
+([North Star §7](NORTH-STAR.md#same-person-association-experimental), [ADR-0058](ARCHITECTURE.md#adr-0058)).
+**Facial and plate recognition experiments are not built**:
 they await legal review (item 3) and an explicit decision.
 
 ## Legal questions requiring independent verification (**LEGAL-VERIFY**)

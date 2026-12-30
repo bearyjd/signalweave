@@ -12,8 +12,10 @@ for measurements and [the operator handbook](OPERATOR-HANDBOOK.md) for operating
 - Run automated tests first. Arrange supervised physical tests separately. Keep the existing node running
   throughout development. Use a separate release, service, spool, TLS broker, credentials and storage for trials.
 - Start with labelled synthetic sensors. Real inputs require an explicit local choice. No raw radio samples,
-  third-party payload decoding, saved camera frames, identifying datasets or links between unknown devices
-  and people. Preserve masking, consent, withdrawal, deletion, audit and restart protections.
+  third-party payload decoding, saved camera frames or identifying datasets. Preserve masking, consent,
+  withdrawal, deletion, audit and restart protections. Bounded, inspectable selector-to-person or
+  selector-to-vehicle associations are allowed under North Star §7 and ADR-0058; they create no persistent
+  identity or identity graph.
 - Keep alerts in the authenticated dashboard. Provide configurable local rules, quiet hours, grouping,
   cooldowns, clear and maintenance behavior. No cloud delivery. (Since 2026-12-23 delivery on the site's own network is
   approved and built, off by default: [guide](ALERTS.md).) LAN discovery is opt-in and cannot grant trust.

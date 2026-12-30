@@ -88,10 +88,15 @@ zone within 60 s) are flagged as possibly one visit. Missing location or directi
 reported plainly rather than filled in. Distances are great-circle separation between the
 nearest recorded GPS fixes, not a route or anyone else's location.
 
-The model never presents an appearance or selector match as an identity match, never
-links an unknown wireless identifier to a person or vehicle, and never gives an all-clear
-when observations or coverage are missing. Production profiles retain no raw identifiers,
-so selector recurrence there requires an approved minimized projection.
+The model never presents an appearance or selector match as proof of identity and never
+gives an all-clear when observations or coverage are missing. The bounded, experimental
+same-person or same-vehicle association probability engine ([North Star §7](NORTH-STAR.md#same-person-association-experimental),
+[ADR-0058](ARCHITECTURE.md#adr-0058)) may link accepted selector observations with
+person or vehicle observations within a review window, with source lineage, evidence,
+uncertainty and alternative explanations, but without a persistent ID or identity graph.
+The fusion read model does not yet compute that association. Production profiles retain
+no raw identifiers, so selector recurrence or association there requires an approved
+minimized projection.
 
 ## What the synthetic review shows
 

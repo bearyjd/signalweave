@@ -35,10 +35,14 @@ a new event type or metadata key waits for a compatible host release first.
   and provenance. Correlation reads accepted data.
 - The host stitches accepted observations into inspectable **“seen again”** patterns
   over time, distance and direction, including different GPS coordinates. Person or
-  appearance observations and selector observations stay distinct. A pattern is an
-  observation to review, not proof of identity, a persistent track or an identity graph.
-  Production profiles retain no raw identifiers, so selector recurrence there requires
-  an approved minimized projection; identifier events are lab/experimental.
+  appearance observations and selector observations stay distinct as source records,
+  while an association record may link them under [North Star §7](NORTH-STAR.md#same-person-association-experimental)
+  and [ADR-0058](ARCHITECTURE.md#adr-0058) with a bounded, review-window same-person or
+  same-vehicle probability, evidence, uncertainty and alternative explanations. A pattern
+  or association is an observation to review, not proof of identity, a persistent track
+  or an identity graph. Production profiles retain no raw identifiers, so selector
+  recurrence or association there requires an approved minimized projection; identifier
+  events are lab/experimental.
 - **Macro analysts** review longer histories and sites to extract meaning from patterns.
   **Tactical analysts** review one journey, day or recent window to answer a question such
   as **“Was I followed today?”**. Both views cite accepted events, coverage, uncertainty
