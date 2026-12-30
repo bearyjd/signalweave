@@ -288,6 +288,27 @@
       <p class="muted">Visits for <span id="reportof">the whole site</span> and for each zone. Each line has its own rows, with its passages in the last six columns. An empty number means not known, not 0. Weeks run from Monday to Sunday and are always whole. Experimental.</p></div>
   </section>
 
+  <section data-tab="Patterns" hidden>
+    <form class="card ownstate row" id="patternsform" autocomplete="off">
+      <label>From <input name="start" type="date" required></label>
+      <label>Through <input name="end" type="date" required></label>
+      <label>Node <input name="site" placeholder="All nodes"></label>
+      <label>Group by <select name="group"><option value="day">Day</option><option value="week">Week</option><option value="node">Node</option></select></label>
+      <label>Show <select name="category"><option value="all">All patterns</option><option value="appearance">Appearance</option><option value="selector">Selector</option><option value="enrolled">Enrolled</option></select></label>
+      <button>Compare</button>
+    </form>
+    <div id="patternsout" class="fusion" aria-live="polite"></div>
+  </section>
+  <section data-tab="Tactical" hidden>
+    <form class="card ownstate row" id="tacticalform" autocomplete="off">
+      <label>Day <input name="end" type="date" required></label>
+      <label>Window <select name="hours"><option value="">Selected day</option><option value="1">Last hour</option><option value="6">Last 6 hours</option><option value="24">Last 24 hours</option></select></label>
+      <label>Node <input name="site" placeholder="All nodes"></label>
+      <button>Review</button>
+    </form>
+    <div id="tacticalout" class="fusion" aria-live="polite"></div>
+  </section>
+
   <section data-tab="History" hidden>
     <form id="histform" class="card ownstate row" autocomplete="off">
       <button id="histprev" type="button" class="quiet">Previous day</button>

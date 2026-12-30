@@ -764,3 +764,54 @@ def test_clothing_export_identifies_filters(tmp_path):
     assert json.loads(rows[0])["metadata"]["filters"]["upper_color"] == "blue"
     persons = [json.loads(row) for row in rows if json.loads(row)["event_type"] == "vision.person.entered"]
     assert [e["metadata"]["upper_color"] for e in persons] == ["blue"]
+
+
+def test_synthetic_fusion_reviews(tmp_path):
+    from signalweave_sim.multi_int import RAW_IDENTIFIER_VALUES, review_start, seed_review
+
+    db = str(tmp_path / "fusion.db")
+    core = CoreService(db, profile="lab")
+    at = review_start(datetime.now(UTC))
+    seed_review(core, at)
+    store(core, ev(at, synthetic=False, node="real-only"))
+    core.close()
+    paths = ["/api/fusion/" + suffix for suffix in ("macro", "macro/export", "tactical")]
+    for role in ("viewer", "operator"):
+        with client(db, tmp_path, role) as c:
+            for path in paths:
+                assert c.get(path, params={"day": "2026-12-30"}).status_code == 403
+    with client(db, tmp_path, "admin") as c:
+        for path in paths:
+            result = c.get(path, params={"day": at.date(), "group": "node"})
+            assert result.status_code == 200, result.text[:200]
+            assert "real-only" not in result.text
+            assert not any(v in result.text for v in RAW_IDENTIFIER_VALUES)
+        assert result.json()["associations"]["estimates"] == []
+        assert c.get(paths[0] + "?since=2026-01-01T00:00:00Z&until=2026-12-31T00:00:00Z").status_code == 422
+        data = c.get(paths[1] + f"?day={at.date()}&fmt=json&node=mobile-01").json()
+        assert data["current"]["gaps"] == 1 and data["previous"]["patterns"] == 1
+        assert "patterns" not in data and "associations" not in data
+
+
+def test_lab_review_excludes_expired_and_raw_values(tmp_path):
+    from signalweave_sim.multi_int import RAW_IDENTIFIER_VALUES, review_start, seed_review
+
+    db = str(tmp_path / "events.db")
+    at = review_start(datetime.now(UTC))
+    core = CoreService(db, profile="lab")
+    seed_review(core, at)
+    sample = next(e for e in core.events() if e["event_type"] == "wireless.identifier_observed")
+    old = at - timedelta(days=2)
+    store(core, dict(sample, event_id="expired-selector", timestamp=format_ts(old)))
+    core.close()
+    auth = str(tmp_path / "auth.db")
+    AuthStore(auth).set_user("admin", PW, "admin")
+    app = create_app(db, auth, profile="lab", secure_cookie=False)
+    with TestClient(app, base_url="http://localhost") as c:
+        assert c.post("/api/login", json={"username": "admin", "password": PW}, headers=H).status_code == 200
+        for path in ("tactical", "macro"):
+            result = c.get("/api/fusion/" + path, params={"day": at.date()})
+            assert len(result.json()["associations"]["estimates"]) == 2
+            assert not any(v in result.text for v in RAW_IDENTIFIER_VALUES)
+        data = c.get("/api/fusion/tactical", params={"day": old.date()}).json()
+        assert data["macro"]["selector_observations"] == 0

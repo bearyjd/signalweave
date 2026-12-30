@@ -1902,13 +1902,153 @@ async function saveJourney(action, revision) {
 }
 $("#journeyimport").onclick = () => saveJourney("import");
 
-const TABS = { Overview: overview, Journey: currentJourney, Activity: activity, History: eventHistory, Timeline: () => Promise.all([periodTimeline(), unrecognizedSeen()]), Radio: radio, Admin: admin };
+// Both workspaces query the same synthetic history. Keep review details out of addresses and storage.
+const macroForm = $("#patternsform"), tacticalForm = $("#tacticalform");
+let reviewGeneration = 0;
+function clearReviews() {
+  reviewGeneration++;
+  macroForm.reset(); tacticalForm.reset();
+  $("#patternsout").replaceChildren(); $("#tacticalout").replaceChildren();
+}
+function reviewCard(parent, heading) {
+  const card = el("article", null, "card");
+  card.append(el("h2", heading)); parent.append(card);
+  return card;
+}
+function evidence(card, title, lines) {
+  const details = el("details");
+  details.append(el("summary", title));
+  for (const line of lines) details.append(el("p", line));
+  card.append(details);
+}
+function reviewAssociations(parent, data) {
+  const card = reviewCard(parent, data.status);
+  if (!data.estimates.length && !data.incomplete.length) {
+    card.append(el("p", "No association estimate is available for this window.")); return;
+  }
+  const pct = x => (100 * x).toFixed(1) + "%";
+  card.append(el("p", data.limitations + " These estimates cannot establish identity or intent."));
+  for (const a of data.estimates) {
+    evidence(card, a.cohort + " · same " + a.kind + " estimate " + pct(a.probability), [
+      a.selectors.join(" + ") + " · prior " + pct(a.prior) + " · uncertainty range " + a.uncertainty_range.map(pct).join(" – "),
+      "With 1% and 10% priors: " + a.sensitivity.map(pct).join(" and "),
+      ...a.history.map(h => h.timestamp + " · " + h.reason + " · log odds change " + h.log_odds_delta +
+        " → " + pct(h.probability) + " · lag " + h.lag_s + " s · direction " + (h.direction || "unknown") +
+        " · separation (m) " + (h.distance_m ?? "unknown") + " · GPS age (s) " + h.fixes.map(f => f?.age_s ?? "unknown").join(", ") +
+        " · sources " + h.sources.map(s => s.sensor_id + " / " + s.event_id).join(", "))
+    ]);
+  }
+  for (const row of data.incomplete) card.append(el("p", row.timestamp + " · " + row.reason + " · " + (row.kinds || []).join(", ")));
+}
+function reviewPatterns(parent, data) {
+  const card = reviewCard(parent, "Recurring observations");
+  if (!data.patterns.length) card.append(el("p", "No recurrence in this selection."));
+  for (const p of data.patterns) {
+    evidence(card, p.label + " · " + p.observation_count + " observations", [p.claim,
+      ...p.observations.map((o, i) => {
+        const link = p.links[i - 1];
+        return o.timestamp + " · " + o.node_id + " · " + (o.zone || "zone unknown") +
+          (link ? " · " + link.seconds + " s later · " + (link.distance_m == null ? "distance unavailable" : link.distance_m + " m") +
+            " · " + (link.direction || "direction unavailable") + (link.ambiguous ? " · possibly one visit" : "") : "") +
+          " · " + o.event_ids.join(", ");
+      })]);
+  }
+}
+function comparePatterns(parent, data, params) {
+  const card = reviewCard(parent, "Patterns · synthetic data");
+  card.append(el("p", data.since + " to " + data.until + " · grouped in " + data.timezone + " · " +
+    (data.node || "all nodes") + " · " + data.category, "muted"));
+  const summary = r => r.patterns + " patterns · " + r.gps_node_hours + " GPS node-hours · " + r.gaps + " gaps" +
+    (r.person_episodes == null ? "" : " · " + r.person_episodes + " person episodes (" + (r.person_episodes_per_hour ?? "unavailable") + " per hour)") +
+    (r.selector_observations == null ? "" : " · " + r.selector_observations + " selectors (" + (r.selector_observations_per_hour ?? "unavailable") + " per hour)");
+  card.append(el("p", "Selected · " + summary(data.current)), el("p", "Previous equal period · " + summary(data.previous), "muted"));
+  if (!data.groups.length) card.append(el("p", "No synthetic events. Try a different period or node."));
+  const max = Math.max(1, ...data.groups.map(g => g.patterns));
+  for (const g of data.groups) {
+    const row = el("div", null, "trend"), bar = el("meter");
+    bar.max = max; bar.value = g.patterns; bar.setAttribute("aria-label", g.bucket + " patterns");
+    row.append(el("strong", g.bucket), bar, el("span", summary(g))); card.append(row);
+  }
+  card.append(el("p", "Each group counts its own recurrences. Rates use GPS coverage. Empty periods may have no coverage.", "muted"));
+  for (const fmt of ["csv", "json"]) {
+    const link = el("a", "Export " + fmt.toUpperCase());
+    link.href = "/api/fusion/macro/export?" + params + "&fmt=" + fmt;
+    card.append(link, document.createTextNode("   "));
+  }
+  const b = el("button", "Review last selected day", "quiet");
+  b.onclick = () => {
+    tacticalForm.end.value = dayIn(Date.parse(data.until) - 1, shownZone());
+    tacticalForm.hours.value = ""; tacticalForm.site.value = data.node || ""; go("Tactical");
+  };
+  card.append(b);
+}
+function tacticalFindings(parent, data, day, site) {
+  const t = data.tactical, card = reviewCard(parent, t.question + " · synthetic review");
+  card.append(el("p", t.answer));
+  for (const finding of t.findings) evidence(card, finding.text, [finding.uncertainty, finding.citations.join(", ")]);
+  card.append(el("h3", "Other explanations"), el("p", t.alternative_explanations.join(" · ")), el("p", t.uncertainty.join(" ")));
+  const timeline = data.patterns.flatMap(p => p.observations.map(o => ({
+    at: o.timestamp, label: p.label, node: o.node_id, ids: o.event_ids
+  })));
+  for (const g of data.coverage.gaps) timeline.push({at: g.start, node: g.node_id,
+    label: "GPS gap through " + g.end, ids: g.event_ids});
+  for (const a of data.associations.estimates) {
+    for (const h of a.history) timeline.push({at: h.timestamp, node: h.sources[0].node_id,
+      label: a.cohort + " · " + h.reason, ids: h.sources.map(s => s.event_id)});
+  }
+  if (timeline.length) {
+    timeline.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    evidence(card, "Evidence timeline · UTC", timeline.map(item =>
+      item.at + " · " + item.node + " · " + item.label + " · " + item.ids.join(", ")));
+  }
+  const b = el("button", "Compare the last seven days");
+  b.onclick = () => {
+    macroForm.end.value = day; macroForm.start.value = addDays(day, -6);
+    macroForm.site.value = site; macroForm.category.value = "all"; go("Patterns");
+  };
+  card.append(b);
+}
+async function reviewWindow(macro) {
+  const gen = ++reviewGeneration, form = macro ? macroForm : tacticalForm;
+  const out = macro ? $("#patternsout") : $("#tacticalout"), zone = shownZone(), today = dayIn(serverNow(), zone);
+  if (!form.end.value) form.end.value = today;
+  if (macro && !form.start.value) form.start.value = addDays(form.end.value, -6);
+  const site = form.site.value.trim(), day = form.end.value, params = new URLSearchParams({tz: zone});
+  if (site) params.set("node", site);
+  if (macro) {
+    params.set("category", form.category.value); params.set("group", form.group.value);
+    const dates = await api("/api/range?" + new URLSearchParams({tz: zone, since: form.start.value, until: addDays(day, 1)}));
+    params.set("since", dates.since); params.set("until", dates.until);
+  } else if (form.hours.value) {
+    const now = serverNow();
+    params.set("since", new Date(now - Number(form.hours.value) * 3600000).toISOString());
+    params.set("until", new Date(now).toISOString());
+  } else params.set("day", day);
+  if (gen !== reviewGeneration) return;
+  const data = await api("/api/fusion/" + (macro ? "macro" : "tactical") + "?" + params);
+  if (gen !== reviewGeneration) return;
+  out.replaceChildren();
+  if (macro) comparePatterns(out, data, params);
+  else tacticalFindings(out, data, form.hours.value ? today : day, site);
+  const coverage = reviewCard(out, "GPS coverage");
+  coverage.append(el("p", data.coverage.covered_node_hours + " node-hours · " + data.coverage.gaps.length + " gaps · " + data.coverage.changes.length + " changes"));
+  if (!data.coverage.covered_node_hours) coverage.append(el("p", "No measured coverage. Observations may be missing."));
+  if (data.coverage.changes.length) evidence(coverage, "Coverage changes",
+    data.coverage.changes.map(c => c.at + " · " + c.node_id + " · " + c.state.replaceAll("_", " ")));
+  for (const g of data.coverage.gaps) coverage.append(el("p", g.node_id + " · " + g.start + " – " + g.end + " · " + g.reason));
+  reviewPatterns(out, data);
+  if (data.category !== "enrolled") reviewAssociations(out, data.associations);
+}
+macroForm.onsubmit = e => { e.preventDefault(); load("Patterns"); };
+tacticalForm.onsubmit = e => { e.preventDefault(); load("Tactical"); };
+
+const TABS = { Overview: overview, Journey: currentJourney, Activity: activity, History: eventHistory, Patterns: () => reviewWindow(true), Tactical: () => reviewWindow(false), Timeline: () => Promise.all([periodTimeline(), unrecognizedSeen()]), Radio: radio, Admin: admin };
 // Overview shows what is happening now; Activity and Radio show hourly and daily quantities, a minute is enough. A list
 // being read (History) and forms being filled in (Admin) are not replaced under the reader: they have a button.
 const REFRESH_MS = { Journey: 10000, Overview: 10000, Activity: 60000, Timeline: 60000, Radio: 60000 };
 
 // Admin holds nothing a viewer may see or do, so a viewer has no such view.
-const views = () => Object.keys(TABS).filter((v) => v === "Journey" ? !!me.journey : (me.places ? ["Overview", "Activity", "History"].includes(v) : (v !== "Admin" && v !== "Timeline") || me.role !== "viewer"));
+const views = () => Object.keys(TABS).filter((v) => ["Patterns", "Tactical"].includes(v) ? me.role === "admin" : v === "Journey" ? !!me.journey : (me.places ? ["Overview", "Activity", "History"].includes(v) : (v !== "Admin" && v !== "Timeline") || me.role !== "viewer"));
 
 // ---- how current a view is ---------------------------------------------------------------------------------------
 // Each view keeps the time of its last good load. A failed one says so, with that time and a retry, and what the view
@@ -2165,6 +2305,7 @@ function forget(keepAddress) {
   document.querySelectorAll("#sweepcard, #presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, #maintenancetools, #forgottenbox, #linestodaycard, #linescard, .admin").forEach((n) => (n.hidden = true));
   $("#chain").className = "";
   mapDrawn = null;
+  clearReviews();
   resetAudit();
   $("#auditraw").checked = false; $("#audit").classList.remove("raw");
   attentionShown = null;

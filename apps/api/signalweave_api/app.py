@@ -3,8 +3,10 @@ X-SignalWeave header (which a cross-site page cannot send) and an adequate role.
 from __future__ import annotations
 
 import asyncio
+import csv
 import hashlib
 import hmac
+import io
 import json
 import logging
 import os
@@ -49,6 +51,7 @@ from signalweave_analytics import (
     zone_counts,
 )
 from signalweave_analytics.digest import hour_floor
+from signalweave_analytics.fusion import correlate
 from signalweave_analytics.progress import DETECTOR_ASK, DETECTOR_COMMAND
 from signalweave_core import (
     CoreService,
@@ -94,7 +97,7 @@ from signalweave_core.walktest import WALK_SECONDS, WalkTests
 from signalweave_core.workfiles import WorkFolder
 from signalweave_events import format_ts, parse_ts
 from signalweave_events.commands import ABSENT, SAME_NAME, starts_real, validate_settings
-from signalweave_events.privacy import COLORS, EVENT_TYPES, NAME, redact
+from signalweave_events.privacy import COLORS, EVENT_TYPES, NAME, permitted, redact
 from signalweave_events.regions import COUNTRIES
 from signalweave_events.zone_presets import ZONE_PRESETS
 from starlette.datastructures import Headers, MutableHeaders
@@ -105,7 +108,7 @@ from . import tokens as tokens_module
 from .accounts import Accounts
 from .auth import CODE_ASKED, EVERYWHERE, NEW_PASSWORD_ASKED, ROLES, SESSION_S, AuthStore, password_trouble
 from .cursors import BadCursor, Cursors
-from .exporting import FORMATS, ClosingFile, ClosingStream, as_csv, coverage_rows, jsonl, report_csv
+from .exporting import FORMATS, ClosingFile, ClosingStream, as_csv, cell, coverage_rows, jsonl, report_csv
 from .places import Limits, NotShown, Place
 from .secondstep import SecondStep, Wrong, is_app_code
 from .tokens import DAYS as TOKEN_DAYS
@@ -1068,6 +1071,109 @@ def create_app(db_path: str, auth_path: str, *, profile: str = "production", sec
             raise HTTPException(422, "unknown clothing color")
         return history.Selection(when[0], when[1], type or None, node or None, sensor or None, zone_name or None,
                                  SOURCES[source], upper_color=upper_color, lower_color=lower_color, **allowed(c, who))
+
+    def fusion_window(who=Depends(admin), when=Depends(period), node: Text = None, c: CoreService = Depends(core)):
+        start, end, tzinfo = when
+        span = parse_ts(end) - parse_ts(start)
+        if not timedelta(0) < span <= timedelta(days=31, hours=1):
+            raise HTTPException(422, "Choose a window of up to 31 days.")
+
+        at = reference(c)
+        cutoffs = {category: at - timedelta(days=days) for category, days in c.retention.days.items()}
+
+        def read(left, right):
+            sel = history.Selection(left, right, synthetic=True, node=node or None)
+            events = []
+            try:
+                for batch in history.batches(c, sel):
+                    for event in batch:
+                        if event.get("provenance", {}).get("synthetic") is not True:
+                            continue
+                        if parse_ts(event["timestamp"]) < cutoffs[event["retention_category"]]:
+                            continue
+                        # Recheck old lab rows against today's contract before analysis.
+                        policy = profile if event["event_type"] == "wireless.identifier_observed" else "production"
+                        if permitted(event, policy) is not None:
+                            continue
+                        events.append(event)
+                    if len(events) > 5000:
+                        raise HTTPException(413, "Too many events. Choose a shorter period or one node.")
+            except history.EventsDeleted:
+                raise HTTPException(409, "History changed. Reload this review.") from None
+            return events
+
+        return start, end, tzinfo, read
+
+    def dashboard_review(events):
+        model = correlate(events)
+        # The dashboard needs citations and kinds only. Raw values stay out of its responses.
+        for pattern in model["patterns"]:
+            if pattern["kind"] == "selector":
+                pattern["key"].pop("value", None)
+                for observation in pattern["observations"]:
+                    observation["selector"].pop("value", None)
+        return model
+
+    @app.get("/api/fusion/tactical")
+    def tactical(window=Depends(fusion_window)):
+        start, end, _, read = window
+        if parse_ts(end) - parse_ts(start) > timedelta(hours=25):
+            raise HTTPException(422, "Choose one day or a shorter period.")
+        return dashboard_review(read(start, end))
+
+    def macro_review(group: str = Query("day", pattern="^(day|week|node)$"),
+                     category: str = Query("all", pattern="^(all|appearance|selector|enrolled)$"),
+                     node: Text = None, window=Depends(fusion_window)):
+        start, end, tzinfo, read = window
+        try:
+            before = format_ts(parse_ts(start) - (parse_ts(end) - parse_ts(start)))
+        except OverflowError:
+            raise HTTPException(422, "No preceding period available.") from None
+        events = read(start, end)
+        model = dashboard_review(events)
+        earlier = correlate(read(before, start))
+        buckets = {}
+        for event in events:
+            day = parse_ts(event["timestamp"]).astimezone(tzinfo).date()
+            key = event["node_id"] if group == "node" else (
+                day if group == "day" else day - timedelta(days=day.weekday())).isoformat()
+            buckets.setdefault(key, []).append(event)
+
+        def metrics(report):
+            macro = report["macro"]
+            counts = macro["patterns_by_kind"]
+            row = {"patterns": sum(counts.values()) if category == "all" else counts[category],
+                   "gps_node_hours": macro["covered_node_hours"], "gaps": len(macro["coverage_gaps"])}
+            for kind, field in (("appearance", "person_episodes"), ("selector", "selector_observations")):
+                if category in ("all", kind):
+                    row[field] = macro[field]
+                    row[field + "_per_hour"] = macro["rates_per_covered_hour"][field]
+            return row
+
+        return {"synthetic": True, "since": start, "until": end, "timezone": str(tzinfo), "group": group,
+                "category": category, "node": node, "previous_since": before,
+                "current": metrics(model), "previous": metrics(earlier),
+                "groups": [{"bucket": key, **metrics(correlate(rows))} for key, rows in sorted(buckets.items())],
+                "patterns": [p for p in model["patterns"] if category in ("all", p["kind"])],
+                "associations": model["associations"], "coverage": model["coverage"]}
+
+    @app.get("/api/fusion/macro")
+    def macro(report=Depends(macro_review)):
+        return report
+
+    @app.get("/api/fusion/macro/export")
+    def export_macro(fmt: str = Query("csv", pattern="^(csv|json)$"), report=Depends(macro_review)):
+        summary = {k: v for k, v in report.items() if k not in ("patterns", "associations", "coverage")}
+        headers = {"Content-Disposition": f'attachment; filename="synthetic-patterns.{fmt}"'}
+        if fmt == "json":
+            return JSONResponse(summary, headers=headers)
+        out = io.StringIO()
+        writer = csv.writer(out)
+        filters = {k: v for k, v in summary.items() if k not in ("current", "previous", "groups")}
+        writer.writerow([*filters, "bucket", *summary["current"]])
+        for row in [{"bucket": k, **summary[k]} for k in ("current", "previous")] + summary["groups"]:
+            writer.writerow([cell(v) for v in (*filters.values(), *row.values())])
+        return Response(out.getvalue(), media_type="text/csv", headers=headers)
 
     @app.get("/api/range")
     def day_range(since: Day = None, until: Day = None, tz_override: str | None = Query(None, alias="tz"),
