@@ -285,3 +285,27 @@ def test_workflow_is_pinned_and_uses_synthetic_data_only():
         if "uses:" in line:
             ref = line.split("uses:", 1)[1].split("#", 1)[0].strip()
             assert ref.startswith("./") or len(ref.rsplit("@", 1)[-1]) == 40
+
+
+def test_wireless_v1_contract():
+    from signalweave_events import validate_event
+    from signalweave_events.privacy import WIRELESS_KINDS, permitted
+
+    samples = {e["metadata"]["kind"]: e for e in run_multi_int().events
+               if e["event_type"] == "wireless.identifier_observed"}
+    assert samples.keys() == WIRELESS_KINDS
+    for kind, event in samples.items():
+        key = "mac" if kind.endswith("_mac") else kind
+        for optional in ({}, {"rssi_dbm": -70}):
+            meta = {"kind": kind, key: SELECTOR_KINDS[kind], **optional}
+            sample = dict(event, metadata=meta)
+            assert not validate_event(sample)
+            assert permitted(sample, "lab") is None
+            assert permitted(sample, "production") == "identifier_blocked"
+            assert permitted(dict(sample, privacy_class="public"), "production") == "identifier_blocked"
+            assert validate_event(dict(sample, provenance={}))
+            assert permitted(dict(sample, stage="derived"), "lab") == "identifier_blocked"
+            assert permitted(dict(sample, retention_category="standard"), "lab") == "identifier_blocked"
+            for bad in ({"kind": kind}, {**meta, key: "invalid"}, {**meta, "kind": "unsupported"},
+                        {**meta, "rssi_dbm": "weak"}, {**meta, "imei" if key != "imei" else "mac": "extra"}):
+                assert permitted(dict(sample, metadata=bad), "lab") == "unregistered_metadata"

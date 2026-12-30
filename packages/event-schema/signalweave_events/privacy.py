@@ -240,7 +240,8 @@ def _line_ok(event: dict[str, Any]) -> bool:
 def _wireless_ok(event: dict[str, Any]) -> bool:
     """`kind` chooses exactly one identifier key; the other identifier keys are refused."""
     metadata = event.get("metadata", {})
-    key = _WIRELESS_KEY.get(metadata.get("kind"))
+    kind = metadata.get("kind")
+    key = _WIRELESS_KEY.get(kind) if isinstance(kind, str) else None
     return bool(key) and metadata.get(key) is not None and set(metadata) <= {"kind", key, "rssi_dbm"}
 
 
@@ -272,14 +273,21 @@ def violation(event: dict[str, Any]) -> str | None:
         # generated hex ids can contain long digit runs
         if IDENTIFIER_RE.search(item) and not GENERATED_ID_RE.fullmatch(item):
             return "identifier_blocked"
-    if event.get("privacy_class") == "identifier":
+    if event.get("privacy_class") == "identifier" or event.get("event_type") == "wireless.identifier_observed":
         return "identifier_blocked"
     return _structural_violation(event)
 
 
 def permitted(event: dict[str, Any], profile: str) -> str | None:
-    """Like violation(). The lab profile accepts synthetic data unchecked, and valid real identifier events
+    """Like violation(). The lab profile accepts other synthetic data unchecked, and valid real identifier events
     (still structurally validated). Production rejects every identifier event."""
+    if profile == "lab" and event.get("event_type") == "wireless.identifier_observed":
+        if event.get("privacy_class") != "identifier":
+            return "identifier_blocked"
+        problem = _structural_violation(event)
+        if event.get("stage") != "raw" or event.get("retention_category") != "ephemeral":
+            return problem or "identifier_blocked"
+        return problem
     reason = violation(event)
     if reason is None or profile != "lab":
         return reason

@@ -273,8 +273,9 @@ def unlike_a_label(site, minutes):
 def busy(site):
     """As `site`, and of each kind of event that says what happened there is one more, at a time nothing else has. They
     come from sensors of their own that report their health as well. Rules ask for two of the kinds."""
-    assert set(OBSERVED) == {k for k in EVENT_TYPES
-                             if not k.startswith(("sensor.", "node.", "audit.")) or k == "sensor.view"}
+    # The production store rejects wireless identifiers before any reader can see them.
+    observations = {k for k in EVENT_TYPES if not k.startswith(("sensor.", "node.", "audit.")) or k == "sensor.view"}
+    assert set(OBSERVED) | {"wireless.identifier_observed"} == observations
     site.marks = []
     for n, (kind, said) in enumerate(OBSERVED.items()):
         sensor = "a-cam" if kind.startswith(("vision.", "sensor.view")) else f"s-{kind.split('.')[0]}"
