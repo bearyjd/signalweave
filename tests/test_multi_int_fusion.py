@@ -77,7 +77,7 @@ def test_scenario_runs_through_edge_spool_and_core_in_both_profiles():
         assert all(node.status()["backlog"] == 0 for node in run.nodes.values())
 
     lab_ids = [e for e in lab.events if e["event_type"] == "wireless.identifier_observed"]
-    assert len(lab_ids) == IDENTIFIER_EVENT_COUNT == 8
+    assert len(lab_ids) == IDENTIFIER_EVENT_COUNT == 9
     assert lab.privacy_dropped == {}
     assert sum(1 for e in lab.enqueued
                if e["event_type"] == "wireless.identifier_observed") == IDENTIFIER_EVENT_COUNT
@@ -139,7 +139,7 @@ def test_seen_again_patterns_report_lineage_gaps_and_uncertainty():
     assert wifi["key"] == {"kind": "wifi_mac", "value": SELECTOR_KINDS["wifi_mac"]}
     assert wifi["observation_count"] == 2 and tpms["observation_count"] == 2
     assert "not attributed to a person or vehicle" in wifi["claim"]
-    assert fusion["macro"]["patterns_by_kind"] == {"appearance": 2, "enrolled": 1, "selector": 2}
+    assert fusion["macro"]["patterns_by_kind"] == {"appearance": 2, "enrolled": 1, "selector": 3}
     assert fusion["macro"]["selector_observations"] == IDENTIFIER_EVENT_COUNT
     assert fusion["macro"]["person_episodes"] == 8
 
@@ -309,3 +309,54 @@ def test_wireless_v1_contract():
             for bad in ({"kind": kind}, {**meta, key: "invalid"}, {**meta, "kind": "unsupported"},
                         {**meta, "rssi_dbm": "weak"}, {**meta, "imei" if key != "imei" else "mac": "extra"}):
                 assert permitted(dict(sample, metadata=bad), "lab") == "unregistered_metadata"
+
+
+def test_bounded_association_history():
+    lab = run_multi_int().events
+
+    def person_report(events):
+        return next(e for e in correlate(events)["associations"]["estimates"] if e["kind"] == "person")
+
+    reports = correlate(lab)["associations"]["estimates"]
+    assert {r["kind"] for r in reports} == {"person", "vehicle"}
+    for r in reports:
+        first, last = r["history"]
+        assert r["prior"] < first["probability"] < last["probability"] < 1
+        assert last["sources"] and last["fixes"]
+        assert r["sensitivity"][0] < r["probability"] < r["sensitivity"][1]
+    assert person_report(lab + lab) == person_report(lab)
+    missing = person_report([e for e in lab if e["event_type"] != "gps.fix"])
+    assert missing["probability"] == missing["prior"]
+    assert missing["uncertainty_range"][1] > missing["sensitivity"][1]
+    partial = correlate([e for e in lab if e["metadata"].get("kind") != "imsi"])["associations"]
+    assert partial["incomplete"] and all(e["kind"] != "person" for e in partial["estimates"])
+    changed = copy.deepcopy(lab)
+    for e in changed:
+        if e["metadata"].get("track_id") == "t2":
+            e["metadata"]["upper_color"] = "red"
+    first, last = person_report(changed)["history"]
+    assert last["probability"] < first["probability"]
+    assert not correlate(run_multi_int("production").events)["associations"]["estimates"]
+
+
+def test_association_resists_ambiguous_frames_gaps_and_conflicts():
+    events = run_multi_int().events
+
+    def steps(rows):
+        estimates = correlate(rows)["associations"]["estimates"]
+        return next(r["history"] for r in estimates if r["kind"] == "person")
+
+    frame = next(e for e in events if e["metadata"].get("track_id") == "t2")
+    second = dict(frame, event_id=_id(), metadata={**frame["metadata"], "track_id": "other"})
+    history = steps(events + [second])
+    assert history[2]["probability"] == history[1]["probability"]
+    assert history[2]["log_odds_delta"] == 0
+    mac = next(e for e in events if e["timestamp"] == frame["timestamp"]
+               and e["metadata"].get("kind") == "wifi_mac")
+    distant = dict(mac, node_id="home-01", sensor_id="remote", event_id=_id())
+    first, last = steps(events + [distant])
+    assert last["probability"] < first["probability"]
+    assert last["reason"] == "simultaneous distant report"
+    gap = [e for e in events if not (e["event_type"] == "gps.fix" and e["timestamp"] == frame["timestamp"])]
+    assert steps(gap)[1]["log_odds_delta"] == 0
+    assert not correlate(events + [gps(T0 + timedelta(days=32), 40, -75)])["associations"]["estimates"]

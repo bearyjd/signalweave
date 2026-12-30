@@ -117,6 +117,11 @@ def _render(fusion, profile):
     alternatives = "".join(f"<li>{_e(item)}</li>" for item in tactical["alternative_explanations"])
     limits = "".join(f"<li>{_e(item)}</li>" for item in fusion["limits"])
     weather = context["weather"].get("latest") or {}
+    associations = fusion["associations"]
+    estimates = [[_e(row["kind"]), _e(row["cohort"]), _e(row["prior"]), _e(step["timestamp"]),
+                  _e(step["reason"]), _e(step["log_odds_delta"]), _e(step["probability"]),
+                  _e(", ".join(source["event_id"] for source in step["sources"]))]
+                 for row in associations["estimates"] for step in row["history"]]
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>SignalWeave · Synthetic Multi-INT fusion · {_e(profile)}</title>
@@ -137,6 +142,10 @@ enrolled {_e(counts['enrolled'])}, selector {_e(counts['selector'])}.</p>
 {_table(['Pattern', 'UTC', 'Node', 'Zone', 'Observation', 'Location', 'Event ids', 'Lineage ids'], obs_rows)}
 <h3>Links</h3>
 {_table(['Pattern', 'From → to', 'Seconds', 'Distance (m)', 'Direction', 'Ambiguous', 'Locations'], link_rows)}
+</section>
+<section id="estimates"><h2>{_e(associations['status'])}</h2>
+<p>{_e(associations.get('limitations'))}</p>
+{_table(['Type', 'Cohort', 'Prior', 'UTC', 'Evidence', 'Log odds change', 'Estimate', 'Sources'], estimates)}
 </section>
 <section id="coverage"><h2>GPS coverage and gaps</h2>
 {_table(['Node', 'Start', 'End', 'Seconds', 'Reason', 'Event count'], gap_rows)}
@@ -215,6 +224,9 @@ def build_artifacts():
             prod_core_ids == 0 and not _raw_values_in(production.events)
             and not any(e.get("privacy_class") == "identifier" for e in production.events)),
         "production_audit_drops_recorded": prod_audit_drops == IDENTIFIER_EVENT_COUNT,
+        "both_lab_examples_present": {item["kind"] for item in lab_fusion["associations"]["estimates"]}
+        == {"person", "vehicle"},
+        "production_associations_absent": not production_fusion["associations"]["estimates"],
         "production_selector_patterns_absent": (
             prod_selector_patterns == 0
             and production_fusion["macro"]["selector_observations"] == 0),
@@ -226,7 +238,7 @@ def build_artifacts():
     summary = {
         "provenance": {
             "synthetic": True,
-            "scenario": "multi-int-fusion-v1",
+            "scenario": "multi-int-fusion-v2",
             "seed": SEED,
             "start": START.isoformat(),
             "end": END.isoformat(),
@@ -253,7 +265,9 @@ def build_artifacts():
         _raw_values_in(text) for text in (*production_files.values(), summary_text))
     verification["production_artifacts_have_no_raw_identifiers"] = raw_free
     summary_text = _json(summary)
-    if not raw_free or _raw_values_in(summary_text):
+    if not all(verification.values()):
+        raise RuntimeError("Synthetic review verification failed")
+    if _raw_values_in(summary_text):
         raise RuntimeError("raw identifier found in a production artifact")
     files = {**lab_files, **production_files, "summary.json": summary_text}
     return files
@@ -285,12 +299,43 @@ def _verify(folder):
     return None
 
 
+def demo():
+    """Local, temporary lab dashboard. Never open an installed server's store."""
+    import secrets
+    import tempfile
+    from datetime import datetime, timezone
+
+    import uvicorn
+    from signalweave_api.app import create_app
+    from signalweave_api.auth import AuthStore
+    from signalweave_core import CoreService
+    from signalweave_sim.multi_int import review_start, seed_review
+
+    with tempfile.TemporaryDirectory(prefix="fusion-") as tmp:
+        db = str(Path(tmp) / "review.db")
+        core = CoreService(db, profile="lab")
+        try:
+            day = review_start(datetime.now(timezone.utc))
+            seed_review(core, day)
+        finally:
+            core.close()
+        password = secrets.token_urlsafe(18)
+        AuthStore(db + ".auth").set_user("analyst", password, "admin")
+        app = create_app(db, db + ".auth", profile="lab", secure_cookie=False)
+        print(f"Synthetic lab at http://127.0.0.1:8097 — open Patterns or review {day.date()} in Tactical.")
+        print("Temporary login", "analyst", password, flush=True)
+        uvicorn.run(app, host="127.0.0.1", port=8097, proxy_headers=False, access_log=False)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--out", type=Path, help="new folder for review files")
     actions.add_argument("--verify", type=Path, help="check the review files against their manifest")
+    actions.add_argument("--demo", action="store_true", help="serve a temporary synthetic lab dashboard")
     args = parser.parse_args()
+    if args.demo:
+        return demo()
     if args.verify:
         problem = _verify(args.verify)
         if problem:
