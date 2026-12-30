@@ -2880,6 +2880,31 @@ before plugins rely on them. Real captures stay in plugin work until represented
 events. The cost of reversing is low to moderate: repository ownership, test fixtures and
 model routing can change without changing the event contract.
 
+<a id="adr-0057"></a>
+### ADR-0057: Synthetic Multi-INT fusion review over accepted events
+
+2026-12-30. Experimental. SignalWeave's host correlation is demonstrated offline from
+synthetic accepted events without a plugin checkout, receiver, hardware, raw capture or
+network. A deterministic scenario sends plugin-shaped identifier events alongside GPS,
+camera, enrolled-reference, contact, RF and weather observations through the real edge,
+privacy filter, spool and core path. Lab keeps synthetic wireless identifiers; production
+drops them before spooling and records hashed `audit.privacy_drop` events. The generated
+lab and production reviews, JSON read model, summary and checksum manifest contain no raw
+identifier values in production.
+
+The pure `signalweave_analytics.fusion` read model keeps appearance, enrolled-reference
+and lab-selector patterns separate, reports source lineage, straight-line distance,
+direction, GPS gaps and ambiguity, and never claims identity. Copies of one report do not
+corroborate each other and withdrawal clears linked enrollment history. The generated
+HTML pages are static reviews, not a replacement for interactive dashboard workspaces.
+The CI workflow pins its actions and uses the network only for checkout, setup and artifact
+upload. See [Multi-INT fusion](MULTI-INT-FUSION.md).
+
+**Consequences.** Analysis changes stay synthetic-data friendly and verifiable by censored
+models; real capture remains plugin work. Selector recurrence in production needs an
+approved minimized projection. The cost of reversing is low: the review files and CI job
+are additive to the event contract and existing dashboard.
+
 ## Open questions
 - Zone polygons are in image space; world-space mapping would be needed for speed or distance.
 - Clock reconciliation across nodes with `timestamp_uncertainty_ms`.

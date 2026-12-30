@@ -54,6 +54,7 @@ releases) and are handled by **uncensored models**.
 - Server setup: `python scripts/signalweave_init.py` (`--check` is a read-only preflight, `--json` for machines; docs/DEPLOYMENT.md).
 - Setup: `uv pip install -p .venv/bin/python -e ".[mqtt,api,vision,dev]"`
 - Tests: `.venv/bin/python -m pytest tests` (slow: tens of minutes; CI runs it in four parts, `SW_TEST_PART=0/4`). Real detector test: set `SW_TEST_MODEL`, `SW_TEST_IMAGE`.
+- Synthetic Multi-INT fusion review (offline, no plugin checkout, hardware or network): `.venv/bin/python scripts/multi_int_fusion.py --out /tmp/signalweave-fusion` and `--verify /tmp/signalweave-fusion`; focused tests: `.venv/bin/python -m pytest -q tests/test_multi_int_fusion.py` (docs/MULTI-INT-FUSION.md). Run it after changing host correlation, identifier privacy or the workflow.
 - Whole suite on PostgreSQL (experimental): `SW_TEST_DB=postgresql://user:pw@host:port/postgres .venv/bin/python -m pytest tests` (account may
   create databases), or `SUITE=1 tests/postgres_run.sh`, which starts a server in podman; `scripts/soak_backends.py` with `SW_SOAK_PG` compares both backends over a year.
 - Lint: `.venv/bin/ruff check .`

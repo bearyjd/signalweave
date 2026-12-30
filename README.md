@@ -15,6 +15,9 @@ coordinates — without claiming identity.
 [Replay a synthetic journey](docs/JOURNEY-REPLAY.md) with
 `.venv/bin/python scripts/journey_demo.py`. Unwanted accompaniment review is experimental.
 The optional [private journey journal](docs/PRIVATE-JOURNEYS.md) supports owner marks and offline report imports.
+[Run the synthetic Multi-INT fusion pipeline](docs/MULTI-INT-FUSION.md) with
+`.venv/bin/python scripts/multi_int_fusion.py --out /tmp/signalweave-fusion` for lab and
+production reviews of “seen again” observations, coverage gaps and uncertainty.
 Live deployments still use the existing residential and sensor workflows.
 
 Repository: https://github.com/bearyjd/signalweave (CI runs there; no hosted deployment). You can run it from
@@ -62,7 +65,7 @@ checks, trials and offline recovery.
 | Privacy: allowlist policy, masks, identifier blocking, consented presence | Tested |
 | API with local accounts and roles; web dashboard | Tested; checked in a headless browser |
 | Analytics: arrivals, dwell, occupancy, heatmap, anomalies, hour-of-week and rain-stratified baselines | Tested on synthetic data only |
-| Correlation and visualization: patterns in people and selectors, macro and tactical analyst views | Timeline, private journey review and identifier event contract exist; unified “seen again” cross-source and analyst workspaces are **planned** |
+| Correlation and visualization: patterns in people and selectors, macro and tactical analyst views | Timeline, private journey review, identifier event contract and synthetic [Multi-INT fusion](docs/MULTI-INT-FUSION.md) “seen again” review exist; interactive dashboard analyst workspaces are **planned** |
 | TLS deployment with per-node MQTT permissions | Tested on one amd64 host with rootless podman |
 | Camera detection (YOLOX-nano), zones, tracking | Video files, one sample image, one USB webcam (**one person counted live, one trial**) |
 | SDR aggregate spectrum | **Experimental** on one xA9. The original mismatched stack produced held blocks and overflow flags. [Matched measurements](research/overnight/20261221-radio-comparison/README.md) |
@@ -94,7 +97,7 @@ SW_DB_PATH=demo.db SW_AUTH_DB=demo-auth.db SW_COOKIE_INSECURE=1 .venv/bin/python
 simulated sensors. It also covers updates, backups, troubleshooting and removal.
 
 ## Documentation
-**[Install](docs/INSTALL.md)** · [Your own git host](docs/HOSTING.md) · [Alerts to a phone](docs/ALERTS.md) · [Architecture](docs/ARCHITECTURE.md) · [Deployment](docs/DEPLOYMENT.md) · [Operator handbook](docs/OPERATOR-HANDBOOK.md) · [Hardware](docs/HARDWARE.md) ·
+**[Install](docs/INSTALL.md)** · [Your own git host](docs/HOSTING.md) · [Alerts to a phone](docs/ALERTS.md) · [Architecture](docs/ARCHITECTURE.md) · [Multi-INT fusion](docs/MULTI-INT-FUSION.md) · [Deployment](docs/DEPLOYMENT.md) · [Operator handbook](docs/OPERATOR-HANDBOOK.md) · [Hardware](docs/HARDWARE.md) ·
 [Event schema](docs/EVENT-SCHEMA.md) · [Plugin SDK](docs/PLUGIN-SDK.md) · [Privacy](docs/PRIVACY.md) ·
 [Threat model](docs/THREAT-MODEL.md) · [Anti-stalking tool suite](docs/ANTI-STALKING.md) · [Roadmap](ROADMAP.md) · [Backlog](BACKLOG.md) ·
 [Releasing](docs/RELEASING.md) ·

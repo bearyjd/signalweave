@@ -54,6 +54,25 @@ a new event type or metadata key waits for a compatible host release first.
   MAC, Wi-Fi MAC and TPMS), SDR rotation and the separate video/appearance workflow.
   Additional independently authored plugins use the [isolated SDK](PLUGIN-SDK.md).
 
+## Synthetic Multi-INT fusion check
+
+The host's offline analysis path is demonstrated without a plugin checkout, receiver,
+hardware, raw capture or network:
+
+```sh
+.venv/bin/python scripts/multi_int_fusion.py --out /tmp/signalweave-fusion
+.venv/bin/python scripts/multi_int_fusion.py --verify /tmp/signalweave-fusion
+```
+
+Scripted synthetic adapters send plugin-shaped identifier events for all six wireless
+kinds alongside GPS, camera, enrolled-reference, contact, RF and weather observations
+through the real edge, privacy filter, spool and core path. The lab profile keeps the
+synthetic identifiers; the production profile drops them before spooling and writes a
+checksummed review with no raw identifier values in its events, lineage, logs, transport
+or artifacts. See [Multi-INT fusion](MULTI-INT-FUSION.md) and the
+[CI workflow](../.github/workflows/multi-int-fusion.yml), which needs no secrets,
+hardware or plugin checkout.
+
 ## Optional integration
 
 SignalWeave retains its existing SDK, built-in adapters and receiver lifecycle.
