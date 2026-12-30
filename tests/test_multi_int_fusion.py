@@ -6,6 +6,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
 from signalweave_analytics.fusion import bearing_deg, correlate, coverage_report, haversine_m, seen_again
 from signalweave_events import make_event
 from signalweave_sim.multi_int import (
@@ -77,7 +78,7 @@ def test_scenario_runs_through_edge_spool_and_core_in_both_profiles():
         assert all(node.status()["backlog"] == 0 for node in run.nodes.values())
 
     lab_ids = [e for e in lab.events if e["event_type"] == "wireless.identifier_observed"]
-    assert len(lab_ids) == IDENTIFIER_EVENT_COUNT == 9
+    assert len(lab_ids) == IDENTIFIER_EVENT_COUNT == 15
     assert lab.privacy_dropped == {}
     assert sum(1 for e in lab.enqueued
                if e["event_type"] == "wireless.identifier_observed") == IDENTIFIER_EVENT_COUNT
@@ -139,7 +140,11 @@ def test_seen_again_patterns_report_lineage_gaps_and_uncertainty():
     assert wifi["key"] == {"kind": "wifi_mac", "value": SELECTOR_KINDS["wifi_mac"]}
     assert wifi["observation_count"] == 2 and tpms["observation_count"] == 2
     assert "not attributed to a person or vehicle" in wifi["claim"]
-    assert fusion["macro"]["patterns_by_kind"] == {"appearance": 2, "enrolled": 1, "selector": 3}
+    for kind in ("suci", "guti", "tmsi"):
+        found = patterns[("selector", f"{kind} selector")]
+        assert found["key"] == {"kind": kind, "value": SELECTOR_KINDS[kind]}
+        assert found["observation_count"] == 2
+    assert fusion["macro"]["patterns_by_kind"] == {"appearance": 2, "enrolled": 1, "selector": 6}
     assert fusion["macro"]["selector_observations"] == IDENTIFIER_EVENT_COUNT
     assert fusion["macro"]["person_episodes"] == 8
 
@@ -338,6 +343,29 @@ def test_bounded_association_history():
     first, last = person_report(changed)["history"]
     assert last["probability"] < first["probability"]
     assert not correlate(run_multi_int("production").events)["associations"]["estimates"]
+
+
+@pytest.mark.parametrize("kind", ["suci", "guti", "tmsi"])
+def test_new_cellular_selector_kinds_pair_with_mac_for_person_association(kind):
+    lab = run_multi_int().events
+
+    def person_estimate(events):
+        return next(e for e in correlate(events)["associations"]["estimates"] if e["kind"] == "person")
+
+    baseline = person_estimate(lab)
+    rows = []
+    for event in lab:
+        metadata = event.get("metadata", {})
+        if metadata.get("kind") == "imsi":
+            replacement = {"kind": kind, kind: SELECTOR_KINDS[kind]}
+            if "rssi_dbm" in metadata:
+                replacement["rssi_dbm"] = metadata["rssi_dbm"]
+            rows.append({**event, "event_id": _id(), "metadata": replacement})
+        else:
+            rows.append(event)
+    replaced = person_estimate(rows)
+    assert replaced["probability"] == baseline["probability"]
+    assert replaced["history"][-1]["sources"]
 
 
 def test_association_resists_ambiguous_frames_gaps_and_conflicts():

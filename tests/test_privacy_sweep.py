@@ -175,6 +175,11 @@ def test_lab_real_events_are_checked_while_synthetic_ones_are_unchecked():
     ("imsi", "imsi", "00101012345678"),
     ("imsi", "imsi", "310150123456789"),
     ("imei", "imei", "001234567890123"),
+    ("suci", "suci", "suci-0-001-01-0000-0-0-000000000001"),
+    ("suci", "suci", "suci-0-310-260-1234-1-1-0102030405060708"),
+    ("guti", "guti", "guti-001-01-0a0b0c-01020304"),
+    ("tmsi", "tmsi", "a1b2c3d4"),
+    ("tmsi", "tmsi", "010203040506"),
     ("tpms_id", "tpms_id", "01a2b3c4"),
 ])
 def test_wireless_identifier_events_have_one_kind_and_its_key(kind, key, value):
@@ -199,6 +204,15 @@ def test_wireless_identifier_events_have_one_kind_and_its_key(kind, key, value):
     ("mac", "AA:BB:CC:DD:EE:FF"), ("mac", "aa:bb:cc:dd:ee"), ("mac", "aa-bb-cc-dd-ee-ff"),
     ("imsi", "1234567890123"), ("imsi", "1234567890123456"),
     ("imei", "12345678901234"), ("tpms_id", "01A2B3C4"), ("tpms_id", "01a2b3c"),
+    ("suci", "SUCI-0-001-01-0000-0-0-000000000001"),
+    ("suci", "suci-0-001-01-0000-0-0-deadbeef"),
+    ("suci", "suci-0-001-01-0000-1-1-abc"),
+    ("suci", "suci-0-001-01-0000-1-256-0102"),
+    ("suci", "suci-0-001-01-0000-1-01-0102"),
+    ("suci", "suci-0-001-01-0000-3-1-0102"),
+    ("guti", "GUTI-001-01-0a0b0c-01020304"),
+    ("guti", "guti-001-01-0a0b0c-0102030"),
+    ("tmsi", "A1B2C3D4"), ("tmsi", "010203"),
 ])
 def test_wireless_identifier_shapes_are_normalised(key, value):
     kind = "wifi_mac" if key == "mac" else key

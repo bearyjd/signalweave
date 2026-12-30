@@ -31,12 +31,16 @@ SELECTOR_KINDS = {
     "ble_mac": "c2:22:33:44:55:66",
     "imsi": "001010000000001",
     "imei": "000000000000001",
+    "suci": "suci-0-001-01-0000-0-0-000000000001",
+    "guti": "guti-001-01-0a0b0c-01020304",
+    "tmsi": "0a0b0c010203",
     "tpms_id": "0a1b2c3d",
 }
 RAW_IDENTIFIER_VALUES = tuple(dict.fromkeys(SELECTOR_KINDS.values()))
-IDENTIFIER_EVENT_COUNT = 9  # two paired visits, two vehicle visits and three singletons
+IDENTIFIER_EVENT_COUNT = 15  # six selectors repeat twice; bt_mac, ble_mac and imei once
 SELECTOR_KEY = {"wifi_mac": "mac", "bt_mac": "mac", "ble_mac": "mac",
-                "imsi": "imsi", "imei": "imei", "tpms_id": "tpms_id"}
+                "imsi": "imsi", "imei": "imei", "suci": "suci", "guti": "guti", "tmsi": "tmsi",
+                "tpms_id": "tpms_id"}
 HOME = (40.0, -75.0)
 STOP_A = (40.02, -74.98)
 STOP_B = (40.04, -74.95)
@@ -215,6 +219,12 @@ def _build_sensors() -> list[ScriptedAdapter]:
         (_at(6), "imei", "street", -82),
         (_at(14), "imsi", "corner", -88),
         (_at(14), "wifi_mac", "corner", -69),
+        (_at(16), "suci", "street", -79),
+        (_at(16), "guti", "street", -84),
+        (_at(16), "tmsi", "street", -86),
+        (_at(47), "suci", "plaza", -78),
+        (_at(47), "guti", "plaza", -83),
+        (_at(47), "tmsi", "plaza", -85),
     )
     for when, kind, zone, rssi in selector_plan:
         metadata: dict[str, Any] = {"kind": kind, SELECTOR_KEY[kind]: SELECTOR_KINDS[kind],

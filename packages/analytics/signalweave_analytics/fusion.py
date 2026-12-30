@@ -22,7 +22,8 @@ Ev = dict[str, Any]
 COMPASS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 APPEARANCE_TYPES = frozenset({"vision.person.detected", "vision.person.entered"})
 SELECTOR_KEY = {"wifi_mac": "mac", "bt_mac": "mac", "ble_mac": "mac",
-                "imsi": "imsi", "imei": "imei", "tpms_id": "tpms_id"}
+                "imsi": "imsi", "imei": "imei", "suci": "suci", "guti": "guti", "tmsi": "tmsi",
+                "tpms_id": "tpms_id"}
 KNOWN_COLORS = frozenset(c for c in COLORS if c != "unknown")
 
 APPEARANCE_CLAIM = "Recurring coarse appearance observation; this is not an identity match."
@@ -590,7 +591,8 @@ def _associations(events, appearances, selectors, fixes, coverage):
         for s in sorted(nearby, key=lambda item: abs(parse_ts(item["timestamp"]) - when)):
             if near(a, s):
                 candidates.setdefault(s["_key"], s)
-        groups = (["tpms_id"],) if kind == "vehicle" else (["wifi_mac", "bt_mac", "ble_mac"], ["imsi"])
+        groups = (["tpms_id"],) if kind == "vehicle" else (
+            ["wifi_mac", "bt_mac", "ble_mac"], ["imsi", "suci", "guti", "tmsi"])
         parts = [[s for (name, _), s in candidates.items() if name in group] for group in groups]
         if not any(parts):
             continue

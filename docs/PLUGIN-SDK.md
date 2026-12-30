@@ -42,7 +42,7 @@ Rules for adapter authors:
 1. Never block `poll` indefinitely; do hardware I/O with timeouts.
 2. Emit only schema-valid events; set `timestamp_uncertainty_ms` honestly.
 3. No identifiers in production event types. Identifier-class events are for the lab profile (production drops them). `wireless.identifier_observed`
-   needs `kind` and its matching identifier key (`mac`, `imsi`, `imei` or `tpms_id`) in normalized form; set `provenance.synthetic=true`
+   needs `kind` and its matching identifier key (`mac`, `imsi`, `imei`, `suci`, `guti`, `tmsi` or `tpms_id`) in normalized form; set `provenance.synthetic=true`
    for simulated values and `false` for real captures. Lab identifier events can support the bounded same-person or same-vehicle
    association probability (North Star §7, ADR-0058).
 4. RF adapters are **receive-only** and publish aggregates, not IQ, by default.

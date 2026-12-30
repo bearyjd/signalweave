@@ -29,7 +29,7 @@ ids and `provenance.synthetic = true` on every accepted event. It includes:
 - `mobile-01`: distinct GPS coordinates along a route, a scripted `no_fix` GPS gap from
   08:18 to 08:42, coarse appearance episodes (including two visits in the same zone 60 s
   apart), a copied camera report with a different event id, and plugin-shaped
-  `wireless.identifier_observed` events for Wi-Fi MAC, Bluetooth MAC, BLE MAC, IMSI and IMEI.
+  `wireless.identifier_observed` events for Wi-Fi MAC, Bluetooth MAC, BLE MAC, IMSI, IMEI, SUCI, GUTI and TMSI.
 - `terrace-01`: a camera and weather context with no GPS adapter, for observations whose
   location is missing.
 
@@ -69,6 +69,9 @@ The v1.0 synthetic scenarios cover these registered `wireless.identifier_observe
 | wifi_mac, bt_mac, ble_mac | mac, lowercase colon-separated | accepted | dropped |
 | imsi | imsi, 14–15 digits | accepted | dropped |
 | imei | imei, 15 digits | accepted | dropped |
+| suci | suci, canonical 3GPP concealed subscriber id | accepted | dropped |
+| guti | guti, PLMN + 6 hex AMF/MME id + 8 hex TMSI | accepted | dropped |
+| tmsi | tmsi, 8 lowercase hex digits (or 12 for 5G-S-TMSI) | accepted | dropped |
 | tpms_id | tpms_id, 8 lowercase hex digits | accepted | dropped |
 
 The event has one matching identifier field, optional numeric RSSI (`rssi_dbm`),
@@ -79,8 +82,8 @@ plugin build. See [the event schema](EVENT-SCHEMA.md).
 ### Reading an experimental estimate
 
 The first eligible coarse appearance or vehicle description anchors a hypothesis
-for the current window. A person example requires one unambiguous MAC and IMSI
-pair. The vehicle example uses a TPMS observation. Pairing allows 30 seconds
+for the current window. A person example requires one unambiguous MAC and cellular
+subscriber selector pair (one of IMSI, SUCI, GUTI or TMSI). The vehicle example uses a TPMS observation. Pairing allows 30 seconds
 and a matching node with compatible zone or fixes within 30 metres. Multiple
 candidates or incomplete pairings are listed separately. Only observations with
 GPS no older than 60 seconds, outside recorded gaps, support a positive update.
@@ -109,7 +112,7 @@ summary.json              profile counts, verification flags and provenance
 MANIFEST.sha256           checksums of the seven files above
 ```
 
-The lab profile keeps the 9 synthetic identifier events through the edge and spool. The
+The lab profile keeps the 15 synthetic identifier events through the edge and spool. The
 production profile drops them in `PrivacyFilter` before spooling with a hashed
 `audit.privacy_drop` event for each dropped event (`reason = identifier_blocked`). No raw
 identifier value may appear in production spool payloads, transport messages, core events,
@@ -164,9 +167,9 @@ minimized projection.
 
 The frozen scenario is expected to produce:
 
-- Lab: 286 stored events including 9 synthetic identifier events; selector patterns for
-  the repeated `wifi_mac`, `imsi` and `tpms_id`, two appearance patterns and one enrolled pattern.
-- Production: 286 stored events with 9 `audit.privacy_drop` events instead of identifiers;
+- Lab: 292 stored events including 15 synthetic identifier events; selector patterns for
+  the repeated `wifi_mac`, `imsi`, `suci`, `guti`, `tmsi` and `tpms_id`, two appearance patterns and one enrolled pattern.
+- Production: 292 stored events with 15 `audit.privacy_drop` events instead of identifiers;
   the same appearance and enrolled patterns and no selector pattern.
 - One `mobile-01` GPS gap (24 minutes, `no_fix`), an ambiguous pair of plaza appearances,
   and a terrace appearance pattern whose links have no location or direction.
