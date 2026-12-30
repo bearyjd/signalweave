@@ -1815,7 +1815,23 @@ const journeyActions = {
   mark: "Mark incident", nearby: "Nearby scan", travel: "Phone reported travel", distress: "Urgent mark"
 };
 let journeyGeneration = 0, journeyWriting = false;
+let uncertainReport = null, retryExpiry;
+const RETRY_MS = 5 * 60 * 1000;
+function expireRetry() {
+  pendingReport(null);
+  $("#journeymessage").textContent = "Retry expired. Check the timeline before marking again.";
+}
+function pendingReport(report) {
+  clearTimeout(retryExpiry);
+  uncertainReport = report;
+  if (report) retryExpiry = setTimeout(expireRetry, Math.max(0, RETRY_MS - (Date.now() - report.at)));
+  $("#journeyuncertain").hidden = !report;
+  for (const b of document.querySelectorAll("#journeybuttons button")) b.disabled = !!report || journeyWriting;
+  if (report) $("#journeymessage").textContent = "Save unconfirmed. Retry this report within five minutes or dismiss the retry.";
+  $("#journeyimport").disabled = !!report;
+}
 function forgetJourney() {
+  pendingReport(null);
   ++journeyGeneration;
   journeyWriting = false;
   for (const name of ["buttons", "state", "review", "rows", "message", "gps", "coverage", "stats"]) $("#journey" + name).replaceChildren();
@@ -1836,12 +1852,21 @@ function drawJourney(data) {
   $("#journeycoverage").replaceChildren(...gps.coverage.slice().reverse().map(span =>
     el("li", when(span.since) + " – " + when(span.until) + " · " + modes[span.mode] + " · segment " + span.segment)));
   const controls = ["mark", ...data.controls, "nearby", "travel", "distress"];
-  $("#journeybuttons").replaceChildren(...controls.map(action => {
-    const button = el("button", journeyActions[action], action === "mark" ? "" : "quiet");
-    button.type = "button";
+  const container = $("#journeybuttons");
+  const focused = container.contains(document.activeElement);
+  for (const old of [...container.children]) if (!controls.includes(old.dataset.action)) old.remove();
+  controls.forEach((action, i) => {
+    let button = container.children[i];
+    if (button?.dataset.action !== action) {
+      button = el("button", journeyActions[action], action === "mark" ? "" : "quiet");
+      button.dataset.action = action;
+      button.type = "button";
+      container.insertBefore(button, container.children[i] || null);
+    }
+    button.disabled = !!uncertainReport || journeyWriting;
     button.onclick = () => saveJourney(action, data.revision);
-    return button;
-  }));
+  });
+  if (focused && !container.contains(document.activeElement)) container.firstElementChild.focus();
   const reasons = [];
   if (data.reasons.includes("owner_marks_in_separate_segments")) reasons.push("You marked concerns in separate journey segments.");
   if (data.history_reasons.includes("explicit_distress")) reasons.push("An urgent mark was saved.");
@@ -1860,48 +1885,79 @@ function drawJourney(data) {
       + (entry.separate_marks ? " · concerns marked in different segments" : ""))));
 }
 async function currentJourney() {
-  if (journeyWriting) return;
+  if (journeyWriting) throw new Superseded();
   const generation = ++journeyGeneration;
   try {
     const data = await api("/api/journey");
-    if (generation === journeyGeneration) drawJourney(data);
+    if (generation !== journeyGeneration) throw new Superseded();
+    drawJourney(data);
   } catch (error) {
-    if (generation === journeyGeneration) forgetJourney();
+    if (generation !== journeyGeneration) throw new Superseded();
+    // Clear private history on failed reads. Keep only a short-lived retry through network loss.
+    const retry = !error.status || error.status >= 500 ? uncertainReport : null;
+    forgetJourney();
+    if (retry) pendingReport(retry);
     throw error;
   }
 }
-async function saveJourney(action, revision) {
+$("#journeydiscard").onclick = () => {
+  pendingReport(null);
+  $("#journeymessage").textContent = "Retry dismissed. Check the timeline before marking again.";
+};
+$("#journeyretry").onclick = () => {
+  if (!uncertainReport) return;
+  if (Date.now() - uncertainReport.at >= RETRY_MS || Date.now() < uncertainReport.at) {
+    expireRetry();
+    return;
+  }
+  saveJourney(uncertainReport.command.action, null, uncertainReport);
+};
+async function saveJourney(action, revision, retry = null) {
+  if (uncertainReport && !retry) return;
   if (journeyWriting || !me?.journey) return;
   const generation = ++journeyGeneration;
   journeyWriting = true;
-  const lock = on => document.querySelectorAll("#journeybuttons button, #journeyimport").forEach(b => b.disabled = on);
+  const lock = on => {
+    document.querySelectorAll("#journeybuttons button").forEach(b => b.disabled = on || !!uncertainReport);
+    document.querySelectorAll("#journeyuncertain button").forEach(b => b.disabled = on);
+    $("#journeyimport").disabled = on || !!uncertainReport;
+  };
   lock(true);
   const message = $("#journeymessage");
-  let sent = false;
+  let sent = false, command;
+  const attempted = Date.now();
   message.textContent = "Saving…";
   try {
-    let command;
     if (action === "import") {
       const file = $("#journeyfile").files[0];
       if (!file || file.size > 16384) throw new LoadError("Choose a report file up to 16 KiB.");
       command = JSON.parse(await file.text());
       if (!Array.isArray(command?.reports) || Object.keys(command).length !== 1) throw new LoadError("Invalid report file.");
     } else {
-      command = { id: crypto.randomUUID(), action };
+      command = retry?.command || { id: crypto.randomUUID(), action };
       if (["start", "pause", "resume", "end"].includes(action)) command.revision = revision;
     }
     if (generation !== journeyGeneration) return;
     sent = true;
     const data = await api("/api/journey", { method: "POST", body: JSON.stringify(command), limit: ANSWER_MS });
     if (generation !== journeyGeneration) return;
+    pendingReport(null);
     drawJourney(data);
     $("#journeyfile").value = "";
     message.textContent = action === "import"
       ? `Saved ${data.saved}, already present ${data.duplicates}, expired ${data.expired}.`
-      : "Saved in your private journal.";
+      : data.duplicates ? "Already saved in your private journal." : "Saved in your private journal.";
   } catch (error) {
     if (generation !== journeyGeneration) return;
-    if (error.status === 403 || error.status === 404) forgetJourney();
+    if (error.status === 403 || error.status === 404) {
+      forgetJourney();
+      message.textContent = "Save refused. Private journal access is unavailable.";
+      return;
+    }
+    if (sent && (!error.status || error.status >= 500) && command.id && !("revision" in command)) {
+      pendingReport(retry || { command, at: attempted });
+      return;
+    }
     message.textContent = error instanceof LoadError && (error.status < 500 || !error.status && action === "import" && !sent) ? error.message
       : error instanceof SyntaxError ? "Invalid report file." : "Save unconfirmed. Refresh to check before retrying.";
   } finally {

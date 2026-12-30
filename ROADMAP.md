@@ -18,17 +18,18 @@ Follow §11 in order. M0 establishes the baseline, M1 delivers offline journey r
 M2 covers concurrent home activity, clothing history, cross-source correlation and analyst
 views, M3 integrates Pico summaries, M4 secures evidence, M5 adds Android and M6 verifies
 field operation.
-[Baseline, operator steps and source mapping](docs/JOURNEY-REPLAY.md)
+[Baseline, operator steps and source mapping](docs/JOURNEY-REPLAY.md) ·
+[Run the M0–M6 software checks](docs/TACTICAL-ACCEPTANCE.md)
 
 | Step | Available evidence | Open acceptance work |
 |---|---|---|
 | M0 | ADR-0052, preflight, source mapping and baseline | Confirm Pico inventory and release checks |
 | M1 | [Synthetic GPS replay and gpsd binding](docs/JOURNEY-REPLAY.md), [owner controls, local GPS worker, home zone and manual transfer](docs/PRIVATE-JOURNEYS.md), dashboard_journey.py | Automatic private sync, phone fallback and field validation |
 | M2 | test_vision.py, test_event_history.py and test_timeline.py; [synthetic Multi-INT fusion](docs/MULTI-INT-FUSION.md) read model, lab/production artifacts and admin Patterns/Tactical views with synthetic experimental person and vehicle associations | Field evaluation, calibration and incident exclusions from baseline learning |
-| M3 | test_sdr_summary.py, synthetic overflow | Wire the existing approved producer on Pico, benchmark resource limits |
-| M4 | Synthetic report, manifest and altered-file test | Encrypted segment buffer, holds, expiry, recovery |
-| M5 | Synthetic phone warning and deduplication only | Android pairing, UI and device verification |
-| M6 | Deployment guides and existing hardware measurements | Supervised trials and release sign-off |
+| M3 | test_sdr_summary.py, eight-hour synthetic dual-node stress replay | Wire the existing approved producer on Pico, benchmark resource limits |
+| M4 | [Synthetic metadata retention, recovery, holds and tamper drills](docs/TACTICAL-EVIDENCE.md) | Encrypted segment buffer, holds, expiry, recovery |
+| M5 | [Synthetic phone journal handoff and restart](docs/TACTICAL-PHONE.md) | Android pairing, UI and device verification |
+| M6 | SQLite recovery drills, local mark benchmark and deployment guides | Supervised trials and release sign-off |
 
 ## Historical roadmap
 

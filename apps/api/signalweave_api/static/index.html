@@ -47,6 +47,12 @@
       <p id="journeygps"></p>
       <div class="row" id="journeybuttons"></div>
       <p id="journeymessage" role="status"></p>
+      <div id="journeyuncertain" hidden>
+        <p>Retry uses the same request. If the server never received it, the retry time will be recorded.
+          Leaving Journey or reloading clears this retry. Dismissing it cannot undo a saved report.</p>
+        <button type="button" id="journeyretry">Retry same report</button>
+        <button type="button" class="quiet" id="journeydiscard">Dismiss retry</button>
+      </div>
       <p>Marks require a connection to this server. No audio, video or outgoing alerts.</p>
       <details id="journeyhelp"><summary>How the controls work</summary>
         <p>Pause stops journey GPS updates. You can still mark incidents. Ending manually blocks automatic

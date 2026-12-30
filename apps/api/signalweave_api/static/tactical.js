@@ -61,7 +61,7 @@ function clock(trip, at) {
 function snapshot(key, at) {
   const trip = trips[key];
   const events = [], coverage = [];
-  let gps = false, mode = "Preparing", last = 0;
+  let gps = false, mode = "Preparing", modeAt = 0, last = 0;
   function interval(end) {
     if (end > last) coverage.push({start:last, end, gps});
     last = end;
@@ -71,7 +71,7 @@ function snapshot(key, at) {
     if (state.startsWith("gps_")) {
       interval(t);
       gps = state === "gps_available";
-    } else mode = labels[state];
+    } else { mode = labels[state]; modeAt = t; }
     events.push([t, labels[state], "Journey GPS", state === "gps_gap"]);
   }
   interval(at);
@@ -80,7 +80,7 @@ function snapshot(key, at) {
   const marks = reports.filter(([, r]) => r.kind === "mark");
   for (const [id, r] of reports) events.push([r.at, labels[r.kind], id + " · segment " + r.segment]);
   const extra = practice[key].filter(r => r.at <= at);
-  for (const r of extra) events.push([r.at, "Practice mark", r.id + " · excluded from analysis"]);
+
   const faults = trip.diagnostics.filter(d => d.at <= at);
   for (const d of faults) events.push([d.at, "Receiver overflow", "Sample excluded from analysis", true]);
   const transport = trip.transport.filter(([t]) => t <= at);
@@ -91,13 +91,15 @@ function snapshot(key, at) {
     events.push([(Date.parse(stamp) - Date.parse(trip.start_utc)) / 1000, "Gate opened", "Home · received on reconnect"]);
   }
   const missing = coverage.filter(c => !c.gps).reduce((n, c) => n + c.end - c.start, 0);
-  return {trip, at, gps, mode, coverage, missing, warnings, marks, extra, faults, synced, home,
+  return {trip, at, gps, mode, modeAt, coverage, missing, warnings, marks, extra, faults, synced, home,
     events: events.sort((a,b) => a[0] - b[0])};
 }
 
 function timeline(s, recent = false) {
   const list = element("ol");
-  for (const [at, label, source, issue] of recent ? s.events.slice(-4).reverse() : s.events) {
+  const practiceRows = s.extra.map(r => [r.at, "Practice mark", r.id + " · excluded from analysis"]);
+  const combined = [...s.events,...practiceRows].sort((a,b) => a[0] - b[0]);
+  for (const [at, label, source, issue] of recent ? combined.slice(-4).reverse() : combined) {
     const item = element("li"), body = element("div");
     body.append(element("strong", label, issue ? "warn" : ""), element("p", source));
     item.append(element("time", clock(s.trip, at)), body);
@@ -144,9 +146,12 @@ function finding(s) {
   return card;
 }
 function now(s) {
+  const failure = element("p", "", "warn");
+  failure.setAttribute("role", "alert");
   const mark = button("+ Mark incident", () => {
     if (storageFull) {
-      $("#notice").textContent = "Practice mark failed. Restore practice storage in System and retry.";
+      failure.textContent = "⚠ Not saved. Restore practice storage in System and retry.";
+      failure.scrollIntoView({block:"nearest"});
       return;
     }
     const list = practice[scenario.value];
@@ -158,18 +163,19 @@ function now(s) {
   }, "primary");
   const header = element("div", undefined, "split"), title = element("div");
   title.append(element("div", "Portable node · " + clock(s.trip,s.at) + " UTC", "eyebrow accent"),
-    element("h1", s.mode), element("p", (s.synced ? "Synced" : "Offline · pending sync") + " / Video off / Audio off"));
+    element("h1", s.gps ? s.mode : "Location unavailable"), element("p", (s.synced ? "Synced" : "Offline · pending sync") + " / Video off / Audio off"));
   header.append(title, mark);
   const metrics = element("div", undefined, "metrics");
-  for (const [label,value] of [["Elapsed", duration(s.at)], ["Marks", s.marks.length + s.extra.length],
+  for (const [label,value] of [["Elapsed", duration(s.at)], ["Owner marks", s.marks.length],
     ["GPS coverage", Math.round(100 * (s.at - s.missing) / s.at) + "%"]]) {
     const stat = element("div", label);
     stat.append(element("b", value));
     metrics.append(stat);
   }
   const hero = element("div", undefined, "hero");
-  hero.append(header, metrics);
-  if (!s.gps) hero.append(element("p", "GPS lost · location unavailable", "warn"));
+  hero.append(header, failure, metrics);
+  if (s.extra.length) hero.append(element("p", "Practice marks: " + s.extra.length + " · excluded from analysis"));
+  if (!s.gps) hero.append(element("p", "Last known at " + clock(s.trip,s.modeAt) + " UTC · " + s.mode, "warn"));
   if (storageFull) hero.append(element("p", "Storage full · practice marks cannot be saved", "warn"));
   main.append(hero);
   const assessment = finding(s);
@@ -215,6 +221,14 @@ function patterns(s) {
     }
     const label = key === "journey" ? "Marked journey" : "Quiet control";
     chart.append(row(label, x.marks.length + " marks · " + x.warnings + " warnings"),track);
+    if (x.marks.length || x.warnings) {
+      const times = element("details");
+      times.append(element("summary","Report times · UTC"));
+      for (const r of Object.values(x.trip.review.observations)) {
+        if (r.at <= x.at) times.append(element("p", clock(x.trip, r.at) + " · " + labels[r.kind] + " · segment " + r.segment));
+      }
+      chart.append(times);
+    }
   }
   chart.append(element("p","● Owner mark   ◆ Phone warning · " + clock(s.trip,0) + " – " + clock(s.trip,s.at) + " UTC"));
   main.append(chart);
@@ -242,6 +256,7 @@ function evidence(s) {
   columns([marks,section("Synthetic snapshot",preview)],[gpsPanel(s)]);
 }
 function render() {
+  $("#confirmreset").hidden = true;
   const s = snapshot(scenario.value, Number(point.value));
   for (const tab of tabs) {
     if (tab.textContent === page) tab.setAttribute("aria-current","page");
@@ -280,6 +295,17 @@ async function start() {
   point.onchange = scenario.onchange = () => { $("#notice").textContent = ""; render(); };
   $("#next").onclick = () => { point.selectedIndex++; point.onchange(); };
   $("#reset").onclick = () => {
+    const count = practice.journey.length + practice.control.length;
+    if (!count) return $("#clear").click();
+    $("#resetquestion").textContent = "Clear practice marks across both scenarios (" + count + " total)?";
+    $("#confirmreset").hidden = false;
+    $("#keep").focus();
+  };
+  $("#keep").onclick = () => {
+    $("#confirmreset").hidden = true;
+    $("#reset").focus();
+  };
+  $("#clear").onclick = () => {
     storageFull = false;
     practice.journey.length = practice.control.length = 0;
     scenario.value = "journey";

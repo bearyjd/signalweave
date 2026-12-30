@@ -15,6 +15,8 @@ probability with evidence and uncertainty ([North Star §7](docs/NORTH-STAR.md#s
 [ADR-0058](docs/ARCHITECTURE.md#adr-0058)), without claiming identity or building a
 persistent identity graph.
 
+[Run the M0–M6 software checks](docs/TACTICAL-ACCEPTANCE.md) to exercise the platform without a device.
+
 [Try Tactical offline](docs/JOURNEY-REPLAY.md#interactive-tactical-rehearsal) with
 `.venv/bin/python scripts/journey_demo.py --tactical /tmp/Tactical.html`.
 Open the file in a browser and use **Next step** to reconnect, or **Reset** to rehearse from departure.

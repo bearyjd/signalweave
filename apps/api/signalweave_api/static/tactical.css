@@ -77,3 +77,9 @@ a { display:inline-block; margin-top:14px }
 .reportline span { position:absolute; font-size:18px; transform:translateX(-50%); color:var(--mint) }
 .reportline .travel { top:24px; color:var(--warn) }
 #notice:not(:empty) { border-left:3px solid currentColor; padding-left:12px; margin-bottom:14px }
+
+.hero [role=alert]:empty { display:none }
+#confirmreset { padding:12px; margin-bottom:14px; border:1px solid var(--warn); border-radius:12px }
+#confirmreset p { color:var(--warn); margin:0 0 10px }
+#confirmreset button { margin:3px }
+.metrics div { min-width:65px }
