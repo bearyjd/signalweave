@@ -2,8 +2,11 @@
 
 Source: `packages/plugin-sdk/signalweave_sdk/adapter.py`. `SDK_API_VERSION = "1"`.
 
-The owner maintains optional plugins in the separate signalweave-plugins repository.
-See [integration and ownership](CORRELATION-BOUNDARY.md).
+The owner maintains optional plugins as raw data feeds in the separate
+[signalweave-plugin-mobile-bt-tpms](https://git.grepon.cc/barbed2369/signalweave-plugin-mobile-bt-tpms)
+repository. The SignalWeave host on GitHub consumes their accepted events for correlation
+and visualization and works independently of plugin releases. See
+[integration and ownership](CORRELATION-BOUNDARY.md).
 
 ## Contract
 

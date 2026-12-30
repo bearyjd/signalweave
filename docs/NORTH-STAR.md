@@ -1,6 +1,6 @@
 # SignalWeave | North Star and Codex execution prompt
 
-**Version 1.1 · 29 December 2026 · Authoritative project direction**
+**Version 1.2 · 30 December 2026 · Authoritative project direction**
 **Repository** [bearyjd/signalweave](https://github.com/bearyjd/signalweave) · **License** AGPL-3.0-or-later
 
 ## Owner change log
@@ -17,6 +17,18 @@
   separately. The agent owns correlation and visualization of accepted observations.
   This assignment supersedes the broader agent mandate below. Product milestones and
   previous measurements remain recorded. See [ownership and integration](CORRELATION-BOUNDARY.md).
+- **30 December 2026 · v1.2** Owner clarified that SignalWeave is a **correlation and
+  visualization tool for finding patterns in people and selectors**, not another
+  acquisition stack. Optional plugins are raw data feeds maintained separately on
+  `git.grepon.cc`; the correlation and visualization layer in this GitHub repository works
+  independently from accepted events. The product serves two analyst styles: **macro**
+  review to find patterns and extract meaning over time and space, and **tactical** review
+  to answer a narrow question such as **“Was I followed today?”**. The host stitches
+  accepted observations into inspectable “seen again” patterns across time, distance and
+  direction, including different GPS coordinates, without claiming identity. The separate
+  video/appearance workflow is one such raw-feed plugin; the host correlates all accepted
+  feeds. See [ADR-0055](ARCHITECTURE.md#adr-0055) and
+  [ownership and integration](CORRELATION-BOUNDARY.md).
 
 ## 1. Mandate to Codex
 
@@ -28,14 +40,21 @@ Install this document as `docs/NORTH-STAR.md` in the target checkout. Link it pr
 
 ## 2. What the owner needs to know
 
-SignalWeave is an offline-first personal safety and incident review system for home and travel. Answer four questions with a timeline and inspectable evidence.
+SignalWeave is a local-first **correlation and visualization tool for finding patterns in people and selectors**. A *person observation* is what a camera or reviewer records, such as a coarse clothing label, zone, direction and dwell. A *selector* is an observable key used to match observations, such as an appearance episode, an enrolled equipment reference, or a lab identifier. Optional plugins are the raw data feeds: they are maintained separately, release on their own schedule, and may live in other repositories. The correlation and visualization layer in this GitHub repository consumes their accepted events and works independently of plugin code, receivers and the network.
+
+The product answers two analyst styles:
+
+- **Macro analysts** review histories across days, sites and journeys to find patterns and extract meaning: recurrence, rhythms, co-occurrence, stops, coverage gaps and changes over time. They need filtering, grouping, comparison, exports and visible uncertainty.
+- **Tactical analysts** need a quick, private answer to a narrow question such as **“Was I followed today?”**. They review one journey or recent period with cited observations, gaps, plausible alternatives and a plain-language limit. A tactical review preserves evidence for later macro analysis without claiming more than the observations establish.
+
+For home and travel, answer four questions with a timeline and inspectable evidence.
 
 1. What happened at my property or during this journey?
-2. Which observations recur, and how unusual are they given the time, environment and coverage?
+2. Which people, appearances or selectors recur — and how far apart in time, distance and direction — given the time, environment and coverage?
 3. Is there credible reason to review possible unwanted accompaniment or escalating behavior?
 4. What did the sensors actually establish, what did they miss, and what can I preserve?
 
-A successful review might say **“Two separate concerns were recorded during this journey. You marked an incident at 14:06. Your phone reported an unwanted tracker at 14:21. GPS coverage was intermittent for six minutes. Review both events.”** It must not claim the tracker belongs to a person seen on camera. Never give an all-clear when sensors are absent. Do not assign anyone a stalking probability.
+The host stitches accepted observations into explainable **“seen again”** patterns: the same appearance or selector observed over time, distance and direction, including different GPS coordinates. It may say that a person in blue clothing was seen at two stops or that a lab identifier recurred at two nodes. It must not claim those observations are the same individual unless the source actually establishes it, and it must not link an unknown device to a person or vehicle. In production profiles raw selectors are dropped, so identifier recurrence is a lab or approved-projection feature. A successful review might say **“Two separate concerns were recorded during this journey. You marked an incident at 14:06. Your phone reported an unwanted tracker at 14:21. GPS coverage was intermittent for six minutes. The same clothing description was recorded at the 14:06 stop and again 2.4 km away at 15:10. Review both events.”** Never give an all-clear when sensors are absent. Do not assign anyone a stalking probability.
 
 ## 3. Start with the running project
 
@@ -58,7 +77,7 @@ The December 2026 baseline is a starting point to verify against the checkout.
 | Atlas | Proposed home core, authenticated review, long-term aggregates, selected incident archive and optional Home Assistant bridge | Other nodes operate without it |
 | Tower | Optional local analysis of approved incident material | No real-time dependency |
 
-Maintain separate acquisition and analysis boundaries. Use existing edge and server stacks. Add a lightweight local evaluator on Pico sharing deterministic rule code with the core. Avoid a container per function unless isolation or measurements justify it. Use one hardware owner per device. Consume existing outputs through adapters. Never start a second SDR stream against an active receiver.
+Maintain separate acquisition and analysis boundaries. Use existing edge and server stacks. Optional raw-feed plugins run at the acquisition edge and are maintained separately; the host correlates only their accepted events, so an unavailable or updated plugin never stops the visualization layer. Add a lightweight local evaluator on Pico sharing deterministic rule code with the core. Avoid a container per function unless isolation or measurements justify it. Use one hardware owner per device. Consume existing outputs through adapters. Never start a second SDR stream against an active receiver.
 
 Process observations through validation and minimization **before** durable buffering. Persist accepted events once locally, evaluate locally, then forward via the existing acknowledged transport. Use durable idempotent writes and replay-safe notification keys. Independently transfer selected evidence using authenticated resumable transfers and checksum verification. Do not send media through routine MQTT topics. A VPN such as Tailscale is optional. Keep application authentication and node permissions.
 
@@ -119,7 +138,7 @@ Propose and register only necessary additions, such as `mobility.transition`, `j
 
 ### Residential
 
-Use configured property zones, masked areas, local time, day of week, weather when available and actual sensor uptime. Measure arrivals, departures, dwell, repeat passes, extended stops, approaches, contact changes and camera obstruction. Combine adjacent frames into one episode. Distinguish a single long visit from separate visits. Do not connect temporary tracks between cameras or sessions.
+Use configured property zones, masked areas, local time, day of week, weather when available and actual sensor uptime. Measure arrivals, departures, dwell, repeat passes, extended stops, approaches, contact changes and camera obstruction. Combine adjacent frames into one episode. Distinguish a single long visit from separate visits. Keep each source episode separate, and let the host correlate episodes by time, place, direction, distance and coarse appearance only as inspectable “seen again” observations. Never turn them into a persistent identity track or claim that separate episodes are the same person.
 
 Whenever person detection runs, always classify coarse upper and lower clothing colors on
 eligible masked frames, including outside incidents. Keep labels with the event for its retention
@@ -149,6 +168,18 @@ Implement these initial, testable decisions.
 6. Explicit distress actions or a configured urgent property event bypass routine batching. Never recommend confrontation or driving maneuvers. Never automatically call authorities or message contacts.
 
 Represent urgency, observation quality and coverage separately. Use routine, review, elevated and urgent as action labels. Each decision records its rule version, cited source events, supporting facts, alternative explanations, missing coverage and reason for any suppression. Deduplicate per incident, allow escalation through a cooldown, and provide dismiss, annotate, preserve and export actions. Do not let a generative model decide urgency. Explain plainly that someone following without observable safety events may go undetected.
+
+### Correlation, patterns and analyst views
+
+The host correlates accepted observations from all raw-feed plugins and built-in adapters into inspectable patterns. It does not call plugin code, open receivers or require a plugin to be online. Present people and selectors side by side, with their sources clearly distinguished:
+
+- **Time** — when an appearance, selector, enrolled reference or event recurred, with coverage and gaps.
+- **Distance** — separation between locations where an observation was recorded, using node GPS, owner GPS or fixed node coordinates when available. Do not invent precision, a route or a location for an unregistered person.
+- **Direction** — bearing or travel direction between observations when the sources establish it; say plainly when they do not.
+- **Place and context** — home, journey stops, zones, shared roads, crowds and ordinary alternative explanations.
+- **Source lineage** — copies of one report cannot corroborate each other, and derived views remain subject to source expiry, withdrawal and access scope.
+
+Provide two complementary workspaces over the same accepted data. A **macro review** aggregates across longer periods and sites, supports filtering, grouping, comparison and export, and shows rates per covered hour and changes in coverage. A **tactical review** focuses on one journey, day or recent window and answers **“Was I followed today?”** with cited observations, missing coverage, uncertainty and alternative explanations. Neither view may present an appearance match as an identity match, build a hidden identity graph, or claim an identifier match in a production profile that retains no raw selectors. Allow the analyst to move between a tactical finding and the longer history that gives it meaning.
 
 ## 8. Pico and the SDR
 
@@ -181,7 +212,7 @@ Threat-model a stolen Pico, a shared household account, an unsafe phone, unwante
 
 ## 10. Operator experience
 
-Extend the existing dashboard first. Provide responsive views for Home, Current journey, Incident review, Evidence, Sensor health and Settings. Show last update, mode and reason, GPS quality, data gaps, time uncertainty, buffer coverage, sync backlog and available storage. Distinguish no observations from no coverage. Keep assets local, render untrusted content safely and support keyboard and screen-reader use.
+Extend the existing dashboard first. Provide responsive views for Home, Current journey (including a tactical **“Was I followed today?”** review), Patterns (macro correlation across time, distance and direction), Incident review, Evidence, Sensor health and Settings. Show last update, mode and reason, GPS quality, data gaps, time uncertainty, buffer coverage, sync backlog and available storage. Distinguish no observations from no coverage. Keep assets local, render untrusted content safely and support keyboard and screen-reader use.
 
 Build an Android companion using the existing mobile stack if present, otherwise Kotlin and Compose. Prioritize the owner's Pixel Fold layout. Provide a large one-touch mark, clear recording status, pause, manual override, private review and pending-sync indicator. Work without Pico for owner marks and permitted phone inputs. Reconcile late events without double counting. Verify current Android permissions and supported APIs before implementation. For tracker alerts, provide a manual structured import when no supported integration exists. Never assume privileged access. Defer Android Auto until eligibility is verified.
 
@@ -193,7 +224,7 @@ Keep optional check-ins and trusted-contact sharing disabled until configured by
 |---|---|---|
 | M0 | Authority links, inventory, migration plan, baseline tests and capability matrix | Reproduce existing synthetic path without hardware |
 | M1 | GPS replay, state machine, accepted event import, local rule engine and dashboard timeline | One offline journey, two manual marks, one tracker warning and a reconnect produce one coherent review |
-| M2 | Parallel residential operation, zone episodes and baseline analysis | Home stays active while Pico travels. Repeated frames count once |
+| M2 | Parallel residential operation, zone episodes, cross-source correlation and baseline analysis | Home stays active while Pico travels. Repeated frames count once. A macro view extracts a visible pattern over time and a tactical view answers “Was I followed today?” with time, distance and direction evidence where available |
 | M3 | Pico summary adapter, quality monitoring and resource controls | Invalid RF samples create diagnostics only. Active SDR service remains uninterrupted |
 | M4 | Evidence buffer, private review, export, expiry and restore | Overlapping marks, power loss, disk pressure, late mark and checksum failure are visible |
 | M5 | Android pairing, offline marks, location fallback and secure sync | An offline phone reconnects once without duplicate incidents |
@@ -206,6 +237,7 @@ Keep optional check-ins and trusted-contact sharing disabled until configured by
 - Reject fresh, nested, legacy and disguised forbidden identifiers at both policy boundaries. Verify consent withdrawal and no sensitive values in error paths.
 - Exercise no fix, stale fixes, impossible jumps, source disagreement, poor accuracy, manual pause, time-zone changes, reboot and out-of-order data.
 - Test a busy street, repeated blue clothing, long single visit, neighboring masked zone, shared transit, nearby-only tracker scan and ordinary RF changes. Assert no identity or following claim.
+- Show repeated observations across time, distance and direction, including different GPS coordinates and missing fixes. Assert that people and selector sightings are labelled as recurring observations, not identities, and that missing coverage or coordinates never invent a distance, direction or all-clear. Test a macro pattern review and a tactical “Was I followed today?” review on the same data.
 - Test delayed acknowledgements, duplicate delivery, expired replay, full disk, unavailable encryption, camera obstruction, brownout recovery, concurrent export and deletion, and unauthorized household access.
 - Validate bounded memory, spool growth, end-to-end alert latency, camera frame loss, thermal throttling, battery draw when available and recovery time. Report workload, duration and hardware. Use a provisional target of two seconds for local mark acknowledgement under nominal load. Report measured percentiles.
 - Track false alerts per covered home hour and per journey, missed scripted events, duplicate reviews and missing evidence. Publish denominators and separate simulated from field results. Avoid unsupported effectiveness claims.
@@ -216,6 +248,6 @@ Run the repository's documented setup, Ruff and pytest commands. Run dashboard s
 
 Deliver working code, reviewed schema changes, migrations and rollback, reproducible fixtures, updated architecture and threat model, a source mapping table, configuration examples without secrets, Pico preflight and operator runbook, dashboard and Android instructions, benchmark records and a short release checklist. Include a traceability table linking each milestone to code, tests, evidence and remaining gaps.
 
-At each handoff, lead with what the owner can run today. Give the exact demo command, expected observations, changed files, test results, assumptions, unresolved hardware facts and next executable milestone. Keep the north star stable as implementation evolves. Update status in the roadmap and measurements in the benchmark log. Record explicit owner-approved changes to this mandate by date and rationale.
+At each handoff, lead with what the owner can run today. Give the exact demo command, expected observations, changed files, test results, assumptions, unresolved hardware facts and next executable milestone. Keep the north star stable as implementation evolves. Update status in the roadmap and measurements in the benchmark log. Record explicit owner-approved changes to this mandate by date and rationale. Keep raw-feed plugins in their separate repository and this GitHub repository as the independent correlation and visualization consumer.
 
 **Begin now with M0 and M1.** Continue through unblocked milestones. The measure of success is whether the owner can review a concerning event across home and travel, understand the limits of the evidence and preserve it safely even when the network fails.

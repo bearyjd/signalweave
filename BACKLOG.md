@@ -1,7 +1,14 @@
 # Backlog
 
-**[North Star v1.1](docs/NORTH-STAR.md)** governs product priorities and acceptance.
+**[North Star v1.2](docs/NORTH-STAR.md)** governs product priorities and acceptance.
 Earlier planning below is historical. Preserve measurements and open hardware checks.
+
+## Correlation and analyst views (North Star v1.2)
+- [ ] Add a shared correlation read model over accepted events (person/appearance episodes and selectors) with source lineage, coverage, distance, direction, expiry and withdrawal rules.
+- [ ] Build a **“seen again”** view that stitches observations over time, distance and direction, including different GPS coordinates, and labels them as recurring observations rather than identities.
+- [ ] Build a **macro** review workspace to filter, group, compare and export patterns across longer periods and sites, with rates per covered hour and coverage changes.
+- [ ] Build a **tactical** review for one journey, day or recent window that answers “Was I followed today?” with cited events, gaps, uncertainty and alternative explanations.
+- [ ] Add the separate video/appearance raw-feed plugin (its own workflow and release cycle); keep the host correlated from accepted events only.
 
 ## Needs hardware
 - [ ] Run benchmarks B1-B10 on the Pi 5 (research/HARDWARE-BENCHMARKS.md). Done 2026-12-14: B1, B2 (fails at 30 MSPS), B3, B9, B8/B10 broker stop and edge kill, partial B4; 2026-12-28: B8 spool write rate on the SD card. Left: B5 webcam (partial), B6 detector (partial), B7 GPS, B8 on an

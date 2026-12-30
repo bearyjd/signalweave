@@ -2,9 +2,15 @@
 
 # SignalWeave
 
-**[North Star v1.1](docs/NORTH-STAR.md)** governs product priorities and acceptance.
+**[North Star v1.2](docs/NORTH-STAR.md)** governs product priorities and acceptance.
 
-**Offline-first incident review for home and travel.**
+**Offline-first correlation and visualization to find patterns in people and selectors.**
+
+SignalWeave serves two analyst styles: **macro** review to find patterns and extract
+meaning over time and space, and **tactical** review to answer a narrow question such as
+**“Was I followed today?”**. The host stitches accepted observations into inspectable
+**“seen again”** patterns across time, distance and direction — including different GPS
+coordinates — without claiming identity.
 
 [Replay a synthetic journey](docs/JOURNEY-REPLAY.md) with
 `.venv/bin/python scripts/journey_demo.py`. Unwanted accompaniment review is experimental.
@@ -18,7 +24,9 @@ A local-first, self-hosted platform for property activity observation, environme
 longitudinal analytics and controlled RF privacy research. Licence: AGPL-3.0-or-later
 ([LICENSE](LICENSE), [ADR-0006](docs/ARCHITECTURE.md)).
 
-[Correlation and visualization](docs/CORRELATION-BOUNDARY.md) consume validated events. Optional plugins have a separate repository and release cycle.
+[Correlation and visualization](docs/CORRELATION-BOUNDARY.md) work from validated events as an
+independent layer hosted on GitHub. Optional plugins are raw data feeds in a
+[separate repository](https://git.grepon.cc/barbed2369/signalweave-plugin-mobile-bt-tpms) with its own release cycle.
 
 ## How it fits together
 
@@ -51,6 +59,7 @@ checks, trials and offline recovery.
 | Privacy: allowlist policy, masks, identifier blocking, consented presence | Tested |
 | API with local accounts and roles; web dashboard | Tested; checked in a headless browser |
 | Analytics: arrivals, dwell, occupancy, heatmap, anomalies, hour-of-week and rain-stratified baselines | Tested on synthetic data only |
+| Correlation and visualization: patterns in people and selectors, macro and tactical analyst views | Timeline, private journey review and identifier event contract exist; unified “seen again” cross-source and analyst workspaces are **planned** |
 | TLS deployment with per-node MQTT permissions | Tested on one amd64 host with rootless podman |
 | Camera detection (YOLOX-nano), zones, tracking | Video files, one sample image, one USB webcam (**one person counted live, one trial**) |
 | SDR aggregate spectrum | **Experimental** on one xA9. The original mismatched stack produced held blocks and overflow flags. [Matched measurements](research/overnight/20261221-radio-comparison/README.md) |

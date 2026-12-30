@@ -2836,6 +2836,30 @@ spool or export changes. Expire coverage with the journal. Older binaries ignore
 tables and cannot coordinate with the new worker. Stop it before rollback. See the
 [operator guide](PRIVATE-JOURNEYS.md) for lifecycle and manual overrides.
 
+<a id="adr-0055"></a>
+### ADR-0055: Host correlates accepted observations; plugins are raw feeds
+
+2026-12-30. Accepted by the owner in [North Star v1.2](NORTH-STAR.md). Experimental.
+SignalWeave is the correlation and visualization layer for finding patterns in people and
+selectors. Optional plugins, including the wireless identifier set, SDR rotation and the
+separate video/appearance workflow, are raw data feeds maintained and released separately
+from this GitHub repository. The host consumes only accepted events and works without
+plugin code, receivers or network access.
+
+Correlation presents recurring observations over time, distance and direction, including
+different GPS coordinates, as inspectable “seen again” patterns with coverage, uncertainty
+and source lineage. It serves **macro** analysts who extract meaning across longer histories
+and sites, and **tactical** analysts who answer questions such as “Was I followed today?”.
+An appearance match is not an identity match. Production profiles retain no raw identifiers,
+so selector recurrence there needs an approved minimized projection; lab identifier events
+remain experimental. No persistent identity graph is built.
+
+**Consequences.** Correlation algorithms, views and exports belong here; driver, decoding
+and capture work belongs in plugin repositories. Consumers need a compatible host release
+for new event types or metadata keys, and older cores still refuse unknown events. The cost
+of reversing is moderate: the data contract and visualization layer are shared, while the
+plugin repository boundary remains a release and ownership choice.
+
 ## Open questions
 - Zone polygons are in image space; world-space mapping would be needed for speed or distance.
 - Clock reconciliation across nodes with `timestamp_uncertainty_ms`.

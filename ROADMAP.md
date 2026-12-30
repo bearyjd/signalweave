@@ -1,20 +1,26 @@
 # Roadmap
 
-**[North Star v1.1](docs/NORTH-STAR.md)** governs product priorities and acceptance.
+**[North Star v1.2](docs/NORTH-STAR.md)** governs product priorities and acceptance.
 Earlier planning below is historical. Preserve measurements and open hardware checks.
+
+SignalWeave is the independent correlation and visualization layer for finding patterns in
+people and selectors. Optional plugins are raw data feeds maintained separately; this
+repository works from accepted events. Macro analysts extract meaning over time and space,
+while tactical analysts answer questions such as **“Was I followed today?”**.
 
 ## Active milestones
 
 Follow §11 in order. M0 establishes the baseline, M1 delivers offline journey review,
-M2 covers concurrent home activity and clothing history, M3 integrates Pico summaries,
-M4 secures evidence, M5 adds Android and M6 verifies field operation.
+M2 covers concurrent home activity, clothing history, cross-source correlation and analyst
+views, M3 integrates Pico summaries, M4 secures evidence, M5 adds Android and M6 verifies
+field operation.
 [Baseline, operator steps and source mapping](docs/JOURNEY-REPLAY.md)
 
 | Step | Available evidence | Open acceptance work |
 |---|---|---|
 | M0 | ADR-0052, preflight, source mapping and baseline | Confirm Pico inventory and release checks |
 | M1 | [Synthetic GPS replay and gpsd binding](docs/JOURNEY-REPLAY.md), [owner controls, local GPS worker, home zone and manual transfer](docs/PRIVATE-JOURNEYS.md), dashboard_journey.py | Automatic private sync, phone fallback and field validation |
-| M2 | test_vision.py, test_event_history.py and test_timeline.py | Field evaluation and incident exclusions from baseline learning |
+| M2 | test_vision.py, test_event_history.py and test_timeline.py | Field evaluation and incident exclusions from baseline learning; cross-source “seen again” patterns over time, distance and direction, plus macro and tactical analyst views |
 | M3 | test_sdr_summary.py, synthetic overflow | Wire the existing approved producer on Pico, benchmark resource limits |
 | M4 | Synthetic report, manifest and altered-file test | Encrypted segment buffer, holds, expiry, recovery |
 | M5 | Synthetic phone warning and deduplication only | Android pairing, UI and device verification |
@@ -97,17 +103,18 @@ Finding network cameras by themselves (ONVIF; an RTSP address is accepted today,
 places where a camera is not welcome, other languages, seasonal patterns, PostgreSQL beyond experimental.
 
 ## Not planned, on purpose
-- Face or plate recognition, or following people or vehicles between cameras.
+- Face or plate recognition (coarse appearance labels and selector correlation are planned).
 - Video archives, or clips kept by default.
-- Decoding radio signals, identifying devices by radio, or transmitting.
+- Decoding radio signals, identifying devices by radio in production profiles, or transmitting.
 - A required vendor account or cloud service.
 
 The rules behind this are in [AGENTS.md](AGENTS.md) and [docs/PRIVACY.md](docs/PRIVACY.md). Isolated lab experiments with
 consenting test devices stay separate from the product (ADR-0007).
 
 ## Decisions of the owner
-Nothing on this list waits for a decision. Decided on 2026-12-29: the built defaults and the written recommendations are
-accepted.
+Nothing on this list waits for a decision. Decided on 2026-12-30: SignalWeave is the correlation and visualization
+tool for patterns in people and selectors; plugins are raw data feeds maintained separately, and the host supports macro
+and tactical analysts. Decided on 2026-12-29: the built defaults and the written recommendations are accepted.
 - Setup and updates from a browser (item 3):
   - Choosing a prepared sensor in the dashboard stays (ADR-0031, off by default).
   - Item 3 counts as done although the first install, a new Pi and what is written in `edge.toml` need a terminal. So does

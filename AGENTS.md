@@ -1,17 +1,23 @@
 # AGENTS.md: instructions for coding agents working on SignalWeave
 
-**[North Star v1.1](docs/NORTH-STAR.md)** governs product priorities and acceptance.
+**[North Star v1.2](docs/NORTH-STAR.md)** governs product priorities and acceptance.
 
 ## Assignment for correlation, visualization and optional plugins
 
-The owner maintains optional plugins in the independent signalweave-plugins repository.
-Agents may work on correlation and visualization of accepted events in this checkout,
-and may implement the IMSI/IMEI grabber, Bluetooth MAC, Wi-Fi MAC and TPMS plugins in
-the owner's repository. Plugin implementations, dependencies and releases stay in
-signalweave-plugins; the SDK, event contract and host adapters stay here. When a plugin
-needs a new registered event type or metadata key, add it here with a test and update
-docs/EVENT-SCHEMA.md. Use the documented event contract and synthetic fixtures for
-analysis tests. See [the ownership agreement](docs/CORRELATION-BOUNDARY.md).
+SignalWeave is the independent **correlation and visualization** layer for finding
+patterns in people and selectors, serving macro analysts who extract meaning over time
+and tactical analysts who ask “Was I followed today?”. Optional plugins are raw data
+feeds maintained separately in the owner's
+[signalweave-plugin-mobile-bt-tpms](https://git.grepon.cc/barbed2369/signalweave-plugin-mobile-bt-tpms)
+repository on `git.grepon.cc`; the separate video/appearance workflow is another raw
+feed. Agents may work on correlation and visualization of accepted events in this
+checkout, and may implement the IMSI/IMEI grabber, Bluetooth MAC, Wi-Fi MAC and TPMS
+plugins in the owner's repository. Plugin implementations, dependencies and releases
+stay there; the SDK, event contract, host adapters and visualization layer stay here and
+work independently of plugin releases. When a plugin needs a new registered event type or
+metadata key, add it here with a test and update docs/EVENT-SCHEMA.md. Use the documented
+event contract and synthetic fixtures for analysis tests. See
+[the ownership agreement](docs/CORRELATION-BOUNDARY.md).
 
 ## Hard rules (do not relax without an ADR and owner approval)
 - **Privacy**: never add code that retains MAC/BSSID/BLE address/IMSI/IMEI/TPMS ID/plate/face data
