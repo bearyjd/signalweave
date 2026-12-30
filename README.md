@@ -2,7 +2,7 @@
 
 # SignalWeave
 
-**[North Star v1.3](docs/NORTH-STAR.md)** governs product priorities and acceptance.
+**[North Star v1.4](docs/NORTH-STAR.md)** governs product priorities and acceptance.
 
 **Offline-first correlation and visualization to find patterns in people and selectors.**
 

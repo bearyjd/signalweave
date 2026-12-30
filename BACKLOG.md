@@ -1,14 +1,15 @@
 # Backlog
 
-**[North Star v1.3](docs/NORTH-STAR.md)** governs product priorities and acceptance.
+**[North Star v1.4](docs/NORTH-STAR.md)** governs product priorities and acceptance.
 Earlier planning below is historical. Preserve measurements and open hardware checks.
 
-## Correlation and analyst views (North Star v1.3)
+## Correlation and analyst views (North Star v1.4)
 - [x] Keep a synthetic-only analysis smoke path for censored models: run it with no plugin checkout, hardware, raw capture or network, and assert synthetic provenance on its fixtures. `scripts/multi_int_fusion.py`, `tests/test_multi_int_fusion.py` and the `multi-int-fusion` workflow ([guide](docs/MULTI-INT-FUSION.md)).
 - [x] Add a shared correlation read model over accepted events (person/appearance episodes and selectors) with source lineage, coverage, distance, direction, expiry and withdrawal rules. `signalweave_analytics.fusion`; callers supply accepted unexpired events and withdrawal clears linked history.
 - [x] Build a **“seen again”** view that stitches observations over time, distance and direction, including different GPS coordinates, and labels them as recurring observations rather than identities. Read model plus generated lab/production review pages.
 - [ ] Build an interactive **macro** review workspace to filter, group, compare and export patterns across longer periods and sites, with rates per covered hour and coverage changes. The offline summary reports rates per covered hour, gaps and changes; dashboard filters and export remain.
 - [x] Build a **tactical** review for one journey, day or recent window that answers “Was I followed today?” with cited events, gaps, uncertainty and alternative explanations. Generated offline `fusion.json`/`review.html`; dashboard integration remains in M2.
+- [ ] Build the bounded **same-person association probability** engine: link a blue-clothing appearance cohort to the same MAC and IMSI observed in time and space, start from a low prior, raise the probability only with independent consistent visits, lower it on contradiction, report evidence/uncertainty/gaps and keep it lab-first without a persistent identity graph (North Star §7).
 - [ ] Add the separate video/appearance raw-feed plugin (its own workflow and release cycle); keep the host correlated from accepted events only.
 
 ## Needs hardware

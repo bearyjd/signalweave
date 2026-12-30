@@ -125,6 +125,6 @@ steps; the pipeline itself is offline. The workflow needs no secrets, hardware o
 checkout, and keeps `contents: read`.
 
 Experimental: this validates host correlation and privacy behavior on synthetic fixtures,
-not hardware, real captures or field accuracy. See [North Star v1.3](NORTH-STAR.md),
+not hardware, real captures or field accuracy. See [North Star v1.4](NORTH-STAR.md),
 [the ownership boundary](CORRELATION-BOUNDARY.md) and
 [ADR-0055/ADR-0056/ADR-0057](ARCHITECTURE.md#adr-0055).

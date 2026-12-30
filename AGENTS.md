@@ -1,6 +1,6 @@
 # AGENTS.md: instructions for coding agents working on SignalWeave
 
-**[North Star v1.3](docs/NORTH-STAR.md)** governs product priorities and acceptance.
+**[North Star v1.4](docs/NORTH-STAR.md)** governs product priorities and acceptance.
 
 ## Assignment for correlation, visualization and optional plugins
 
