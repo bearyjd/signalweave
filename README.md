@@ -68,7 +68,7 @@ checks, trials and offline recovery.
 | Privacy: allowlist policy, masks, identifier blocking, consented presence | Tested |
 | API with local accounts and roles; web dashboard | Tested; checked in a headless browser |
 | Analytics: arrivals, dwell, occupancy, heatmap, anomalies, hour-of-week and rain-stratified baselines | Tested on synthetic data only |
-| Correlation and visualization: patterns in people and selectors, macro and tactical analyst views | Timeline, private journey review, identifier event contract and synthetic [Multi-INT fusion](docs/MULTI-INT-FUSION.md) “seen again” review exist; bounded selector-to-person/vehicle association probability, interactive dashboard analyst workspaces and filters are **planned** |
+| Correlation and visualization: patterns in people and selectors, macro and tactical analyst views | Timeline, private journey review, identifier event contract and synthetic [Multi-INT fusion](docs/MULTI-INT-FUSION.md) “seen again” review exist; run `.venv/bin/python scripts/multi_int_fusion.py --demo` for synthetic Patterns and Tactical dashboards with **experimental** bounded associations |
 | TLS deployment with per-node MQTT permissions | Tested on one amd64 host with rootless podman |
 | Camera detection (YOLOX-nano), zones, tracking | Video files, one sample image, one USB webcam (**one person counted live, one trial**) |
 | SDR aggregate spectrum | **Experimental** on one xA9. The original mismatched stack produced held blocks and overflow flags. [Matched measurements](research/overnight/20261221-radio-comparison/README.md) |

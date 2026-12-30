@@ -279,6 +279,7 @@ def test_workflow_is_pinned_and_uses_synthetic_data_only():
     assert "multi_int_fusion.py --out" in workflow
     assert "multi_int_fusion.py --verify" in workflow
     assert "tests/test_multi_int_fusion.py" in workflow
+    assert "dashboard_states.py fusion" in workflow
     assert "upload-artifact@" in workflow
     assert "secrets." not in workflow and "signalweave-plugin" not in workflow
     for line in workflow.splitlines():
