@@ -256,6 +256,10 @@ def test_script_artifacts_are_deterministic_checksummed_and_redacted(tmp_path):
                  "production/events.jsonl", "production/fusion.json", "production/review.html",
                  "summary.json", "MANIFEST.sha256"):
         assert (first / name).read_bytes() == (second / name).read_bytes()
+    for profile in ("lab", "production"):
+        rows = (first / profile / "events.jsonl").read_text().splitlines()
+        health = [e["metadata"] for e in map(json.loads, rows) if e["event_type"] == "sensor.health"]
+        assert health and all("state" in m and "poll_ms" not in m for m in health)
     assert run("--verify", first).returncode == 0
     output = run("--verify", first).stdout
     assert "Checksums match" in output and "no raw identifiers" in output

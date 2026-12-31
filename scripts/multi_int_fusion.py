@@ -50,7 +50,13 @@ def _json(value):
 
 def _events_jsonl(events):
     ordered = sorted(events, key=lambda e: (parse_ts(e["timestamp"]), e["event_id"]))
-    return "".join(json.dumps(e, sort_keys=True) + "\n" for e in ordered)
+    lines = []
+    for event in ordered:
+        # The supervisor measures wall-clock poll time even for scripted sensors.
+        if event["event_type"] == "sensor.health":
+            event = dict(event, metadata={k: v for k, v in event["metadata"].items() if k != "poll_ms"})
+        lines.append(json.dumps(event, sort_keys=True) + "\n")
+    return "".join(lines)
 
 
 def _raw_values_in(value):

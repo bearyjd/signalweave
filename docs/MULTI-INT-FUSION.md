@@ -20,6 +20,10 @@ Open `/tmp/signalweave-fusion/production/review.html` or `lab/review.html` local
 Omitting `--out` prints `summary.json` to standard output. `--verify` checks the SHA-256
 manifest and refuses any raw identifier in a production artifact.
 
+Both synthetic JSONL exports omit the optional `sensor.health` field `poll_ms`.
+It measures execution time on the runner and varies with load. The core keeps the
+original measurement and the exports retain sensor states and errors.
+
 The scenario has a fixed UTC clock (08:00–09:20 on 30 December 2026), deterministic event
 ids and `provenance.synthetic = true` on every accepted event. It includes:
 
