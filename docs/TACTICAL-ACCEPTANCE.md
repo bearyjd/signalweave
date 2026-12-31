@@ -30,7 +30,7 @@ additional to the pytest counts.
 | M1 | [Synthetic journey](JOURNEY-REPLAY.md), real temporary owner journal, dropped receipt, private handover, responsive offline UI | GPS reception and real outages on the portable node |
 | M2 | [Synthetic fusion](MULTI-INT-FUSION.md), history, timeline, Patterns and Tactical in Chromium | Field accuracy, baseline exclusions and false-positive rates |
 | M3 | Eight simulated hours of portable and home radio summaries, invalid samples, queue pressure, restart and recovery | Approved Pico producer, throughput, load and temperature measurements |
-| M4 | [Metadata retention and replay](TACTICAL-EVIDENCE.md), overlapping incidents, failed writes and tamper detection | Masking, encrypted media storage and physical power interruption |
+| M4 | [Metadata retention and replay](TACTICAL-EVIDENCE.md), overlapping incidents, stale hold recovery, expired replay, failed writes and tamper detection | Masking, encrypted media storage and physical power interruption |
 | M5 | [Offline phone handoff](TACTICAL-PHONE.md), duplicate delivery, authorization, expiry and restore | Native Android app, pairing, permissions and secure background sync |
 | M6 | Local SQLite recovery drills and mark commit benchmark | Supervised field trial, deployment, rollback and sign-off |
 

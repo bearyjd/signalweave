@@ -1,9 +1,13 @@
 """M4 offline evidence drill checks."""
 import hashlib
 import json
+import runpy
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
+
+import pytest
 
 SCRIPT = Path(__file__).parents[1] / "scripts/tactical_evidence.py"
 
@@ -29,6 +33,11 @@ def test_recovery_and_expiry(tmp_path):
     assert audit["retry_committed"]["shared"] == 69
     assert audit["retry_committed"]["retained"] == {"mark-320": 86, "mark-530": 90}
     assert audit["held"]["owner"] == "demo-owner"
+    assert "restore_blocked_without_hold_state" in audit
+    assert audit["restored_before_release"]["retained"] == {"mark-320": 86}
+    assert audit["restored_after_release"]["retained"] == {}
+    assert audit["expired_replays_rejected"]["remaining"] == {"incidents": 0, "claims": 0, "slots": 0}
+    assert audit["expired_replays_rejected"]["rejected"] == 3
     assert audit["released_and_expired"]["retained"] == {}
     assert audit["expired_unheld"]["utc"] == "2027-01-01T14:08:50Z"
 
@@ -47,3 +56,24 @@ def test_reject_replaced_manifest_and_missing_files(tmp_path):
     assert b"present" in payload.read_bytes()
     payload.unlink()
     assert run(folder).returncode != 0
+
+
+def test_restore_quarantines_incomplete_state_and_retries(tmp_path):
+    drill = runpy.run_path(str(SCRIPT))
+    ttl = drill["TTL"]
+    target = tmp_path / "clean.db"
+    with closing(drill["store"](":memory:")) as snapshot:
+        with snapshot:
+            assert drill["attach"](snapshot, "a", 0, 0, [0], now=ttl - 1) == [0]
+            assert drill["attach"](snapshot, "b", 0, 0, [0], now=ttl) is None
+        for state in (None, {"absent": ("owner", ttl)}):
+            with pytest.raises(RuntimeError):
+                drill["restore"](snapshot, target, ttl, state)
+            assert not target.exists()
+        assert drill["restore"](snapshot, target, ttl, {}) == ([], {})
+        assert drill["restore"](snapshot, None, ttl, {}) == ([], {})
+        assert drill["counts"](snapshot) == {"a": 1}
+        with pytest.raises(FileExistsError):
+            drill["restore"](snapshot, target, ttl, {"a": ("owner", ttl)})
+        with closing(drill["store"](target)) as clean:
+            assert drill["counts"](clean) == {}

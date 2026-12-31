@@ -39,8 +39,10 @@ def store(path):
     return db
 
 
-def attach(db, key, when, received, samples):
+def attach(db, key, when, received, samples, *, now):
     """Replay a completed window. Only metadata available at the mark or later qualifies."""
+    if now >= when + TTL:
+        return None  # An expired replay is distinct from an accepted mark with no available samples.
     db.execute("INSERT INTO incidents VALUES (?,?,NULL,NULL)", (key, when + TTL))
     oldest = received - BEFORE
     eligible = sorted(t for t in samples if max(oldest, when - BEFORE) <= t < when + AFTER)
@@ -53,8 +55,14 @@ def counts(db):
     return dict(db.execute("SELECT i.id,count(c.at) FROM incidents i LEFT JOIN claims c USING(id) GROUP BY i.id"))
 
 
-def expire(db, at):
+def expire(db, at, *, current_holds=None):
+    """When recovering, replace the snapshot's hold state within the expiry transaction."""
     with db:
+        if current_holds is not None:
+            db.execute("UPDATE incidents SET owner=NULL, review_due=NULL")
+            for key, (owner, due) in current_holds.items():
+                changed = db.execute("UPDATE incidents SET owner=?, review_due=? WHERE id=?", (owner, due, key))
+                require(changed.rowcount == 1, "backup missing held incident")
         db.execute("DELETE FROM incidents WHERE expires <= ? AND owner IS NULL", (at,))
         db.execute("DELETE FROM slots WHERE NOT EXISTS(SELECT 1 FROM claims WHERE claims.at=slots.at)")
     return [row[0] for row in db.execute("SELECT at FROM slots ORDER BY at")]
@@ -63,6 +71,20 @@ def expire(db, at):
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
+
+
+def restore(snapshot, target, at, current_holds):
+    """Reconcile a fresh, private copy before returning any metadata to the caller."""
+    require(current_holds is not None, "current hold state unavailable")
+    with closing(store(":memory:")) as recovered:
+        snapshot.backup(recovered)
+        slots = expire(recovered, at, current_holds=current_holds)
+        require(not recovered.execute("PRAGMA foreign_key_check").fetchall(), "orphaned claims")
+        if target is not None:
+            target.touch(exist_ok=False)
+            with closing(sqlite3.connect(target)) as clean:
+                recovered.backup(clean)
+        return slots, counts(recovered)
 
 
 def drill(path):
@@ -81,10 +103,10 @@ def drill(path):
 
     with closing(store(path)) as db:
         with db:
-            left = attach(db, first, first_at, first_at, samples)
+            left = attach(db, first, first_at, first_at, samples, now=first_at + AFTER)
         # Abort after writing all rows, before commit. Closing exercises SQLite rollback on reopen.
-        attach(db, second, second_at, second_at, samples)
-    with closing(store(path)) as db:
+        attach(db, second, second_at, second_at, samples, now=second_at + AFTER)
+    with closing(store(path)) as db, closing(sqlite3.connect(":memory:")) as snapshot:
         require(counts(db) == {first: len(left)}, "uncommitted incident survived")
         require(expire(db, second_at + AFTER) == left, "lost first incident")
         record(second_at + AFTER, "reopen_after_uncommitted_write", retained=counts(db))
@@ -92,7 +114,7 @@ def drill(path):
                       BEGIN SELECT RAISE(ABORT, 'simulated quota'); END""")
         try:
             with db:
-                attach(db, second, second_at, second_at, samples)
+                attach(db, second, second_at, second_at, samples, now=second_at + AFTER)
         except sqlite3.IntegrityError as exc:
             require(str(exc) == "simulated quota", "unexpected write error")
         else:
@@ -101,25 +123,58 @@ def drill(path):
         record(second_at + AFTER, "quota_rejected", retained=counts(db))
         db.execute("DROP TRIGGER quota")
         with db:
-            right = attach(db, second, second_at, second_at, samples)
+            right = attach(db, second, second_at, second_at, samples, now=second_at + AFTER)
         shared = db.execute("SELECT count(*) FROM (SELECT at FROM claims GROUP BY at HAVING count(*)=2)").fetchone()[0]
         require(shared == len(set(left) & set(right)) > 0, "missing shared references")
         record(second_at + AFTER, "retry_committed", shared=shared, retained=counts(db))
         received = trip["transport"][-1][0]
         with db:
-            late = attach(db, "late-phone", 300, received, samples)
+            late = attach(db, "late-phone", 300, received, samples, now=received)
         require(not late, "late mark substituted newer evidence")
         record(received, "late_window_overwritten")
         with db:
             db.execute("UPDATE incidents SET owner=?,review_due=? WHERE id=?", ("demo-owner", TTL + 900, first))
         record(received, "held", incident=first, owner="demo-owner", review_due=stamp(TTL + 900))
+        db.backup(snapshot)
+        require(snapshot.execute("SELECT owner FROM incidents WHERE id=?", (first,)).fetchone() == ("demo-owner",)
+                and counts(snapshot)[first] == len(left), "backup lacks held incident")
+
+        # The surviving primary models an independent, complete source of current hold decisions.
+        def holds():
+            return {k: (owner, due) for k, owner, due in
+                    db.execute("SELECT id, owner, review_due FROM incidents WHERE owner IS NOT NULL")}
+
         require(expire(db, second_at + TTL - 1) == sorted(set(left) | set(right)), "premature expiry")
         require(expire(db, second_at + TTL) == left and counts(db) == {first: len(left)}, "hold or expiry failed")
         record(second_at + TTL, "expired_unheld", retained=counts(db))
+        review = TTL + 900
+        try:
+            restore(snapshot, None, review, None)
+        except RuntimeError as exc:
+            require(str(exc) == "current hold state unavailable", "unexpected restore failure")
+        else:
+            raise RuntimeError("restore allowed without current hold decisions")
+        record(review, "restore_blocked_without_hold_state")
+        # A review deadline is not a release. The held samples must survive this restore.
+        slots, retained = restore(snapshot, None, review, holds())
+        require(slots == left and retained == counts(db), "restore lost held samples or revived unheld ones")
+        record(review, "restored_before_release", retained=retained)
         with db:
             db.execute("UPDATE incidents SET owner=NULL,review_due=NULL WHERE id=?", (first,))
         require(not expire(db, TTL + 900) and not counts(db), "retained data after release")
         record(TTL + 900, "released_and_expired", retained=counts(db))
+        restored = path.with_name("restored.db")
+        require(restore(snapshot, restored, review + 1, holds()) == ([], {}), "stale hold resurrected")
+        record(review + 1, "restored_after_release", retained={})
+        with closing(store(restored)) as reopened:
+            with reopened:
+                for when, key, receipt in [(first_at, first, first_at), (second_at, second, second_at),
+                                           (300, "late-phone", received)]:
+                    require(attach(reopened, key, when, receipt, samples, now=review + 2) is None, "expired replay")
+            remaining = {table: reopened.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                         for table in ("incidents", "claims", "slots")}
+            require(not any(remaining.values()), "data returned after restart")
+            record(review + 2, "expired_replays_rejected", rejected=3, remaining=remaining)
     windows = []
     for (at, key), slots, receipt in zip([*marks, (300, "late-phone")], [left, right, late],
                                          [first_at, second_at, received], strict=True):
