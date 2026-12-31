@@ -1,5 +1,6 @@
 """The M5 demo uses only disposable synthetic profiles."""
 import json
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -27,6 +28,9 @@ def test_offline_phone_handoff(tmp_path):
         "reconnect_utc": "2026-12-29T14:00:00Z",
         "offline_actions": ["mark", "travel", "mark"],
         "saved": 3,
+        "pending_reports": {"lost_receipt": 3, "conflict": 3, "partial_ack": 1, "drained": 0},
+        "conflict_rolled_back": True,
+        "matches_in_order_review": True,
         "redelivered_duplicates": 3,
         "review_reasons": ["phone_reported_travel"],
         "other_admin_denied": True,
@@ -37,3 +41,16 @@ def test_offline_phone_handoff(tmp_path):
     }
     assert subprocess.run(command, cwd=tmp_path, capture_output=True).returncode != 0
     assert (folder / "phone.json").read_bytes() == contents[1]
+
+
+@pytest.mark.parametrize("receipt", [
+    {"saved": 1, "duplicates": 0, "expired": 0},
+    {"saved": 1, "duplicates": 0, "expired": 1},
+])
+def test_incomplete_or_expired_receipt_keeps_pending(tmp_path, receipt):
+    demo = runpy.run_path(str(DEMO))
+    rows = demo["portable_batch"](tmp_path)["reports"]
+    assert demo["pending"](tmp_path) == rows
+    with pytest.raises(RuntimeError, match="incomplete receipt"):
+        demo["deliver"](tmp_path, lambda body: receipt, rows[:2])
+    assert demo["pending"](tmp_path) == rows

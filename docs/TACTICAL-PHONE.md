@@ -13,14 +13,34 @@ owner. The writer commits two marks and one phone travel warning, reopening the
 journal between reports. It exports them with the existing handoff command.
 FastAPI's in-process client then exercises the real private journey endpoints.
 
-A successful run writes only `phone.json`. The drill exits unsuccessfully if
-another administrator can access the reports, a future timestamp allows a partial
-import, or original report times change. After reconnect the owner sees three new
-reports and a travel warning. A retry after a lost receipt and server restart must
-count all three as duplicates. The drill checks the 72-hour expiry boundary, restores
-a closed temporary database snapshot after expiry and confirms that opening the
-journal prunes the old reports before display. Replaying the handoff must leave zero
-entries. The result omits random credentials, request IDs and the original handoff.
+A successful run writes only `phone.json`. It excludes credentials, report IDs
+and handoff contents. A different administrator cannot read or submit reports.
+A batch with a future timestamp must leave the journal unchanged.
+
+## Interrupted reconnect
+
+The writer reloads the original transfer file and a temporary SQLite receipt
+table. The in-process server reopens the journal between attempts. The simulated
+phone keeps an entire request pending if the receipt is incomplete or includes
+expired rows. Aggregate counts alone cannot tell it which individual rows expired.
+
+| Attempt | Required server outcome | Pending on phone |
+| --- | --- | --- |
+| Latest mark and warning arrive in reverse order, receipt lost | Both stored | 3 |
+| Oldest mark plus a conflicting copy of the warning | Reject both and preserve the prior state | 3 |
+| Oldest mark and original warning | One save and one duplicate | 1 |
+| Latest mark retried after restart | One duplicate | 0 |
+| Full original handoff delivered again | Three duplicates | 0 |
+
+The final entries, original timestamps, review reasons, urgency and rule must
+match a separate journal that received all reports in order. The drill checks
+the 72-hour expiry boundary, restores a closed temporary database snapshot after
+expiry and confirms that opening the journal prunes old reports before display.
+Replaying the handoff must leave zero entries.
+
+The receipt table models a single synthetic transfer with synchronous responses.
+It does not implement background retries, receipt authentication, process kills
+during writes or a production phone queue.
 
 This tests [private journal](PRIVATE-JOURNEYS.md) behavior with a simulated clock
 and a synthetic writer. A snapshot restored **before** expiry may still restore

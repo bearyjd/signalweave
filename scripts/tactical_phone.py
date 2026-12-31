@@ -2,8 +2,10 @@
 import argparse
 import json
 import shutil
+import sqlite3
 import sys
 import tomllib
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -56,6 +58,25 @@ def portable_batch(root):
     return batch
 
 
+def pending(root):
+    """Reload immutable handoff rows and durable acknowledgements after each disconnect."""
+    reports = json.loads((root / "transfer" / "reports-1.json").read_text())["reports"]
+    with closing(sqlite3.connect(root / "receipts.db")) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS acknowledged(id TEXT PRIMARY KEY)")
+        done = {key for key, in db.execute("SELECT id FROM acknowledged")}
+    return [row for row in reports if row["id"] not in done]
+
+
+def deliver(root, send, reports):
+    """Only acknowledge the exact synchronous request after a complete, unexpired receipt."""
+    receipt = send({"reports": reports})
+    require(receipt["expired"] == 0 and receipt["saved"] + receipt["duplicates"] == len(reports),
+            "incomplete receipt")
+    with closing(sqlite3.connect(root / "receipts.db")) as db, db:
+        db.executemany("INSERT OR IGNORE INTO acknowledged VALUES (?)", [(row["id"],) for row in reports])
+    return receipt
+
+
 def drill():
     # The client calls the ASGI app directly. Skip background timers that use wall time.
     with TemporaryDirectory(prefix="sw-phone-") as folder, patch("signalweave_api.app.datetime", clock(NOW)):
@@ -82,6 +103,11 @@ def drill():
         with journeys.transaction(journal, NOW - timedelta(hours=1)) as db:
             journeys.apply(db, NOW - timedelta(hours=1), {"id": str(uuid4()), "action": "start", "revision": None})
         batch = portable_batch(root)
+        control = root / "in-order.db"
+        shutil.copy2(journal, control)
+        with journeys.transaction(control, NOW) as db:
+            journeys.apply(db, NOW, batch)
+            reference = journeys.snapshot(db, NOW)
         client = login("other")
         require(client.get(URL).status_code == 404, "owner-only read")
         send(batch, 404)
@@ -94,18 +120,45 @@ def drill():
         send({"reports": [batch["reports"][0], future]}, 422)
         require(client.get(URL).json()["entries"] == before, "clock error rollback")
 
-        first = send(batch)
-        require(first["saved"] == 3 and first["reasons"] == ["phone_reported_travel"], "first reconnect")
+        # The two newest reports arrive backwards. The server commits but the phone loses the receipt.
+        _, warning, newest = pending(root)
+        partial = send({"reports": [newest, warning]})
+        require(partial["saved"] == 2 and partial["duplicates"] == 0, "partial reconnect")
+        client.close()
+        client = login("owner")
+        backlog = {"lost_receipt": len(pending(root))}
+        require(pending(root) == batch["reports"], "unacknowledged reports lost")
+        oldest, warning, newest = pending(root)
+        require(client.get(URL).json()["entries"] == partial["entries"], "partial reconnect durability")
+
+        # A conflict on the second row must also roll back the valid, previously unseen first row.
+        send({"reports": [oldest, dict(warning, action="mark")]}, 409)
+        require(client.get(URL).json()["entries"] == partial["entries"] and pending(root) == batch["reports"],
+                "conflict rollback")
+        backlog["conflict"] = len(pending(root))
+        overlap = deliver(root, send, [oldest, warning])
+        require(overlap["saved"] == overlap["duplicates"] == 1, "overlap receipt")
+        client.close()
+        client = login("owner")
+        remaining = pending(root)
+        require(remaining == [newest], "wrong report pending after restart")
+        backlog["partial_ack"] = len(remaining)
+        final = deliver(root, send, remaining)
+        require(final["duplicates"] == 1 and final["saved"] == 0 and not pending(root), "final acknowledgement")
+        backlog["drained"] = len(pending(root))
+        require(final["reasons"] == ["phone_reported_travel"], "reconciled review")
         expected = [(r["action"], parse_ts(r["at"])) for r in batch["reports"]]
-        observed = [(r["action"], parse_ts(r["at"])) for r in first["entries"] if r["imported"]]
+        observed = [(r["action"], parse_ts(r["at"])) for r in final["entries"] if r["imported"]]
         require(observed == expected, "original report times")
-        # Simulate a lost receipt. Reopen the server and redeliver the exact original IDs.
+        for key in ("entries", "reasons", "history_reasons", "urgency", "rule"):
+            require(final[key] == reference[key], "in-order comparison")
+        # An old copy of the full handoff may still arrive after the phone has drained its queue.
         client.close()
         backup = root / "snapshot.db"
         shutil.copy2(journal, backup)
         client = login("owner")
         retry = send(batch)
-        require(retry["duplicates"] == 3 and retry["saved"] == 0 and retry["entries"] == first["entries"],
+        require(retry["duplicates"] == 3 and retry["saved"] == 0 and retry["entries"] == final["entries"],
                 "duplicate suppression")
         expired = dict(future, at=format_ts(NOW - journeys.WINDOW))
         require(send({"reports": [expired]})["expired"] == 1, "expiry boundary")
@@ -127,9 +180,12 @@ def drill():
         "transport": "in-process API",
         "reconnect_utc": format_ts(NOW),
         "offline_actions": [action for action, _ in observed],
-        "saved": first["saved"],
+        "saved": partial["saved"] + overlap["saved"] + final["saved"],
+        "pending_reports": backlog,
+        "conflict_rolled_back": True,
+        "matches_in_order_review": True,
         "redelivered_duplicates": retry["duplicates"],
-        "review_reasons": first["reasons"],
+        "review_reasons": final["reasons"],
         "other_admin_denied": True,
         "future_batch_rolled_back": True,
         "expired_after_restore": replay["expired"],
