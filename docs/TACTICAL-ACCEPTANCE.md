@@ -31,7 +31,7 @@ additional to the pytest counts.
 | M2 | [Synthetic fusion](MULTI-INT-FUSION.md), history, timeline, Patterns and Tactical in Chromium | Field accuracy, baseline exclusions and false-positive rates |
 | M3 | Eight simulated hours of portable and home radio summaries, per-node missing intervals, invalid samples, queue pressure, restart and recovery | Approved Pico producer, throughput, load and temperature measurements |
 | M4 | [Metadata retention and replay](TACTICAL-EVIDENCE.md), overlapping incidents, stale hold recovery, expired replay, failed writes and tamper detection | Masking, encrypted media storage and physical power interruption |
-| M5 | [Offline phone handoff](TACTICAL-PHONE.md), interrupted delivery, pending receipts, conflict rollback, authorization, expiry and restore | Native Android app, pairing, permissions and secure background sync |
+| M5 | [Offline phone handoff](TACTICAL-PHONE.md), interrupted multi-page delivery, pending receipts, conflict rollback, authorization, expiry and restore | Native Android app, pairing, permissions and secure background sync |
 | M6 | Journey scorecard, local SQLite recovery drills and mark commit benchmark | Supervised field trial, deployment, rollback and sign-off |
 
 The eight-hour radio replay advances a simulated clock. The mark benchmark in

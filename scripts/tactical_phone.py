@@ -41,26 +41,46 @@ def require(condition, step):
         raise RuntimeError(f"Synthetic phone rehearsal failed at {step}")
 
 
-def portable_batch(root):
+def export_reports(root, schedule):
     phone = root / "portable.db"
     journeys.provision(phone)
     # Separate connections exercise durability across an offline process restart.
-    for minutes, action in [(30, "mark"), (15, "travel"), (5, "mark")]:
-        at = NOW - timedelta(minutes=minutes)
+    expected = []
+    for seconds, action in schedule:
+        at = NOW - timedelta(seconds=seconds)
+        key = str(uuid4())
+        expected.append({"id": key, "at": format_ts(at), "action": action})
         with journeys.transaction(phone, at) as db:
-            journeys.apply(db, at, {"id": str(uuid4()), "action": action})
+            journeys.apply(db, at, {"id": key, "action": action})
     transfer = root / "transfer"
     args = ["journeys", str(phone), "handoff", str(transfer)]
     with patch.object(sys, "argv", args), patch.object(journeys, "datetime", clock(NOW)):
         journeys.main()
-    batch = json.loads((transfer / "reports-1.json").read_text())
+    require(pending(root) == expected, "handoff differs from source")
+    return expected
+
+
+def portable_batch(root):
+    batch = {"reports": export_reports(root, [(1800, "mark"), (900, "travel"), (300, "mark")])}
     require([r["action"] for r in batch["reports"]] == ["mark", "travel", "mark"], "offline reports")
     return batch
 
 
 def pending(root):
     """Reload immutable handoff rows and durable acknowledgements after each disconnect."""
-    reports = json.loads((root / "transfer" / "reports-1.json").read_text())["reports"]
+    # The synthetic writer is frozen after export. A directory listing alone cannot detect a lost last page.
+    with journeys.transaction(root / "portable.db", NOW) as source:
+        original = [{"id": key, "at": format_ts(parse_ts(at)), "action": action}
+                    for key, at, action in source.execute("SELECT id,at,action FROM journal ORDER BY at,rowid")]
+    transfer = root / "transfer"
+    offsets = range(0, len(original), journeys.BATCH)
+    pages = [transfer / f"reports-{i + 1}.json" for i in range(len(offsets))]
+    require(set(transfer.glob("reports-*.json")) == set(pages), "incomplete page set")
+    reports = []
+    for page, offset in zip(pages, offsets, strict=True):
+        rows = json.loads(page.read_text())["reports"]
+        require(rows == original[offset:offset + journeys.BATCH], "page content mismatch")
+        reports.extend(rows)
     with closing(sqlite3.connect(root / "receipts.db")) as db:
         db.execute("CREATE TABLE IF NOT EXISTS acknowledged(id TEXT PRIMARY KEY)")
         done = {key for key, in db.execute("SELECT id FROM acknowledged")}
@@ -77,6 +97,44 @@ def deliver(root, send, reports):
     return receipt
 
 
+def paged_handoff(root, login):
+    """A warning after a full page must survive both a lost receipt and a client restart."""
+    root.mkdir()
+    rows = export_reports(root, [(i, "mark") for i in range(65, 1, -1)] + [(1, "travel")])
+    first, last = rows[:journeys.BATCH], rows[journeys.BATCH:]
+    require(len(first) == 64 and len(last) == 1, "page sizes")
+
+    def send(body, status=200):
+        response = client.post(URL, headers=HEADERS, json=body)
+        require(response.status_code == status, "paged journal response")
+        return response.json()
+
+    with closing(login()) as client:
+        before = client.get(URL).json()["entries"]
+        send({"reports": rows}, 422)
+        require(client.get(URL).json()["entries"] == before, "oversize batch rollback")
+        lost = send({"reports": first})
+        require(lost["saved"] == len(first) and not lost["reasons"], "first page commit")
+
+    with closing(login()) as client:
+        queued = pending(root)
+        require(queued == rows, "lost page receipt")
+        retry = deliver(root, send, queued[:journeys.BATCH])
+        require(retry["duplicates"] == len(first) and retry["saved"] == 0, "first page retry")
+
+    with closing(login()) as client:
+        tail = pending(root)
+        require(tail == last, "pending warning")
+        final = deliver(root, send, tail)
+        require(final["saved"] == 1 and final["duplicates"] == 0 and not pending(root), "warning receipt")
+        observed = [(r["action"], parse_ts(r["at"])) for r in final["entries"] if r["imported"]]
+        require(observed == [(r["action"], parse_ts(r["at"])) for r in rows], "paged report sequence")
+        require(final["reasons"] == ["phone_reported_travel"], "late page warning")
+    return {"page_sizes": [len(first), len(last)], "duplicates": retry["duplicates"],
+            "pending": [len(queued), len(tail), len(pending(root))], "saved": len(observed),
+            "warning_reviewed": True, "oversize_rejected": True}
+
+
 def drill():
     # The client calls the ASGI app directly. Skip background timers that use wall time.
     with TemporaryDirectory(prefix="sw-phone-") as folder, patch("signalweave_api.app.datetime", clock(NOW)):
@@ -88,8 +146,8 @@ def drill():
             auth.set_user(who, password, "admin")
         journeys.provision(journal, accounts, "owner")
 
-        def login(name):
-            app = create_app(str(root / "core.db"), str(accounts), journey_path=str(journal))
+        def login(name, path=journal):
+            app = create_app(str(root / "core.db"), str(accounts), journey_path=str(path))
             client = TestClient(app, base_url="https://localhost")
             response = client.post("/api/login", headers=HEADERS, json={"username": name, "password": password})
             require(response.is_success, "temporary login")
@@ -102,6 +160,9 @@ def drill():
 
         with journeys.transaction(journal, NOW - timedelta(hours=1)) as db:
             journeys.apply(db, NOW - timedelta(hours=1), {"id": str(uuid4()), "action": "start", "revision": None})
+        paged = root / "paged.db"
+        shutil.copy2(journal, paged)
+        pages = paged_handoff(root / "pages", lambda: login("owner", paged))
         batch = portable_batch(root)
         control = root / "in-order.db"
         shutil.copy2(journal, control)
@@ -179,6 +240,7 @@ def drill():
         "provenance": {"synthetic": True},
         "transport": "in-process API",
         "reconnect_utc": format_ts(NOW),
+        "multi_page": pages,
         "offline_actions": [action for action, _ in observed],
         "saved": partial["saved"] + overlap["saved"] + final["saved"],
         "pending_reports": backlog,

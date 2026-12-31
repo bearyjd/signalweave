@@ -38,6 +38,22 @@ the 72-hour expiry boundary, restores a closed temporary database snapshot after
 expiry and confirms that opening the journal prunes old reports before display.
 Replaying the handoff must leave zero entries.
 
+## Multi-page recovery
+
+A separate temporary owner journal receives 64 marks and a final phone warning.
+The command exports two files. Sending all 65 rows together must fail without
+changing the journal. After the first page commits, the simulated phone loses
+the receipt. Reopening both sides must still show 65 pending reports. Retrying
+the first page acknowledges 64 duplicates. Only the final warning remains
+pending, and delivering it must produce one travel review reason. The drill
+checks all original report times and actions and exports only aggregate results
+in the `multi_page` section of `phone.json`.
+
+Each simulated transfer uses a separate receipt table and a frozen source
+journal. Before applying receipts, the drill compares every page with the
+original ordered rows. A missing first, middle or last page or a substituted
+row fails the drill. A live writer would need a consistent export snapshot.
+
 The receipt table models a single synthetic transfer with synchronous responses.
 It does not implement background retries, receipt authentication, process kills
 during writes or a production phone queue.
