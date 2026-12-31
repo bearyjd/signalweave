@@ -29,7 +29,7 @@ additional to the pytest counts.
 | M0 | Pinned dependencies, lint, event pipeline and privacy boundaries | Inventory and installation-specific checks |
 | M1 | [Synthetic journey](JOURNEY-REPLAY.md), real temporary owner journal, dropped receipt, private handover, responsive offline UI | GPS reception and real outages on the portable node |
 | M2 | [Synthetic fusion](MULTI-INT-FUSION.md), history, timeline, Patterns and Tactical in Chromium | Field accuracy, baseline exclusions and false-positive rates |
-| M3 | Eight simulated hours of portable and home radio summaries, invalid samples, queue pressure, restart and recovery | Approved Pico producer, throughput, load and temperature measurements |
+| M3 | Eight simulated hours of portable and home radio summaries, per-node missing intervals, invalid samples, queue pressure, restart and recovery | Approved Pico producer, throughput, load and temperature measurements |
 | M4 | [Metadata retention and replay](TACTICAL-EVIDENCE.md), overlapping incidents, stale hold recovery, expired replay, failed writes and tamper detection | Masking, encrypted media storage and physical power interruption |
 | M5 | [Offline phone handoff](TACTICAL-PHONE.md), interrupted delivery, pending receipts, conflict rollback, authorization, expiry and restore | Native Android app, pairing, permissions and secure background sync |
 | M6 | Local SQLite recovery drills and mark commit benchmark | Supervised field trial, deployment, rollback and sign-off |
@@ -39,6 +39,21 @@ The eight-hour radio replay advances a simulated clock. The mark benchmark in
 Neither measures end-to-end hardware performance. Report time spent disconnected,
 missing coverage, false alerts per covered hour and per journey, missed scripted
 events and duplicates separately during a field trial.
+
+### Reading the M3 radio report
+
+In `radio/report.json`, `summary_availability` reports home and Pico separately.
+Each simulated node owes one summary at each scheduled UTC minute. A slot counts
+once if at least one valid band-power reading arrived with that timestamp.
+Diagnostics alone leave it missing. These are point observations. The replay
+makes no claim about reception between them.
+
+The fixture supplies all 480 home slots. Pico supplies 424 and misses 56 across
+48 intervals. Each interval includes `since` and excludes `until_exclusive`.
+Read `slot_causes` in minute order. For example, the 08:35–08:37 UTC gap has
+a stale reading followed by a future timestamp. An unexplained absence is
+`no_summary`. At 08:45 the queue drops six offers but delivers 64 usable
+readings for one slot. Check `drops_by_reason` for offer losses separately.
 
 ### Repeatability and privacy
 

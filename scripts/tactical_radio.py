@@ -14,6 +14,7 @@ from signalweave_events import format_ts  # noqa: E402
 
 START = datetime(2026, 12, 29, 8, tzinfo=timezone.utc)
 HOURS = 8
+CADENCE = timedelta(minutes=1)
 NORMAL = dict(band="test", calibrated=True, power=-75, floor=-89, occupancy=0.3)
 FAULTS = {5: ("overflow", {"overflow": True}), 15: ("rate_suspect", {"suspect": True}),
           25: ("uncalibrated", {"calibrated": False})}
@@ -25,6 +26,26 @@ def check(condition, reason):
         raise RuntimeError(reason)
 
 
+def availability(start, slots, observed, causes):
+    """Count scheduled summary slots, never infer continuous reception between readings."""
+    intervals = []
+    missing = 0
+    for tick in range(slots):
+        at = start + tick * CADENCE
+        if at in observed:
+            continue
+        missing += 1
+        if not intervals or intervals[-1]["until_exclusive"] != format_ts(at):
+            intervals.append({"since": format_ts(at), "slot_causes": []})
+        gap = intervals[-1]
+        gap["slot_causes"].append(causes.get(at, "no_summary"))
+        gap["until_exclusive"] = format_ts(at + CADENCE)
+    check(len(observed) + missing == slots, "Summary outside scheduled slots")
+    return {"expected_slots": slots, "usable_slots": len(observed), "missing_slots": missing,
+            "longest_gap_slots": max((len(g["slot_causes"]) for g in intervals), default=0),
+            "missing_intervals": intervals}
+
+
 def replay():
     mobile = SummaryAdapter("summary", "pico", synthetic=True)
     home = SummaryAdapter("summary", "home", synthetic=True)
@@ -32,10 +53,13 @@ def replay():
     home.start()
     counts, drops = Counter(), Counter()
     interruptions = []
+    observed = {"home": set(), "pico": set()}
+    causes = {}
+    slots = timedelta(hours=HOURS) // CADENCE
     peak_batch = peak_queued = 0
     try:
-        for tick in range(HOURS * 60):
-            now = START + timedelta(minutes=tick)
+        for tick in range(slots):
+            now = START + tick * CADENCE
             minute = tick % 60
             fault, changes = FAULTS.get(minute, (None, {}))
             reading = NORMAL | changes
@@ -61,6 +85,9 @@ def replay():
             check(len(normal) == 1 and normal[0].event_id == f"home-{tick:04d}" and home.ready
                   and normal[0].node_id == "home" and normal[0].event_type == "rf.band_power"
                   and "moving" not in normal[0].metadata, "Home input disrupted")
+            check(normal[0].timestamp == format_ts(now) and normal[0].provenance["synthetic"] is True
+                  and not normal[0].quality["flags"], "Unexpected home timestamp or quality")
+            observed["home"].add(now)
             counts["home_readings"] += 1
             if minute == 50:
                 mobile.start()
@@ -73,6 +100,7 @@ def replay():
                 for event in batch:
                     check(event.node_id == "pico" and event.event_id == f"pico-{tick}-{emitted}"
                           and event.provenance["synthetic"] is True, "Unexpected source or order")
+                    check(event.timestamp == format_ts(now), "Unexpected portable timestamp")
                     emitted += 1
                     if fault:
                         check(event.event_type == "sensor.health" and event.metadata == {"state": "degraded"}
@@ -81,6 +109,7 @@ def replay():
                     else:
                         check(event.event_type == "rf.band_power" and not event.quality["flags"]
                               and event.metadata.get("moving", False) == (minute < 30), "Bad aggregate")
+                        observed["pico"].add(now)
                         counts["readings"] += 1
 
             reason = {35: "stale", 36: "future", 40: "invalid_input", 45: "queue_full", 50: "restart"}.get(minute)
@@ -95,6 +124,7 @@ def replay():
             if lost:
                 drops[reason] += lost
             if fault or reason:
+                causes[now] = fault or reason
                 interruptions.append(dict(at=format_ts(now), reason=fault or reason, dropped=lost,
                                           rejected=rejected, usable=emitted if not fault else 0))
             if minute in (6, 16, 26, 37, 41, 46, 51):
@@ -105,7 +135,11 @@ def replay():
         home.stop()
     check(home.dropped == 0 and mobile.dropped == sum(drops.values()), "Unaccounted backlog")
     return dict(provenance={"synthetic": True}, hardware_tested=False, start_utc=format_ts(START),
-                until_utc=format_ts(START + timedelta(hours=HOURS)), cadence_seconds=60,
+                until_utc=format_ts(START + timedelta(hours=HOURS)), cadence_seconds=int(CADENCE.total_seconds()),
+                summary_availability={
+                    "home": availability(START, slots, observed["home"], {}),
+                    "pico": availability(START, slots, observed["pico"], causes),
+                },
                 peak_queued=peak_queued, peak_poll=peak_batch, dropped=mobile.dropped, drops_by_reason=dict(drops),
                 interruptions=interruptions, **counts)
 
