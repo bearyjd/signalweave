@@ -18,17 +18,18 @@ Follow §11 in order. M0 establishes the baseline, M1 delivers offline journey r
 M2 covers concurrent home activity, clothing history, cross-source correlation and analyst
 views, M3 integrates Pico summaries, M4 secures evidence, M5 adds Android and M6 verifies
 field operation.
-[Baseline, operator steps and source mapping](docs/JOURNEY-REPLAY.md)
+[Baseline, operator steps and source mapping](docs/JOURNEY-REPLAY.md) ·
+[Run the M0–M6 software checks](docs/TACTICAL-ACCEPTANCE.md)
 
 | Step | Available evidence | Open acceptance work |
 |---|---|---|
 | M0 | ADR-0052, preflight, source mapping and baseline | Confirm Pico inventory and release checks |
-| M1 | [Synthetic GPS replay and gpsd binding](docs/JOURNEY-REPLAY.md), [owner controls, local GPS worker, home zone and manual transfer](docs/PRIVATE-JOURNEYS.md), dashboard_journey.py | Automatic private sync, phone fallback and field validation |
-| M2 | test_vision.py, test_event_history.py and test_timeline.py; [synthetic Multi-INT fusion](docs/MULTI-INT-FUSION.md) read model, lab/production artifacts and offline macro/tactical review | Bounded same-person and same-vehicle association probability engine (lab MAC+IMSI bundle and appearance or vehicle selector, improving over time); field evaluation and incident exclusions from baseline learning; interactive dashboard analyst workspaces and filters |
-| M3 | test_sdr_summary.py, synthetic overflow | Wire the existing approved producer on Pico, benchmark resource limits |
-| M4 | Synthetic report, manifest and altered-file test | Encrypted segment buffer, holds, expiry, recovery |
-| M5 | Synthetic phone warning and deduplication only | Android pairing, UI and device verification |
-| M6 | Deployment guides and existing hardware measurements | Supervised trials and release sign-off |
+| M1 | [Synthetic GPS replay and gpsd binding](docs/JOURNEY-REPLAY.md), [owner controls, local GPS worker, home zone and manual transfer](docs/PRIVATE-JOURNEYS.md), dashboard_journey.py, [simulated GPS fallback](docs/TACTICAL-ACCEPTANCE.md#gps-fallback-rehearsal) | Automatic private sync, real phone fallback and field validation |
+| M2 | test_vision.py, test_event_history.py and test_timeline.py; [synthetic Multi-INT fusion](docs/MULTI-INT-FUSION.md) read model, lab/production artifacts and admin Patterns/Tactical views with synthetic experimental person and vehicle associations, [simulated home baseline with incident exclusions](docs/JOURNEY-REPLAY.md) | Field evaluation, calibration and authorized private baseline integration |
+| M3 | test_sdr_summary.py, [eight-hour synthetic replay with per-node summary gaps](docs/TACTICAL-ACCEPTANCE.md#reading-the-m3-radio-report) | Wire the existing approved producer on Pico, benchmark resource limits |
+| M4 | [Synthetic metadata retention, stale backup restore, expired replay, holds and tamper drills](docs/TACTICAL-EVIDENCE.md) | Encrypted segment buffer, holds, expiry, recovery |
+| M5 | [Synthetic multi-page phone handoff, interrupted sync and out-of-order recovery](docs/TACTICAL-PHONE.md) | Android pairing, UI and device verification |
+| M6 | [Synthetic journey scorecard](docs/TACTICAL-ACCEPTANCE.md#reading-the-m6-journey-scorecard), SQLite recovery drills, local mark benchmark and deployment guides | Supervised trials and release sign-off |
 
 ## Historical roadmap
 

@@ -1,0 +1,221 @@
+{
+  "journey": {
+    "start_utc": "2026-12-29T14:00:00Z",
+    "diagnostics": [
+      {
+        "at": 330.0,
+        "reason": "overflow"
+      }
+    ],
+    "transport": [
+      [
+        0,
+        "Offline"
+      ],
+      [
+        340,
+        "Restart with pending events"
+      ],
+      [
+        1220,
+        "Reconnected"
+      ]
+    ],
+    "provenance": {
+      "synthetic": true
+    },
+    "review": {
+      "rule": "journey-1",
+      "urgency": "review",
+      "reasons": [
+        "phone_reported_travel",
+        "owner_marks_in_separate_segments"
+      ],
+      "observations": {
+        "mark-320": {
+          "at": 320,
+          "kind": "mark",
+          "segment": 2
+        },
+        "mark-530": {
+          "at": 530,
+          "kind": "mark",
+          "segment": 4
+        },
+        "phone-warning": {
+          "at": 540,
+          "kind": "travel",
+          "segment": 4
+        }
+      },
+      "transitions": [
+        [
+          0.0,
+          "gps_available"
+        ],
+        [
+          60.0,
+          "vehicular"
+        ],
+        [
+          140,
+          "gps_gap"
+        ],
+        [
+          180.0,
+          "gps_available"
+        ],
+        [
+          310.0,
+          "stopped"
+        ],
+        [
+          380.0,
+          "vehicular"
+        ],
+        [
+          520.0,
+          "stopped"
+        ],
+        [
+          590.0,
+          "vehicular"
+        ],
+        [
+          710.0,
+          "stopped"
+        ],
+        [
+          1220.0,
+          "home"
+        ]
+      ],
+      "limitations": "Shared travel is possible. Separate observations do not identify a common actor."
+    },
+    "backlog": 0,
+    "home": [
+      "2026-12-29T14:05:20Z"
+    ],
+    "equipment_episodes": 2,
+    "overflows": 1,
+    "evidence": {
+      "mark-320": {
+        "camera": "missing",
+        "audio": "disabled"
+      },
+      "mark-530": {
+        "camera": "missing",
+        "audio": "disabled"
+      }
+    }
+  },
+  "control": {
+    "start_utc": "2026-12-29T14:00:00Z",
+    "diagnostics": [
+      {
+        "at": 330.0,
+        "reason": "overflow"
+      }
+    ],
+    "transport": [
+      [
+        0,
+        "Offline"
+      ],
+      [
+        340,
+        "Restart with pending events"
+      ],
+      [
+        1220,
+        "Reconnected"
+      ]
+    ],
+    "provenance": {
+      "synthetic": true
+    },
+    "review": {
+      "rule": "journey-1",
+      "urgency": "routine",
+      "reasons": [],
+      "observations": {},
+      "transitions": [
+        [
+          0.0,
+          "gps_available"
+        ],
+        [
+          60.0,
+          "vehicular"
+        ],
+        [
+          140,
+          "gps_gap"
+        ],
+        [
+          180.0,
+          "gps_available"
+        ],
+        [
+          310.0,
+          "stopped"
+        ],
+        [
+          380.0,
+          "vehicular"
+        ],
+        [
+          520.0,
+          "stopped"
+        ],
+        [
+          590.0,
+          "vehicular"
+        ],
+        [
+          710.0,
+          "stopped"
+        ],
+        [
+          1220.0,
+          "home"
+        ]
+      ],
+      "limitations": "Shared travel is possible. Separate observations do not identify a common actor."
+    },
+    "backlog": 0,
+    "home": [
+      "2026-12-29T14:05:20Z"
+    ],
+    "equipment_episodes": 2,
+    "overflows": 1,
+    "evidence": {}
+  },
+  "home_baseline": {
+    "provenance": {
+      "synthetic": true
+    },
+    "span": [
+      "2026-11-29",
+      "2026-12-28"
+    ],
+    "min_days": 3,
+    "possible": 4,
+    "hours": [
+      {
+        "hour": 14,
+        "median": 2,
+        "eligible": 3,
+        "outages": 0,
+        "incidents": 1
+      },
+      {
+        "hour": 15,
+        "median": null,
+        "eligible": 2,
+        "outages": 1,
+        "incidents": 1
+      }
+    ]
+  }
+}

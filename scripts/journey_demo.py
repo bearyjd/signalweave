@@ -17,7 +17,7 @@ sys.path[:0] = [str(root / p) for p in paths]
 from signalweave_analytics.journey import Journey  # noqa: E402
 from signalweave_events import format_ts, parse_ts  # noqa: E402
 from signalweave_sdk import seconds_since  # noqa: E402
-from signalweave_sim.journey import START, checkpoint, demo, open_journal, replay, restore  # noqa: E402
+from signalweave_sim.journey import START, checkpoint, demo, home_baseline, open_journal, replay, restore  # noqa: E402
 
 FILES = ("review.json", "index.html", "sensor-events.jsonl")
 LABELS = {
@@ -77,6 +77,18 @@ def render(results):
         section(name, trip) for name, trip in results.items()) + "</html>"
 
 
+def tactical(results):
+    """Bundle the same dashboard rehearsal for an offline file:// browser."""
+    static = root / "apps/api/signalweave_api/static"
+    page = (static / "tactical.html").read_text(encoding="utf-8")
+    css = (static / "tactical.css").read_text(encoding="utf-8")
+    js = (static / "tactical.js").read_text(encoding="utf-8")
+    data = json.dumps(results).replace("<", r"\u003c")
+    page = page.replace('<link rel="stylesheet" href="tactical.css">', f"<style>{css}</style>")
+    return page.replace('<script src="tactical.js"></script>',
+                        f'<script type="application/json" id="fixture">{data}</script><script>{js}</script>')
+
+
 def manifest(folder):
     return "".join(f"{hashlib.sha256((folder / name).read_bytes()).hexdigest()}  {name}\n" for name in FILES)
 
@@ -109,6 +121,8 @@ def benchmark():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--fixture", action="store_true", help="print the synthetic Tactical dashboard fixture")
+    actions.add_argument("--tactical", type=Path, help="write a new self-contained interactive rehearsal")
     actions.add_argument("--benchmark", action="store_true", help="measure 100 synthetic local mark commits")
     actions.add_argument("--out", type=Path, help="new folder for review files")
     actions.add_argument("--verify", type=Path, help="check the review files against their manifest")
@@ -124,6 +138,15 @@ def main():
         return
     if args.dry_run:
         parser.error("--dry-run requires --replay")
+    if args.fixture or args.tactical:
+        fixture = {**demo(), "home_baseline": home_baseline()}
+        if args.fixture:
+            print(json.dumps(fixture, indent=2))
+            return
+        with args.tactical.open("x", encoding="utf-8") as output:
+            output.write(tactical(fixture))
+        print(args.tactical)
+        return
     if args.benchmark:
         print(json.dumps(benchmark()))
         return

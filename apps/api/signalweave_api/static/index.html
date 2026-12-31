@@ -41,15 +41,25 @@
   <details id="placesall" class="placesnote" hidden><summary>All places</summary><p id="placeslisted"></p></details>
 
   <section data-tab="Journey" hidden>
-    <div class="card">
-      <h2>Private journey</h2>
-      <p id="journeystate" role="status"></p>
+    <div class="card fieldhero">
+      <div class="fieldlabel">Tactical · Private journey</div>
+      <h2 id="journeystate" role="status"></h2>
       <p id="journeygps"></p>
-      <p>Pausing stops journey GPS updates and keeps manual marks available. Ending manually
-        blocks automatic starts until you start again. No video or audio is collected here.
-        This journal never calls or messages anyone.</p>
       <div class="row" id="journeybuttons"></div>
       <p id="journeymessage" role="status"></p>
+      <div id="journeyuncertain" hidden>
+        <p>Retry uses the same request. If the server never received it, the retry time will be recorded.
+          Leaving Journey or reloading clears this retry. Dismissing it cannot undo a saved report.</p>
+        <button type="button" id="journeyretry">Retry same report</button>
+        <button type="button" class="quiet" id="journeydiscard">Dismiss retry</button>
+      </div>
+      <p>Marks require a connection to this server. No audio, video or outgoing alerts.</p>
+      <details id="journeyhelp"><summary>How the controls work</summary>
+        <p>Pause stops journey GPS updates. You can still mark incidents. Ending manually blocks automatic
+          starts until you start again. Phone warnings are reports you enter yourself.</p>
+      </details>
+    </div>
+    <div class="card">
       <details><summary>Import offline reports</summary>
         <p>Choose one private report file. Original UTC times are kept. Review the result before removing your copy.</p>
         <input type="file" id="journeyfile" accept=".json" aria-label="Offline reports">
@@ -57,10 +67,15 @@
       </details>
     </div>
     <div class="card">
-      <h2>Last 72 hours</h2>
+      <div class="fieldlabel">Private review · Last 72 hours</div>
+      <h2>What did I record?</h2>
+      <div id="journeystats" class="stats fieldstats"></div>
       <p id="journeyreview"></p>
       <p>Times alone cannot establish a shared cause. Someone following without observable events may go undetected.</p>
+      <h3>Journal timeline</h3>
       <ol id="journeyrows"></ol>
+    </div>
+    <div class="card">
       <h3>GPS coverage</h3>
       <p>Up to 512 recent intervals show usable fixes. Time between intervals may have no coverage.</p>
       <ol id="journeycoverage"></ol>
@@ -286,6 +301,33 @@
       <p id="reportmsg" role="status"></p>
       <p class="viewersread muted" hidden></p>
       <p class="muted">Visits for <span id="reportof">the whole site</span> and for each zone. Each line has its own rows, with its passages in the last six columns. An empty number means not known, not 0. Weeks run from Monday to Sunday and are always whole. Experimental.</p></div>
+  </section>
+
+  <section data-tab="Patterns" hidden>
+    <form class="card ownstate row" id="patternsform" autocomplete="off">
+      <label>From <input name="start" type="date" required></label>
+      <label>Through <input name="end" type="date" required></label>
+      <label>Node <input name="site" placeholder="All nodes"></label>
+      <label>Group by <select name="group"><option value="day">Day</option><option value="week">Week</option><option value="node">Node</option></select></label>
+      <label>Show <select name="category"><option value="all">All patterns</option><option value="appearance">Appearance</option><option value="selector">Selector</option><option value="enrolled">Enrolled</option></select></label>
+      <button>Compare</button>
+    </form>
+    <div id="patternsout" class="fusion" aria-live="polite"></div>
+  </section>
+  <section data-tab="Tactical" hidden>
+    <div class="card fieldhero">
+      <div class="fieldlabel">Tactical · Synthetic analysis</div>
+      <h2>Rehearse a journey offline</h2>
+      <p>Step through a GPS gap, incident marks, a receiver fault and a reconnect. Compare a quiet trip on the same route.</p>
+      <a href="/static/tactical.html" target="_blank" rel="noopener">Open simulation in a new tab ↗</a>
+    </div>
+    <form class="card ownstate row" id="tacticalform" autocomplete="off">
+      <label>Day <input name="end" type="date" required></label>
+      <label>Window <select name="hours"><option value="">Selected day</option><option value="1">Last hour</option><option value="6">Last 6 hours</option><option value="24">Last 24 hours</option></select></label>
+      <label>Node <input name="site" placeholder="All nodes"></label>
+      <button>Review</button>
+    </form>
+    <div id="tacticalout" class="fusion" aria-live="polite"></div>
   </section>
 
   <section data-tab="History" hidden>

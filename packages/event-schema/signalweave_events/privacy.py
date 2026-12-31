@@ -29,7 +29,18 @@ MAC_ADDRESS = re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}")
 IMSI_DIGITS = re.compile(r"\d{14,15}")
 IMEI_DIGITS = re.compile(r"\d{15}")
 TPMS_HEX = re.compile(r"[0-9a-f]{8}")
-WIRELESS_KINDS = frozenset({"wifi_mac", "bt_mac", "ble_mac", "imsi", "imei", "tpms_id"})
+_HNPKID = r"(?:0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])"
+SUCI_VALUE = re.compile(
+    r"suci-0-[0-9]{3}-[0-9]{2,3}-[0-9]{4}-(?:"
+    rf"0-{_HNPKID}-[0-9]{{1,15}}|"
+    rf"[12]-{_HNPKID}-(?:[0-9a-f]{{2}})+"
+    r")"
+)
+GUTI_VALUE = re.compile(r"guti-[0-9]{3}-[0-9]{2,3}-[0-9a-f]{6}-[0-9a-f]{8}")
+TMSI_VALUE = re.compile(r"(?:[0-9a-f]{8}|[0-9a-f]{12})")
+WIRELESS_KINDS = frozenset({
+    "wifi_mac", "bt_mac", "ble_mac", "imsi", "imei", "suci", "guti", "tmsi", "tpms_id",
+})
 NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 ZONE = re.compile(r"[A-Za-z][A-Za-z0-9 _-]{0,31}")
 COMPONENT = re.compile(r"[A-Za-z0-9@_.-]{1,80}")
@@ -140,7 +151,8 @@ EVENT_TYPES: dict[str, dict[str, Any]] = {
                            "dropped_event_id": EVENT_ID},
     # Identifier-class lab observations. Production drops them; see `violation` and `permitted`.
     "wireless.identifier_observed": {"kind": WIRELESS_KINDS, "mac": MAC_ADDRESS, "imsi": IMSI_DIGITS,
-                                     "imei": IMEI_DIGITS, "tpms_id": TPMS_HEX, "rssi_dbm": NUM},
+                                     "imei": IMEI_DIGITS, "suci": SUCI_VALUE, "guti": GUTI_VALUE,
+                                     "tmsi": TMSI_VALUE, "tpms_id": TPMS_HEX, "rssi_dbm": NUM},
 }
 
 # Keys consumers rely on: an event without them is not usable.
@@ -165,7 +177,8 @@ REQUIRED: dict[str, tuple[str, ...]] = {
     **{t: ("track_id",) for t in EVENT_TYPES if "track_id" in EVENT_TYPES[t]},
 }
 _WIRELESS_KEY = {"wifi_mac": "mac", "bt_mac": "mac", "ble_mac": "mac",
-                 "imsi": "imsi", "imei": "imei", "tpms_id": "tpms_id"}
+                 "imsi": "imsi", "imei": "imei", "suci": "suci", "guti": "guti", "tmsi": "tmsi",
+                 "tpms_id": "tpms_id"}
 
 
 def redact(text: str) -> str:
@@ -240,7 +253,8 @@ def _line_ok(event: dict[str, Any]) -> bool:
 def _wireless_ok(event: dict[str, Any]) -> bool:
     """`kind` chooses exactly one identifier key; the other identifier keys are refused."""
     metadata = event.get("metadata", {})
-    key = _WIRELESS_KEY.get(metadata.get("kind"))
+    kind = metadata.get("kind")
+    key = _WIRELESS_KEY.get(kind) if isinstance(kind, str) else None
     return bool(key) and metadata.get(key) is not None and set(metadata) <= {"kind", key, "rssi_dbm"}
 
 
@@ -272,14 +286,21 @@ def violation(event: dict[str, Any]) -> str | None:
         # generated hex ids can contain long digit runs
         if IDENTIFIER_RE.search(item) and not GENERATED_ID_RE.fullmatch(item):
             return "identifier_blocked"
-    if event.get("privacy_class") == "identifier":
+    if event.get("privacy_class") == "identifier" or event.get("event_type") == "wireless.identifier_observed":
         return "identifier_blocked"
     return _structural_violation(event)
 
 
 def permitted(event: dict[str, Any], profile: str) -> str | None:
-    """Like violation(). The lab profile accepts synthetic data unchecked, and valid real identifier events
+    """Like violation(). The lab profile accepts other synthetic data unchecked, and valid real identifier events
     (still structurally validated). Production rejects every identifier event."""
+    if profile == "lab" and event.get("event_type") == "wireless.identifier_observed":
+        if event.get("privacy_class") != "identifier":
+            return "identifier_blocked"
+        problem = _structural_violation(event)
+        if event.get("stage") != "raw" or event.get("retention_category") != "ephemeral":
+            return problem or "identifier_blocked"
+        return problem
     reason = violation(event)
     if reason is None or profile != "lab":
         return reason

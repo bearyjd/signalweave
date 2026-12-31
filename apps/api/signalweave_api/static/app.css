@@ -174,3 +174,37 @@ section.unloaded > :not(.ownstate) { display:none; }
 .unmap { width:100%; max-height:360px; display:block; border:1px solid var(--line); border-radius:8px; margin-bottom:.75rem; }
 .unmap circle { fill:var(--bad); fill-opacity:.55; stroke:var(--bad); } .unmap circle.sim { fill:var(--muted); stroke:var(--muted); }
 .unmap .bar { stroke:var(--fg); stroke-width:2; fill:none; } .unmap text { fill:var(--muted); font-size:12px; }
+
+.fusion { overflow-wrap: anywhere; }
+.fusion summary { cursor: pointer; padding: .7rem 0; font-weight: 600; }
+.fusion details + details { border-top: 1px solid var(--line); }
+.fusion .trend { display: grid; grid-template-columns: minmax(7rem, 1fr) 2fr 4fr; gap: 1rem; align-items: center; padding: .65rem 0; }
+.fusion meter { width: 100%; height: 1.6rem; }
+.fusion a { color: var(--accent); margin-right: 1rem; }
+#patternsform select, #tacticalform select { font: inherit; color: var(--fg); background: var(--card); padding: .35rem; border: 1px solid var(--line); border-radius: 6px; }
+@media (max-width: 640px) {
+  .fusion .trend { grid-template-columns: 1fr 1fr; gap: .4rem; }
+  .fusion .trend span { grid-column: 1 / -1; }
+}
+
+/* Owner controls remain inside the journal's access and handover boundary. */
+.fieldhero { background:linear-gradient(110deg, color-mix(in srgb, #24bca6 12%, var(--card)), var(--card)) }
+.fieldlabel { font-size:.8rem; font-weight:700; letter-spacing:.08em; text-transform:uppercase; color:var(--muted) }
+.fieldhero h2 { font-size:1.55rem; margin:.4rem 0 }
+.fieldhero a { color:var(--accent); font-weight:600 }
+#journeybuttons { align-items:center; gap:.5rem }
+#journeybuttons button, #journeyimport { min-height:46px }
+#journeybuttons button:first-child { background:#006b5b; color:white; min-height:60px; padding:0 1.5rem; font-weight:700 }
+#journeybuttons button:disabled { opacity:.65 }
+#journeymessage { font-weight:650 }
+.fieldstats div { flex:1; min-width:110px; font-size:.9rem; color:var(--muted) }
+.fieldstats strong { display:block; color:var(--fg); font-size:1.5rem }
+#journeyrows, #journeycoverage { list-style:none; padding:0; font-variant-numeric:tabular-nums }
+#journeyrows li, #journeycoverage li { border-top:1px solid var(--line); padding:.7rem 0 }
+@media(max-width:600px) {
+  #journeybuttons button:first-child { width:100% }
+  #journeyfile { max-width:100% }
+}
+#tacticalout .fieldstats { margin:1rem 0 }
+#tacticalout .fieldhero details { background:var(--card); border-radius:8px; margin:.5rem 0; padding:0 .8rem }
+#tacticalout .fieldhero details[open] { padding-bottom:.5rem }

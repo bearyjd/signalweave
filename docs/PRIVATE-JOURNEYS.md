@@ -41,9 +41,14 @@ A pause leaves manual marks available. It has no effect on residential monitorin
 Urgent marks and reported travel affect the current review from the start of this
 journey, including paused periods. Older warnings stay in the 72-hour list only.
 A nearby scan is informational. Missing observations cannot establish safety.
-If a save is unconfirmed, refresh before trying again. Concurrent controls with an
-outdated revision are refused. Direct retries with the same request ID deduplicate
-within the retained history. A new button press creates a new request.
+If a direct report loses its acknowledgement, **Retry same report** reuses the
+request ID for up to five minutes in the current Journey tab. If the original
+write succeeded, the retry confirms the existing entry. If the original never
+arrived, the server records the retry time. Dismiss clears the retry without
+changing saved reports. Leaving Journey, signing out or reloading clears it too.
+This is an in-memory retry only. Check the timeline before making a new mark.
+For unconfirmed controls or imports, refresh before trying again. Concurrent
+controls with an outdated revision are refused.
 
 ## Optional local GPS worker
 

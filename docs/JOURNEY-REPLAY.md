@@ -173,3 +173,57 @@ test run overlapped edits and was stopped. A clean detached upstream worktree re
 - No hosted CI, image builds, container fault campaigns or field trials were run for this branch.
   Existing broker, transport, spool implementation, core ingestion and deployment profiles were unchanged.
   Android tools were unavailable. No capture, transmission, mobile pairing or external messaging was enabled.
+
+## Interactive Tactical rehearsal
+
+Run from this checkout after setup. Choose a new filename each time.
+
+```sh
+.venv/bin/python scripts/journey_demo.py --tactical /tmp/Tactical.html
+```
+
+Open the resulting HTML directly in a browser. It embeds the styles, script and both
+synthetic journeys. No running server, device, network or login is needed. The same
+rehearsal opens in a separate tab from the dashboard's Tactical screen. Its static
+fixtures are public and contain only simulated observations. The Multi-INT workflow
+also publishes the standalone file as the tactical-rehearsal artifact.
+
+The initial view is stopped after the phone warning. **Reset** clears all practice
+marks and returns to departure. **Next step** advances the frozen clock. You can also
+select any replay point. Moving backward hides observations that have yet to occur.
+The simulation keeps its practice marks in tab memory through a simulated restart.
+Reloading the page discards them. The underlying Python replay separately exercises
+a real temporary SQLite checkpoint, restart, redelivery and duplicate suppression.
+
+| Screen | Try | Expected result |
+| --- | --- | --- |
+| Now | Pick GPS outage and mark an incident | The mark appears without a position. Home remains unavailable offline. |
+| Review | Compare Restart with Reconnect | The phone warning appears once after the stops. The home gate event becomes visible at reconnect with its original time. |
+| Patterns | Review the quiet control | Same GPS gap and receiver fault, no scripted concerns. Practice marks never affect the comparison. |
+| Evidence | Preview and download the JSON | Only the displayed interval and selected trip are exported. Camera and audio are unavailable. |
+| System | Simulate full storage and try a mark | An explicit failure appears. Restore storage and retry to add the mark. |
+
+At **Reconnect**, open **Patterns** to see a separate simulated home camera history
+for the preceding 30 days. Of four Tuesdays, three contribute to the 14:00 UTC
+median of two arrivals. An incident spans parts of two hours. A camera outage on
+another Tuesday leaves only two usable 15:00 samples, below the three required.
+An hour affected by both causes counts once, under outages. The fixture assumes
+continuous coverage outside its one outage.
+
+Only an authorized private caller should pass incident intervals to
+`hour_of_week_baseline`. Even aggregate exclusion counts can reveal incident
+timing. This simulation supplies invented intervals. The household baseline,
+digests and alerts do not read the owner journal or use practice marks.
+
+The storage drill changes the practice button's behavior only. It cannot measure
+device capacity, real disk faults, radio quality or battery life. The interactive JSON
+is a simulation snapshot. Use the checksummed replay above for file verification.
+No practice action writes to the private journal. The actual owner Journey view
+requires connectivity to the local API to confirm a mark.
+
+To check the self-contained edition in Chromium, run
+`python tests/dashboard_tactical.py /tmp/Tactical.html` in an environment with
+Playwright and Chromium installed. Set `SW_SHOTS` to an existing directory for
+screenshots. If the scenario changes, regenerate the dashboard fixture with
+`.venv/bin/python scripts/journey_demo.py --fixture > apps/api/signalweave_api/static/tactical.json`.
+The journey demo test compares it against the standalone result.

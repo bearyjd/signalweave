@@ -31,12 +31,16 @@ SELECTOR_KINDS = {
     "ble_mac": "c2:22:33:44:55:66",
     "imsi": "001010000000001",
     "imei": "000000000000001",
+    "suci": "suci-0-001-01-0000-0-0-000000000001",
+    "guti": "guti-001-01-0a0b0c-01020304",
+    "tmsi": "0a0b0c010203",
     "tpms_id": "0a1b2c3d",
 }
 RAW_IDENTIFIER_VALUES = tuple(dict.fromkeys(SELECTOR_KINDS.values()))
-IDENTIFIER_EVENT_COUNT = 8  # two repeated selectors plus one of each other kind; checked by tests
+IDENTIFIER_EVENT_COUNT = 15  # six selectors repeat twice; bt_mac, ble_mac and imei once
 SELECTOR_KEY = {"wifi_mac": "mac", "bt_mac": "mac", "ble_mac": "mac",
-                "imsi": "imsi", "imei": "imei", "tpms_id": "tpms_id"}
+                "imsi": "imsi", "imei": "imei", "suci": "suci", "guti": "guti", "tmsi": "tmsi",
+                "tpms_id": "tpms_id"}
 HOME = (40.0, -75.0)
 STOP_A = (40.02, -74.98)
 STOP_B = (40.04, -74.95)
@@ -133,6 +137,15 @@ def _build_sensors() -> list[ScriptedAdapter]:
                                   "direction": direction}, zone="driveway", privacy_class="sensitive",
                      stage="derived", confidence=0.91, timestamp_uncertainty_ms=200.0)
 
+    vehicle_feed = sensor("home-01-wheel", "home-01", "sim-wheel")
+    home_cam.add("vision.vehicle.entered", _at(50),
+                 {"track_id": "v2", "category": "car", "color": "silver", "direction": "inbound"},
+                 zone="driveway", privacy_class="sensitive", stage="derived")
+    for minute in (5, 50):
+        vehicle_feed.add("wireless.identifier_observed", _at(minute),
+                         {"kind": "tpms_id", "tpms_id": SELECTOR_KINDS["tpms_id"]}, zone="driveway",
+                         privacy_class="identifier", stage="raw", retention_category="ephemeral")
+
     home_gate = sensor("home-01-gate", "home-01", "sim-gate")
     for when, opened in ((_at(0), True), (_at(2), False), (_at(49), True), (_at(51), False)):
         home_gate.add("contact.state", when, {"name": "gate", "open": opened},
@@ -199,14 +212,19 @@ def _build_sensors() -> list[ScriptedAdapter]:
 
     selectors = sensor("mobile-01-selectors", "mobile-01", "plugin-mobile-bt-tpms", "0.1.0")
     selector_plan = (
-        (_at(2), "wifi_mac", "street", -71),
+        (_at(1), "wifi_mac", "street", -71),
         (_at(3), "bt_mac", "street", -66),
         (_at(4), "ble_mac", "street", -74),
-        (_at(5), "imsi", "street", -80),
+        (_at(1), "imsi", "street", -80),
         (_at(6), "imei", "street", -82),
-        (_at(7), "tpms_id", "street", -88),
-        (_at(13), "wifi_mac", "corner", -69),
-        (_at(15), "tpms_id", "corner", -85),
+        (_at(14), "imsi", "corner", -88),
+        (_at(14), "wifi_mac", "corner", -69),
+        (_at(16), "suci", "street", -79),
+        (_at(16), "guti", "street", -84),
+        (_at(16), "tmsi", "street", -86),
+        (_at(47), "suci", "plaza", -78),
+        (_at(47), "guti", "plaza", -83),
+        (_at(47), "tmsi", "plaza", -85),
     )
     for when, kind, zone, rssi in selector_plan:
         metadata: dict[str, Any] = {"kind": kind, SELECTOR_KEY[kind]: SELECTOR_KINDS[kind],
@@ -335,3 +353,36 @@ def run_multi_int(profile: str = "lab") -> MultiIntRun:
         ingest_outcomes=outcomes,
         end=END,
     )
+
+
+def review_start(now: datetime) -> datetime:
+    """Put the newest visit on one UTC day, inside ephemeral retention."""
+    start = now - timedelta(hours=2)
+    return start.replace(hour=min(start.hour, 22), minute=0, second=0, microsecond=0)
+
+
+def seed_review(core: CoreService, day: datetime = START) -> None:
+    """Replay three synthetic days with distinct IDs into a throwaway demo store."""
+    import json
+
+    from signalweave_events import format_ts, parse_ts
+
+    run = run_multi_int(core.profile)
+    try:
+        for offset in (3, 1, 0):
+            for event in run.events:
+                if event["event_type"] not in {"gps.fix", "vision.person.detected", "vision.vehicle.entered",
+                                                "vision.vehicle.exited", "wireless.identifier_observed"}:
+                    continue
+                if offset and event["event_type"] == "wireless.identifier_observed":
+                    continue
+                if offset == 3 and event["node_id"] == "terrace-01":
+                    continue
+                at = day + (parse_ts(event["timestamp"]) - START) - timedelta(days=offset)
+                row = dict(event, timestamp=format_ts(at), event_id=f"d{offset}-{event['event_id']}")
+                if core.ingest(json.dumps(row), at) != "accepted":
+                    raise RuntimeError("Synthetic replay failed")
+    finally:
+        run.core.close()
+        for node in run.nodes.values():
+            node.spool._close()

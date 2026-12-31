@@ -1815,10 +1815,27 @@ const journeyActions = {
   mark: "Mark incident", nearby: "Nearby scan", travel: "Phone reported travel", distress: "Urgent mark"
 };
 let journeyGeneration = 0, journeyWriting = false;
+let uncertainReport = null, retryExpiry;
+const RETRY_MS = 5 * 60 * 1000;
+function expireRetry() {
+  pendingReport(null);
+  $("#journeymessage").textContent = "Retry expired. Check the timeline before marking again.";
+}
+function pendingReport(report) {
+  clearTimeout(retryExpiry);
+  uncertainReport = report;
+  if (report) retryExpiry = setTimeout(expireRetry, Math.max(0, RETRY_MS - (Date.now() - report.at)));
+  $("#journeyuncertain").hidden = !report;
+  for (const b of document.querySelectorAll("#journeybuttons button")) b.disabled = !!report || journeyWriting;
+  if (report) $("#journeymessage").textContent = "Save unconfirmed. Retry this report within five minutes or dismiss the retry.";
+  $("#journeyimport").disabled = !!report;
+}
 function forgetJourney() {
+  pendingReport(null);
   ++journeyGeneration;
   journeyWriting = false;
-  for (const name of ["buttons", "state", "review", "rows", "message", "gps", "coverage"]) $("#journey" + name).replaceChildren();
+  for (const name of ["buttons", "state", "review", "rows", "message", "gps", "coverage", "stats"]) $("#journey" + name).replaceChildren();
+  $("#journeyhelp").open = false;
   $("#journeyfile").value = "";
   $("#journeyimport").disabled = false;
   $("#journeyfile").closest("details").open = false;
@@ -1835,65 +1852,112 @@ function drawJourney(data) {
   $("#journeycoverage").replaceChildren(...gps.coverage.slice().reverse().map(span =>
     el("li", when(span.since) + " – " + when(span.until) + " · " + modes[span.mode] + " · segment " + span.segment)));
   const controls = ["mark", ...data.controls, "nearby", "travel", "distress"];
-  $("#journeybuttons").replaceChildren(...controls.map(action => {
-    const button = el("button", journeyActions[action], action === "mark" ? "" : "quiet");
-    button.type = "button";
+  const container = $("#journeybuttons");
+  const focused = container.contains(document.activeElement);
+  for (const old of [...container.children]) if (!controls.includes(old.dataset.action)) old.remove();
+  controls.forEach((action, i) => {
+    let button = container.children[i];
+    if (button?.dataset.action !== action) {
+      button = el("button", journeyActions[action], action === "mark" ? "" : "quiet");
+      button.dataset.action = action;
+      button.type = "button";
+      container.insertBefore(button, container.children[i] || null);
+    }
+    button.disabled = !!uncertainReport || journeyWriting;
     button.onclick = () => saveJourney(action, data.revision);
-    return button;
-  }));
+  });
+  if (focused && !container.contains(document.activeElement)) container.firstElementChild.focus();
   const reasons = [];
   if (data.reasons.includes("owner_marks_in_separate_segments")) reasons.push("You marked concerns in separate journey segments.");
   if (data.history_reasons.includes("explicit_distress")) reasons.push("An urgent mark was saved.");
   if (data.history_reasons.includes("phone_reported_travel")) reasons.push("A phone warning reported travel with you.");
   $("#journeyreview").textContent = reasons.join(" ") || "No urgent marks or travel warnings recorded in this period.";
+  const counts = [["Incident marks", "mark"], ["Urgent marks", "distress"],
+    ["Phone travel reports", "travel"], ["Nearby scans", "nearby"]];
+  $("#journeystats").replaceChildren(...counts.map(([label, action]) => {
+    const item = el("div", label);
+    item.append(el("strong", String(data.entries.filter(entry => entry.action === action).length)));
+    return item;
+  }));
   $("#journeyrows").replaceChildren(...data.entries.slice().reverse().map(entry =>
     el("li", when(entry.at) + " · " + journeyActions[entry.action] + (entry.imported ? " · imported" : "")
       + (entry.segment ? " · segment " + entry.segment : "")
       + (entry.separate_marks ? " · concerns marked in different segments" : ""))));
 }
 async function currentJourney() {
-  if (journeyWriting) return;
+  if (journeyWriting) throw new Superseded();
   const generation = ++journeyGeneration;
   try {
     const data = await api("/api/journey");
-    if (generation === journeyGeneration) drawJourney(data);
+    if (generation !== journeyGeneration) throw new Superseded();
+    drawJourney(data);
   } catch (error) {
-    if (generation === journeyGeneration) forgetJourney();
+    if (generation !== journeyGeneration) throw new Superseded();
+    // Clear private history on failed reads. Keep only a short-lived retry through network loss.
+    const retry = !error.status || error.status >= 500 ? uncertainReport : null;
+    forgetJourney();
+    if (retry) pendingReport(retry);
     throw error;
   }
 }
-async function saveJourney(action, revision) {
+$("#journeydiscard").onclick = () => {
+  pendingReport(null);
+  $("#journeymessage").textContent = "Retry dismissed. Check the timeline before marking again.";
+};
+$("#journeyretry").onclick = () => {
+  if (!uncertainReport) return;
+  if (Date.now() - uncertainReport.at >= RETRY_MS || Date.now() < uncertainReport.at) {
+    expireRetry();
+    return;
+  }
+  saveJourney(uncertainReport.command.action, null, uncertainReport);
+};
+async function saveJourney(action, revision, retry = null) {
+  if (uncertainReport && !retry) return;
   if (journeyWriting || !me?.journey) return;
   const generation = ++journeyGeneration;
   journeyWriting = true;
-  const lock = on => document.querySelectorAll("#journeybuttons button, #journeyimport").forEach(b => b.disabled = on);
+  const lock = on => {
+    document.querySelectorAll("#journeybuttons button").forEach(b => b.disabled = on || !!uncertainReport);
+    document.querySelectorAll("#journeyuncertain button").forEach(b => b.disabled = on);
+    $("#journeyimport").disabled = on || !!uncertainReport;
+  };
   lock(true);
   const message = $("#journeymessage");
-  let sent = false;
+  let sent = false, command;
+  const attempted = Date.now();
   message.textContent = "Saving…";
   try {
-    let command;
     if (action === "import") {
       const file = $("#journeyfile").files[0];
       if (!file || file.size > 16384) throw new LoadError("Choose a report file up to 16 KiB.");
       command = JSON.parse(await file.text());
       if (!Array.isArray(command?.reports) || Object.keys(command).length !== 1) throw new LoadError("Invalid report file.");
     } else {
-      command = { id: crypto.randomUUID(), action };
+      command = retry?.command || { id: crypto.randomUUID(), action };
       if (["start", "pause", "resume", "end"].includes(action)) command.revision = revision;
     }
     if (generation !== journeyGeneration) return;
     sent = true;
     const data = await api("/api/journey", { method: "POST", body: JSON.stringify(command), limit: ANSWER_MS });
     if (generation !== journeyGeneration) return;
+    pendingReport(null);
     drawJourney(data);
     $("#journeyfile").value = "";
     message.textContent = action === "import"
       ? `Saved ${data.saved}, already present ${data.duplicates}, expired ${data.expired}.`
-      : "Saved in your private journal.";
+      : data.duplicates ? "Already saved in your private journal." : "Saved in your private journal.";
   } catch (error) {
     if (generation !== journeyGeneration) return;
-    if (error.status === 403 || error.status === 404) forgetJourney();
+    if (error.status === 403 || error.status === 404) {
+      forgetJourney();
+      message.textContent = "Save refused. Private journal access is unavailable.";
+      return;
+    }
+    if (sent && (!error.status || error.status >= 500) && command.id && !("revision" in command)) {
+      pendingReport(retry || { command, at: attempted });
+      return;
+    }
     message.textContent = error instanceof LoadError && (error.status < 500 || !error.status && action === "import" && !sent) ? error.message
       : error instanceof SyntaxError ? "Invalid report file." : "Save unconfirmed. Refresh to check before retrying.";
   } finally {
@@ -1902,13 +1966,164 @@ async function saveJourney(action, revision) {
 }
 $("#journeyimport").onclick = () => saveJourney("import");
 
-const TABS = { Overview: overview, Journey: currentJourney, Activity: activity, History: eventHistory, Timeline: () => Promise.all([periodTimeline(), unrecognizedSeen()]), Radio: radio, Admin: admin };
+// Both workspaces query the same synthetic history. Keep review details out of addresses and storage.
+const macroForm = $("#patternsform"), tacticalForm = $("#tacticalform");
+let reviewGeneration = 0;
+function clearReviews() {
+  reviewGeneration++;
+  macroForm.reset(); tacticalForm.reset();
+  $("#patternsout").replaceChildren(); $("#tacticalout").replaceChildren();
+}
+function reviewCard(parent, heading) {
+  const card = el("article", null, "card");
+  card.append(el("h2", heading)); parent.append(card);
+  return card;
+}
+function evidence(card, title, lines) {
+  const details = el("details");
+  details.append(el("summary", title));
+  for (const line of lines) details.append(el("p", line));
+  card.append(details);
+}
+function reviewAssociations(parent, data) {
+  const card = reviewCard(parent, data.status);
+  if (!data.estimates.length && !data.incomplete.length) {
+    card.append(el("p", "No association estimate is available for this window.")); return;
+  }
+  const pct = x => (100 * x).toFixed(1) + "%";
+  card.append(el("p", data.limitations + " These estimates cannot establish identity or intent."));
+  for (const a of data.estimates) {
+    evidence(card, a.cohort + " · same " + a.kind + " estimate " + pct(a.probability), [
+      a.selectors.join(" + ") + " · prior " + pct(a.prior) + " · uncertainty range " + a.uncertainty_range.map(pct).join(" – "),
+      "With 1% and 10% priors: " + a.sensitivity.map(pct).join(" and "),
+      ...a.history.map(h => h.timestamp + " · " + h.reason + " · log odds change " + h.log_odds_delta +
+        " → " + pct(h.probability) + " · lag " + h.lag_s + " s · direction " + (h.direction || "unknown") +
+        " · separation (m) " + (h.distance_m ?? "unknown") + " · GPS age (s) " + h.fixes.map(f => f?.age_s ?? "unknown").join(", ") +
+        " · sources " + h.sources.map(s => s.sensor_id + " / " + s.event_id).join(", "))
+    ]);
+  }
+  for (const row of data.incomplete) card.append(el("p", row.timestamp + " · " + row.reason + " · " + (row.kinds || []).join(", ")));
+}
+function reviewPatterns(parent, data) {
+  const card = reviewCard(parent, "Recurring observations");
+  if (!data.patterns.length) card.append(el("p", "No recurrence in this selection."));
+  for (const p of data.patterns) {
+    evidence(card, p.label + " · " + p.observation_count + " observations", [p.claim,
+      ...p.observations.map((o, i) => {
+        const link = p.links[i - 1];
+        return o.timestamp + " · " + o.node_id + " · " + (o.zone || "zone unknown") +
+          (link ? " · " + link.seconds + " s later · " + (link.distance_m == null ? "distance unavailable" : link.distance_m + " m") +
+            " · " + (link.direction || "direction unavailable") + (link.ambiguous ? " · possibly one visit" : "") : "") +
+          " · " + o.event_ids.join(", ");
+      })]);
+  }
+}
+function comparePatterns(parent, data, params) {
+  const card = reviewCard(parent, "Patterns · synthetic data");
+  card.append(el("p", data.since + " to " + data.until + " · grouped in " + data.timezone + " · " +
+    (data.node || "all nodes") + " · " + data.category, "muted"));
+  const summary = r => r.patterns + " patterns · " + r.gps_node_hours + " GPS node-hours · " + r.gaps + " gaps" +
+    (r.person_episodes == null ? "" : " · " + r.person_episodes + " person episodes (" + (r.person_episodes_per_hour ?? "unavailable") + " per hour)") +
+    (r.selector_observations == null ? "" : " · " + r.selector_observations + " selectors (" + (r.selector_observations_per_hour ?? "unavailable") + " per hour)");
+  card.append(el("p", "Selected · " + summary(data.current)), el("p", "Previous equal period · " + summary(data.previous), "muted"));
+  if (!data.groups.length) card.append(el("p", "No synthetic events. Try a different period or node."));
+  const max = Math.max(1, ...data.groups.map(g => g.patterns));
+  for (const g of data.groups) {
+    const row = el("div", null, "trend"), bar = el("meter");
+    bar.max = max; bar.value = g.patterns; bar.setAttribute("aria-label", g.bucket + " patterns");
+    row.append(el("strong", g.bucket), bar, el("span", summary(g))); card.append(row);
+  }
+  card.append(el("p", "Each group counts its own recurrences. Rates use GPS coverage. Empty periods may have no coverage.", "muted"));
+  for (const fmt of ["csv", "json"]) {
+    const link = el("a", "Export " + fmt.toUpperCase());
+    link.href = "/api/fusion/macro/export?" + params + "&fmt=" + fmt;
+    card.append(link, document.createTextNode("   "));
+  }
+  const b = el("button", "Review last selected day", "quiet");
+  b.onclick = () => {
+    tacticalForm.end.value = dayIn(Date.parse(data.until) - 1, shownZone());
+    tacticalForm.hours.value = ""; tacticalForm.site.value = data.node || ""; go("Tactical");
+  };
+  card.append(b);
+}
+function tacticalFindings(parent, data, day, site) {
+  const t = data.tactical, card = reviewCard(parent, t.question + " · synthetic review");
+  card.classList.add("fieldhero");
+  card.append(el("p", t.answer));
+  const stats = el("div", undefined, "stats fieldstats");
+  for (const [name,count] of [["Findings", t.findings.length], ["Recurring patterns", data.patterns.length],
+                             ["GPS gaps", data.coverage.gaps.length]]) {
+    const item = el("div", name);
+    item.append(el("strong", String(count)));
+    stats.append(item);
+  }
+  card.append(stats);
+  if (!data.coverage.covered_node_hours) card.append(el("p", "GPS coverage unavailable. Missing observations are possible."));
+  else if (data.coverage.gaps.length) card.append(el("p", "Coverage is partial. Inspect the gaps in the timeline."));
+  for (const finding of t.findings) evidence(card, finding.text, [finding.uncertainty, finding.citations.join(", ")]);
+  card.append(el("h3", "Other explanations"), el("p", t.alternative_explanations.join(" · ")), el("p", t.uncertainty.join(" ")));
+  const timeline = data.patterns.flatMap(p => p.observations.map(o => ({
+    at: o.timestamp, label: p.label, node: o.node_id, ids: o.event_ids
+  })));
+  for (const g of data.coverage.gaps) timeline.push({at: g.start, node: g.node_id,
+    label: "GPS gap through " + g.end, ids: g.event_ids});
+  for (const a of data.associations.estimates) {
+    for (const h of a.history) timeline.push({at: h.timestamp, node: h.sources[0].node_id,
+      label: a.cohort + " · " + h.reason, ids: h.sources.map(s => s.event_id)});
+  }
+  if (timeline.length) {
+    timeline.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    evidence(card, "Evidence timeline · UTC", timeline.map(item =>
+      item.at + " · " + item.node + " · " + item.label + " · " + item.ids.join(", ")));
+  }
+  const b = el("button", "Compare the last seven days");
+  b.onclick = () => {
+    macroForm.end.value = day; macroForm.start.value = addDays(day, -6);
+    macroForm.site.value = site; macroForm.category.value = "all"; go("Patterns");
+  };
+  card.append(b);
+}
+async function reviewWindow(macro) {
+  const gen = ++reviewGeneration, form = macro ? macroForm : tacticalForm;
+  const out = macro ? $("#patternsout") : $("#tacticalout"), zone = shownZone(), today = dayIn(serverNow(), zone);
+  if (!form.end.value) form.end.value = today;
+  if (macro && !form.start.value) form.start.value = addDays(form.end.value, -6);
+  const site = form.site.value.trim(), day = form.end.value, params = new URLSearchParams({tz: zone});
+  if (site) params.set("node", site);
+  if (macro) {
+    params.set("category", form.category.value); params.set("group", form.group.value);
+    const dates = await api("/api/range?" + new URLSearchParams({tz: zone, since: form.start.value, until: addDays(day, 1)}));
+    params.set("since", dates.since); params.set("until", dates.until);
+  } else if (form.hours.value) {
+    const now = serverNow();
+    params.set("since", new Date(now - Number(form.hours.value) * 3600000).toISOString());
+    params.set("until", new Date(now).toISOString());
+  } else params.set("day", day);
+  if (gen !== reviewGeneration) return;
+  const data = await api("/api/fusion/" + (macro ? "macro" : "tactical") + "?" + params);
+  if (gen !== reviewGeneration) return;
+  out.replaceChildren();
+  if (macro) comparePatterns(out, data, params);
+  else tacticalFindings(out, data, form.hours.value ? today : day, site);
+  const coverage = reviewCard(out, "GPS coverage");
+  coverage.append(el("p", data.coverage.covered_node_hours + " node-hours · " + data.coverage.gaps.length + " gaps · " + data.coverage.changes.length + " changes"));
+  if (!data.coverage.covered_node_hours) coverage.append(el("p", "No measured coverage. Observations may be missing."));
+  if (data.coverage.changes.length) evidence(coverage, "Coverage changes",
+    data.coverage.changes.map(c => c.at + " · " + c.node_id + " · " + c.state.replaceAll("_", " ")));
+  for (const g of data.coverage.gaps) coverage.append(el("p", g.node_id + " · " + g.start + " – " + g.end + " · " + g.reason));
+  reviewPatterns(out, data);
+  if (data.category !== "enrolled") reviewAssociations(out, data.associations);
+}
+macroForm.onsubmit = e => { e.preventDefault(); load("Patterns"); };
+tacticalForm.onsubmit = e => { e.preventDefault(); load("Tactical"); };
+
+const TABS = { Overview: overview, Journey: currentJourney, Activity: activity, History: eventHistory, Patterns: () => reviewWindow(true), Tactical: () => reviewWindow(false), Timeline: () => Promise.all([periodTimeline(), unrecognizedSeen()]), Radio: radio, Admin: admin };
 // Overview shows what is happening now; Activity and Radio show hourly and daily quantities, a minute is enough. A list
 // being read (History) and forms being filled in (Admin) are not replaced under the reader: they have a button.
 const REFRESH_MS = { Journey: 10000, Overview: 10000, Activity: 60000, Timeline: 60000, Radio: 60000 };
 
 // Admin holds nothing a viewer may see or do, so a viewer has no such view.
-const views = () => Object.keys(TABS).filter((v) => v === "Journey" ? !!me.journey : (me.places ? ["Overview", "Activity", "History"].includes(v) : (v !== "Admin" && v !== "Timeline") || me.role !== "viewer"));
+const views = () => Object.keys(TABS).filter((v) => ["Patterns", "Tactical"].includes(v) ? me.role === "admin" : v === "Journey" ? !!me.journey : (me.places ? ["Overview", "Activity", "History"].includes(v) : (v !== "Admin" && v !== "Timeline") || me.role !== "viewer"));
 
 // ---- how current a view is ---------------------------------------------------------------------------------------
 // Each view keeps the time of its last good load. A failed one says so, with that time and a retry, and what the view
@@ -2165,6 +2380,7 @@ function forget(keepAddress) {
   document.querySelectorAll("#sweepcard, #presencecard, #zonecard, #zonetools, #zonedraft, #walkbox, #previewcard, #maintenancetools, #forgottenbox, #linestodaycard, #linescard, .admin").forEach((n) => (n.hidden = true));
   $("#chain").className = "";
   mapDrawn = null;
+  clearReviews();
   resetAudit();
   $("#auditraw").checked = false; $("#audit").classList.remove("raw");
   attentionShown = null;

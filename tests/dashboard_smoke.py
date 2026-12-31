@@ -76,6 +76,7 @@ def png(width: int, height: int) -> bytes:
 
 # each tab and something that exists only once its data has been drawn
 TABS = {"Overview": "#feed tr td", "Activity": "#coverage:not(:empty)", "History": "#histstatus:not(:empty)",
+        "Patterns": "#patternsout h2", "Tactical": "#tacticalout h2",
         "Timeline": "#tlrows > *", "Radio": "#rf > *", "Admin": "#audit tr td"}
 
 results: list[tuple[str, bool, str]] = []
@@ -3083,7 +3084,8 @@ def first_run(page, tab, role: str) -> None:
     fr, sensors, summary = get("/api/first-run"), get("/api/sensors"), get("/api/summary?days=90")
     simulated = fr["state"] in ("simulated", "mixed")
     banner = page.locator("#simbanner")
-    for name in (n for n in TABS if role == "admin" or n not in ("Admin", *(["Timeline"] if role == "viewer" else []))):
+    hidden = {"Admin", "Patterns", "Tactical"} | ({"Timeline"} if role == "viewer" else set())
+    for name in (n for n in TABS if role == "admin" or n not in hidden):
         tab(name)
         shown = banner.is_visible()
         check(f"{role} first run: the banner is {'shown' if simulated else 'not shown'} on {name}", shown == simulated,
@@ -3228,7 +3230,8 @@ def shown_to(page, tab, role: str) -> None:
     it cannot use."""
     offered = views(page)
     check(f"{role} shown: the Admin view is offered to those who have something in it",
-          offered == [t for t in TABS if t not in ("Admin", "Timeline") or role != "viewer"], offered)
+          offered == [t for t in TABS if (t not in ("Admin", "Timeline") or role != "viewer")
+                      and (t not in ("Patterns", "Tactical") or role == "admin")], offered)
     for name in offered:
         if name == "Admin" and role != "admin":
             page.click("#tabs button:text-is('Admin')")

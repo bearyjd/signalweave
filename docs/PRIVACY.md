@@ -203,7 +203,7 @@ and [ADR-0058](ARCHITECTURE.md#adr-0058); they assign no persistent ID and build
 ## Lab
 Synthetic fixtures (non-assignable ranges), consent records with purpose and expiry, withdrawal
 deletes observations. The lab profile also accepts registered identifier events (`wireless.identifier_observed`, experimental,
-from optional plugins); real captures are marked `provenance.synthetic=false`, checked against the allowlist and kept as
+from optional plugins, including 3G/4G/5G cellular SUCI, GUTI and TMSI); real captures are marked `provenance.synthetic=false`, checked against the allowlist and kept as
 `ephemeral` (1 day). Production still drops every identifier event; without an approved minimized
 projection, production reports selector evidence unavailable for the bounded association
 ([North Star §7](NORTH-STAR.md#same-person-association-experimental), [ADR-0058](ARCHITECTURE.md#adr-0058)).

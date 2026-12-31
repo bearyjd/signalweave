@@ -1,0 +1,48 @@
+name: tactical-acceptance
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/tactical-acceptance.yml
+      - apps/**
+      - packages/**
+      - adapters/sdr/**
+      - pyproject.toml
+      - scripts/tactical_*.py
+      - scripts/journey_demo.py
+      - scripts/multi_int_fusion.py
+      - simulations/**
+      - tests/*tactical*.py
+      - tests/dashboard_journey.py
+      - tests/test_private_journey_api.py
+permissions:
+  contents: read
+concurrency:
+  group: tactical-acceptance-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - run: uv venv .venv
+      - run: uv pip install -p .venv/bin/python -e ".[mqtt,api,vision,dev]" playwright==1.66.1
+      - run: .venv/bin/python -m playwright install --with-deps chromium --only-shell
+      - run: .venv/bin/python scripts/tactical_overnight.py --out rehearsal
+      - name: Publish synthetic results only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: tactical-acceptance-${{ github.sha }}
+          path: |
+            rehearsal/report.json
+            rehearsal/scorecard.json
+            rehearsal/gps-fallback.json
+            rehearsal/Tactical.html
+            rehearsal/radio/report.json
+            rehearsal/evidence/evidence.json
+            rehearsal/phone/phone.json
+          if-no-files-found: error
+          retention-days: 7

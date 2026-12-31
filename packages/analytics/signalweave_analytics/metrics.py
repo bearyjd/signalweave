@@ -297,7 +297,7 @@ def hour_of_week_baseline(events: Iterable[Ev], tz: tzinfo = timezone.utc, *,
                           event_type: str = "vision.vehicle.entered",
                           skip: set[str] | None = None, strata: dict[str, bool] | None = None,
                           min_days: int = 3, span: tuple[str, str] | None = None,
-                          outages: Spans | None = None) -> dict[str, Any]:
+                          outages: Spans | None = None, incidents: Spans | None = None) -> dict[str, Any]:
     """Usual arrivals in each hour of the week: the median over past local days with that weekday, in 7x24 grids
     (row 0 = Monday). Days with no arrivals count as 0 once they lie inside the covered range; `skip` days
     (outages, today) are left out, as in detect_anomalies. With `strata` ({day: wet}) there are also grids for
@@ -309,7 +309,9 @@ def hour_of_week_baseline(events: Iterable[Ev], tz: tzinfo = timezone.utc, *,
     instead of counting as a quiet 0.
     With `outages` (see spans.py) an hour that was not watched throughout is left out of that cell's median on
     that day only; the other hours of the day still count. `cell_days` says how many days are behind each cell and
-    `outage_hours` how many were left out for that reason, so a page can say a cell is still learning or incomplete."""
+    `outage_hours` how many were left out for that reason, so a page can say a cell is still learning or incomplete.
+    Only pass authorized incident spans to a private review. Nonempty spans add an incident_hours grid.
+    An hour lost to both an outage and an incident is counted only as an outage."""
     skip = skip or set()
     per: Counter[tuple[str, int]] = Counter()
     seen: set[date] = set()
@@ -330,30 +332,43 @@ def hour_of_week_baseline(events: Iterable[Ev], tz: tzinfo = timezone.utc, *,
         groups |= {"wet": lambda d: strata.get(d) is True, "dry": lambda d: strata.get(d) is False}
     if span is not None:
         seen = {date.fromisoformat(span[0]), date.fromisoformat(span[1])}
+    has_incidents = incidents is not None and bool(incidents.spans)
     if not seen:
         blank = {k: [[0] * 24 for _ in range(7)] for k in groups}
+        if has_incidents:
+            out["incident_hours"] = blank
         return {**out, **{k: [[None] * 24 for _ in range(7)] for k in groups}, "days": {k: [0] * 7 for k in groups},
                 "cell_days": blank, "outage_hours": blank}
     first, last = min(seen), max(seen)
     all_days = [(first + timedelta(i)).isoformat() for i in range((last - first).days + 1)]
     gaps = _missing_hours(first, last, tz)
     lost: dict[str, set[int]] = {}
-    if outages is not None and outages.spans:
+    excluded: dict[str, set[int]] = {}
+    if has_incidents or (outages is not None and outages.spans):
         for d in all_days:
             for h in range(24):
                 hour_span = local_hour_span(date.fromisoformat(d), h, tz)
-                if hour_span is not None and outages.hits(*hour_span):
+                if hour_span is None or h in gaps.get(d, ()):
+                    continue
+                if outages is not None and outages.hits(*hour_span):
                     lost.setdefault(d, set()).add(h)
+                elif incidents is None or not incidents.hits(*hour_span):
+                    continue
+                excluded.setdefault(d, set()).add(h)
     for name, keep in groups.items():
         by_weekday: list[list[str]] = [[] for _ in range(7)]
         for d in all_days:
             if d not in skip and keep(d):
                 by_weekday[date.fromisoformat(d).weekday()].append(d)
-        cells = [[_cell(per, days, h, gaps, min_days, lost) for h in range(24)] for days in by_weekday]
+        cells = [[_cell(per, days, h, gaps, min_days, excluded) for h in range(24)] for days in by_weekday]
         out[name] = [[v for v, _ in row] for row in cells]
         out.setdefault("cell_days", {})[name] = [[n for _, n in row] for row in cells]
         out.setdefault("outage_hours", {})[name] = [
             [sum(h in lost.get(d, ()) and h not in gaps.get(d, ()) for d in days) for h in range(24)]
             for days in by_weekday]
+        if has_incidents:
+            out.setdefault("incident_hours", {})[name] = [
+                [sum(h in excluded.get(d, ()) and h not in lost.get(d, ()) for d in days) for h in range(24)]
+                for days in by_weekday]
         out.setdefault("days", {})[name] = [len(days) for days in by_weekday]
     return out

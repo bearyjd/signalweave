@@ -8,10 +8,11 @@ and reports lineage, coverage, uncertainty and alternative explanations without 
 from __future__ import annotations
 
 import json
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import pairwise
-from math import asin, atan2, cos, degrees, isfinite, radians, sin, sqrt
+from math import asin, atan2, cos, degrees, exp, isfinite, log, radians, sin, sqrt
 from typing import Any, Iterable
 
 from signalweave_events import format_ts, parse_ts
@@ -21,7 +22,8 @@ Ev = dict[str, Any]
 COMPASS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
 APPEARANCE_TYPES = frozenset({"vision.person.detected", "vision.person.entered"})
 SELECTOR_KEY = {"wifi_mac": "mac", "bt_mac": "mac", "ble_mac": "mac",
-                "imsi": "imsi", "imei": "imei", "tpms_id": "tpms_id"}
+                "imsi": "imsi", "imei": "imei", "suci": "suci", "guti": "guti", "tmsi": "tmsi",
+                "tpms_id": "tpms_id"}
 KNOWN_COLORS = frozenset(c for c in COLORS if c != "unknown")
 
 APPEARANCE_CLAIM = "Recurring coarse appearance observation; this is not an identity match."
@@ -187,14 +189,13 @@ def coverage_report(events: Iterable[Ev], *, gap_s: float = 90.0) -> dict[str, A
 
 def _location(fixes: dict[str, list[tuple[datetime, float, float, Ev]]], node_id: str, at: datetime,
               max_age_s: float) -> dict[str, Any] | None:
-    matches = []
-    for when, lat, lon, event in fixes.get(node_id, []):
-        age = abs((when - at).total_seconds())
-        if age <= max_age_s:
-            matches.append((age, when, lat, lon, event))
-    if not matches:
+    rows = fixes.get(node_id, [])
+    if not rows:
         return None
-    age, when, lat, lon, event = min(matches, key=lambda item: (item[0], item[1]))
+    i = bisect_left(rows, at, key=lambda row: row[0])
+    when, lat, lon, event = min(rows[max(0, i - 1):i + 1], key=lambda row: abs(at - row[0]))
+    if abs((at - when).total_seconds()) > max_age_s:
+        return None
     return {
         "lat": lat,
         "lon": lon,
@@ -237,7 +238,8 @@ def _appearance_episodes(events: list[Ev], fixes: dict[str, list[tuple[datetime,
             continue
         meta = event.get("metadata", {})
         track = meta.get("track_id")
-        key = (event["node_id"], track) if track else ("event", event["event_id"])
+        key = ((event["node_id"], event["sensor_id"], event["timestamp"][:10], track)
+               if track else ("event", event["event_id"]))
         when = parse_ts(event["timestamp"])
         ep = episodes.setdefault(key, {
             "event_ids": [], "lineage": {}, "zones": [], "colors": {}, "direction": None,
@@ -542,6 +544,126 @@ def _tactical(patterns: list[dict[str, Any]], coverage: dict[str, Any],
     }
 
 
+def _associations(events, appearances, selectors, fixes, coverage):
+    """ADR-0058. Synthetic lab review only. Keys live only for this invocation."""
+    unavailable = {"status": "Selector evidence unavailable", "estimates": [], "incomplete": []}
+    if not selectors or any(e.get("provenance", {}).get("synthetic") is not True for e in events):
+        return unavailable
+    if parse_ts(events[-1]["timestamp"]) - parse_ts(events[0]["timestamp"]) > timedelta(days=31, hours=1):
+        return {**unavailable, "status": "Choose a shorter association window"}
+    gaps = defaultdict(list)
+    for gap in coverage["gaps"]:
+        gaps[gap["node_id"]].append((parse_ts(gap["start"]), parse_ts(gap["end"])))
+
+    def uncovered(item):
+        when = parse_ts(item["timestamp"])
+        return any(start < when < end for start, end in gaps[item["node_id"]])
+
+    visits = defaultdict(list)
+    incomplete = []
+    subjects = [("person", a["appearance"]["upper_color"], a) for a in appearances
+                if a["appearance"]["upper_color"] in KNOWN_COLORS]
+    for e in events:
+        if e["event_type"] == "vision.vehicle.entered":
+            m = e["metadata"]
+            label = f"{m.get('color', 'unknown')} {m.get('category', 'vehicle')}"
+            subjects.append(("vehicle", label, {
+                "timestamp": e["timestamp"], "zone": e.get("zone"), "node_id": e["node_id"],
+                "direction": m.get("direction"), "lineage": [_lineage(e)],
+                "location": _location(fixes, e["node_id"], parse_ts(e["timestamp"]), 60),
+            }))
+
+    def near(a, b):
+        if a["node_id"] == b["node_id"]:
+            return not a["zone"] or not b["zone"] or a["zone"] == b["zone"]
+        return separation(a, b) <= 30
+
+    def separation(a, b):
+        if not a["location"] or not b["location"]:
+            return float("inf")
+        return haversine_m(*[(x["location"]["lat"], x["location"]["lon"]) for x in (a, b)])
+
+    times_s = [parse_ts(s["timestamp"]).timestamp() for s in selectors]
+    for kind, label, a in sorted(subjects, key=lambda row: parse_ts(row[2]["timestamp"])):
+        when = parse_ts(a["timestamp"])
+        nearby = selectors[bisect_left(times_s, when.timestamp() - 30):bisect_right(times_s, when.timestamp() + 30)]
+        candidates = {}
+        for s in sorted(nearby, key=lambda item: abs(parse_ts(item["timestamp"]) - when)):
+            if near(a, s):
+                candidates.setdefault(s["_key"], s)
+        groups = (["tpms_id"],) if kind == "vehicle" else (
+            ["wifi_mac", "bt_mac", "ble_mac"], ["imsi", "suci", "guti", "tmsi"])
+        parts = [[s for (name, _), s in candidates.items() if name in group] for group in groups]
+        if not any(parts):
+            continue
+        if any(len(part) != 1 for part in parts):
+            incomplete.append({"timestamp": a["timestamp"], "reason": "missing or ambiguous selector",
+                               "kinds": [s["_key"][0] for part in parts for s in part],
+                               "sources": a["lineage"] + [s["lineage"][0] for part in parts for s in part]})
+            continue
+        bundle = [part[0] for part in parts]
+        times = [parse_ts(s["timestamp"]) for s in bundle]
+        if (max(times) - min(times)).total_seconds() > 30 or not near(bundle[0], bundle[-1]):
+            incomplete.append({"timestamp": a["timestamp"], "reason": "bundle outside tolerance",
+                               "sources": [s["lineage"][0] for s in bundle]})
+            continue
+        key = tuple(s["_key"] for s in bundle)
+        distant = [s for s in nearby if s["_key"] in key and s["location"] and a["location"]
+                   and separation(a, s) > 1000]
+        visits[kind, key].append((when, label, a, bundle, distant))
+
+    def probability(prior, evidence):
+        odds = log(prior / (1 - prior)) + evidence
+        return round(min(0.99, 1 / (1 + exp(-max(-40, odds)))), 5)
+
+    estimates = []
+    for (kind, key), rows in visits.items():
+        target = rows[0][1]
+        history = []
+        total = 0.0
+        previous = None
+        visit_weight = 0
+        missing = 0
+
+        for when, label, a, bundle, distant in rows:
+            repeated = previous is not None and (when - previous).total_seconds() <= 120
+            previous = when
+            sources = [a, *bundle, *distant]
+            locations = [x["location"] for x in sources]
+            lag = max(abs((when - parse_ts(s["timestamp"])).total_seconds()) for s in bundle)
+            independent = all(s["lineage"][0]["sensor_id"] != a["lineage"][0]["sensor_id"] for s in bundle)
+            distance = max(separation(a, s) for s in bundle)
+            if any(not loc or abs(loc["age_s"]) > 60 for loc in locations) or any(map(uncovered, sources)):
+                reason, weight = "missing or stale GPS", 0
+                missing += 1
+            elif distant or label != target:
+                reason, weight = "simultaneous distant report" if distant else "appearance mismatch", -2
+            elif distance > 30:
+                reason, weight = "outside spatial tolerance", 0
+            elif repeated or not independent:
+                reason, weight = "ambiguous or repeated visit", 0
+            else:
+                reason, weight = "consistent visit", 1.5 - lag / 60 - distance / 60
+            if repeated and weight < 0:
+                # Replace this visit's positive contribution once, even with many conflicting frames.
+                weight = min(0, weight - visit_weight)
+            visit_weight = (visit_weight if repeated else 0) + weight
+            # Saturation must not hide subsequent contradictions.
+            total = min(log(99 * 19), max(-20, total + weight))
+            history.append({"timestamp": a["timestamp"], "reason": reason, "log_odds_delta": round(weight, 4),
+                            "probability": probability(.05, total), "lag_s": lag, "direction": a.get("direction"),
+                            "distance_m": round(distance, 1) if isfinite(distance) else None,
+                            "fixes": locations, "sources": [src for x in sources for src in x["lineage"]]})
+        pad = min(.4, .05 * missing)
+        estimates.append({"kind": kind, "cohort": target, "selectors": [name for name, _ in key],
+                          "prior": .05, "probability": probability(.05, total), "history": history,
+                          "sensitivity": [probability(.01, total), probability(.10, total)],
+                          "uncertainty_range": [max(0, probability(.01, total) - pad),
+                                                min(.99, probability(.10, total) + pad)]})
+    return {"status": "Experimental synthetic estimates", "estimates": estimates, "incomplete": incomplete,
+            "limitations": "Uncalibrated. Shared travel, similar clothing or passing traffic can explain overlaps."}
+
+
 def correlate(events: Iterable[Ev], *, gps_gap_s: float = 90.0, gps_match_s: float = 180.0) -> dict[str, Any]:
     """Build the multi-INT fusion read model over accepted events.
 
@@ -592,6 +714,7 @@ def correlate(events: Iterable[Ev], *, gps_gap_s: float = 90.0, gps_match_s: flo
         },
         "window": window,
         "patterns": patterns,
+        "associations": _associations(ordered, appearances, selectors, fixes, coverage),
         "coverage": coverage,
         "context": _context(ordered),
         "macro": macro,

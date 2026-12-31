@@ -38,6 +38,9 @@ ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/events"): "viewer",
     ("GET", "/api/history"): "viewer",  # what only operators may see is left out (tests/test_event_history.py)
     ("GET", "/api/history/choices"): "viewer",
+    ("GET", "/api/fusion/macro"): "admin",
+    ("GET", "/api/fusion/macro/export"): "admin",
+    ("GET", "/api/fusion/tactical"): "admin",
     ("GET", "/api/range"): "viewer",
     ("GET", "/api/alerts"): "viewer",  # what only operators may see is left out (tests/test_alert_rules.py)
     ("GET", "/api/alerts/history"): "viewer",
@@ -161,6 +164,7 @@ STATE_CHANGING = {k for k in ROUTES if k[0] not in ("GET", "HEAD")}
 # concrete URL for each pattern; query strings only where a parameter is required
 URLS = {"/api/nodes/{node}/settings/revert": "/api/nodes/node-a/settings/revert",
         "/api/nodes/{node}/settings": "/api/nodes/node-a/settings", "/api/export": f"/api/export?{RANGE}",
+        **{f"/api/fusion/{k}": f"/api/fusion/{k}?{RANGE}" for k in ("macro", "macro/export", "tactical")},
         "/api/handover": f"/api/handover?{RANGE}",
         "/api/report": f"/api/report?since={START:%Y-%m-%d}&until={START + timedelta(days=1):%Y-%m-%d}",
         "/api/history": f"/api/history?{RANGE}", "/api/history/choices": f"/api/history/choices?{RANGE}",

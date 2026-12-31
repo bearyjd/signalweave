@@ -52,6 +52,12 @@ def seed(kind: str, db: str) -> None:
     with store._db() as accounts:  # as an older version sets a password
         accounts.execute("UPDATE users SET salt=x'00' WHERE name='guest-shut'")
     now = datetime.now(timezone.utc).replace(microsecond=0)
+    if kind == "fusion":
+        from signalweave_sim.multi_int import review_start, seed_review
+        core = CoreService(db, profile="lab")
+        seed_review(core, review_start(now))
+        core.close()
+        return
     if kind == "simulated":
         from signalweave_sim import Scenario, run_scenario
         run_scenario(Scenario(days=1, start=now - timedelta(days=1), end=now, tick_s=600, period_s=600,
@@ -1836,6 +1842,44 @@ def count(browser, url: str, db: str, python: str, shots: str | None) -> None:
     context.close()
 
 
+def fusion(page, shot):
+    from datetime import datetime, timedelta, timezone
+
+    day = (datetime.now(timezone.utc) - timedelta(hours=2)).date().isoformat()
+    page.get_by_role("button", name="Patterns", exact=True).click()
+    page.wait_for_selector("#patternsout .trend")
+    check("Three synthetic days", page.locator("#patternsout .trend").count() == 3)
+    shot("patterns")
+    page.select_option("#patternsform [name=group]", "node")
+    page.select_option("#patternsform [name=category]", "appearance")
+    page.click("#patternsform button")
+    page.wait_for_selector("#patternsout .trend strong:text-is('mobile-01')")
+    check("Filter by appearance", "wifi_mac selector" not in text(page, "#patternsout"))
+    with page.expect_download() as download:
+        page.click("#patternsout a:text-is('Export CSV')")
+    check("Aggregate export", "gps_node_hours" in download.value.path().read_text())
+    page.get_by_role("button", name="Tactical", exact=True).click()
+    with page.expect_popup() as rehearsal:
+        page.get_by_role("link", name="Open simulation in a new tab").click()
+    demo = rehearsal.value
+    comparison = demo.locator("main h1")
+    comparison.wait_for()
+    check("Dashboard rehearsal loads", comparison.text_content() == "Stopped")
+    demo.close()
+    page.fill("#tacticalform [name=end]", day)
+    page.click("#tacticalform button")
+    page.wait_for_selector("#tacticalout summary:text-is('Evidence timeline · UTC')")
+    for word in ("same person", "same vehicle", "cannot establish", "no_fix"):
+        check(word, word in text(page, "#tacticalout"))
+    page.set_viewport_size({"width": 390, "height": 850})
+    page.locator("#tacticalout summary").last.click()
+    check("Mobile review fits", page.evaluate("document.body.scrollWidth <= innerWidth"))
+    shot("tactical")
+    page.get_by_role("button", name="Compare the last seven days").click()
+    page.wait_for_selector("#patternsout .trend")
+    check("Preserved day", page.input_value("#patternsform [name=end]") == day)
+
+
 def main() -> int:
     from playwright.sync_api import sync_playwright
 
@@ -1849,6 +1893,7 @@ def main() -> int:
             server = subprocess.Popen(
                 [python, "-m", "signalweave_api.main"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 env={**os.environ, "SW_DB_PATH": db, "SW_AUTH_DB": db + ".auth", "SW_API_PORT": str(port),
+                     "SW_PROFILE": "lab" if kind == "fusion" else "production",
                      "SW_API_HOST": "127.0.0.1", "SW_TIMEZONE": "UTC", "SW_COOKIE_INSECURE": "1"})
             try:
                 for _ in range(100):

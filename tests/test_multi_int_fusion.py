@@ -6,6 +6,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
 from signalweave_analytics.fusion import bearing_deg, correlate, coverage_report, haversine_m, seen_again
 from signalweave_events import make_event
 from signalweave_sim.multi_int import (
@@ -77,7 +78,7 @@ def test_scenario_runs_through_edge_spool_and_core_in_both_profiles():
         assert all(node.status()["backlog"] == 0 for node in run.nodes.values())
 
     lab_ids = [e for e in lab.events if e["event_type"] == "wireless.identifier_observed"]
-    assert len(lab_ids) == IDENTIFIER_EVENT_COUNT == 8
+    assert len(lab_ids) == IDENTIFIER_EVENT_COUNT == 15
     assert lab.privacy_dropped == {}
     assert sum(1 for e in lab.enqueued
                if e["event_type"] == "wireless.identifier_observed") == IDENTIFIER_EVENT_COUNT
@@ -139,7 +140,11 @@ def test_seen_again_patterns_report_lineage_gaps_and_uncertainty():
     assert wifi["key"] == {"kind": "wifi_mac", "value": SELECTOR_KINDS["wifi_mac"]}
     assert wifi["observation_count"] == 2 and tpms["observation_count"] == 2
     assert "not attributed to a person or vehicle" in wifi["claim"]
-    assert fusion["macro"]["patterns_by_kind"] == {"appearance": 2, "enrolled": 1, "selector": 2}
+    for kind in ("suci", "guti", "tmsi"):
+        found = patterns[("selector", f"{kind} selector")]
+        assert found["key"] == {"kind": kind, "value": SELECTOR_KINDS[kind]}
+        assert found["observation_count"] == 2
+    assert fusion["macro"]["patterns_by_kind"] == {"appearance": 2, "enrolled": 1, "selector": 6}
     assert fusion["macro"]["selector_observations"] == IDENTIFIER_EVENT_COUNT
     assert fusion["macro"]["person_episodes"] == 8
 
@@ -251,6 +256,10 @@ def test_script_artifacts_are_deterministic_checksummed_and_redacted(tmp_path):
                  "production/events.jsonl", "production/fusion.json", "production/review.html",
                  "summary.json", "MANIFEST.sha256"):
         assert (first / name).read_bytes() == (second / name).read_bytes()
+    for profile in ("lab", "production"):
+        rows = (first / profile / "events.jsonl").read_text().splitlines()
+        health = [e["metadata"] for e in map(json.loads, rows) if e["event_type"] == "sensor.health"]
+        assert health and all("state" in m and "poll_ms" not in m for m in health)
     assert run("--verify", first).returncode == 0
     output = run("--verify", first).stdout
     assert "Checksums match" in output and "no raw identifiers" in output
@@ -279,9 +288,108 @@ def test_workflow_is_pinned_and_uses_synthetic_data_only():
     assert "multi_int_fusion.py --out" in workflow
     assert "multi_int_fusion.py --verify" in workflow
     assert "tests/test_multi_int_fusion.py" in workflow
+    assert "dashboard_states.py fusion" in workflow
     assert "upload-artifact@" in workflow
     assert "secrets." not in workflow and "signalweave-plugin" not in workflow
     for line in workflow.splitlines():
         if "uses:" in line:
             ref = line.split("uses:", 1)[1].split("#", 1)[0].strip()
             assert ref.startswith("./") or len(ref.rsplit("@", 1)[-1]) == 40
+
+
+def test_wireless_v1_contract():
+    from signalweave_events import validate_event
+    from signalweave_events.privacy import WIRELESS_KINDS, permitted
+
+    samples = {e["metadata"]["kind"]: e for e in run_multi_int().events
+               if e["event_type"] == "wireless.identifier_observed"}
+    assert samples.keys() == WIRELESS_KINDS
+    for kind, event in samples.items():
+        key = "mac" if kind.endswith("_mac") else kind
+        for optional in ({}, {"rssi_dbm": -70}):
+            meta = {"kind": kind, key: SELECTOR_KINDS[kind], **optional}
+            sample = dict(event, metadata=meta)
+            assert not validate_event(sample)
+            assert permitted(sample, "lab") is None
+            assert permitted(sample, "production") == "identifier_blocked"
+            assert permitted(dict(sample, privacy_class="public"), "production") == "identifier_blocked"
+            assert validate_event(dict(sample, provenance={}))
+            assert permitted(dict(sample, stage="derived"), "lab") == "identifier_blocked"
+            assert permitted(dict(sample, retention_category="standard"), "lab") == "identifier_blocked"
+            for bad in ({"kind": kind}, {**meta, key: "invalid"}, {**meta, "kind": "unsupported"},
+                        {**meta, "rssi_dbm": "weak"}, {**meta, "imei" if key != "imei" else "mac": "extra"}):
+                assert permitted(dict(sample, metadata=bad), "lab") == "unregistered_metadata"
+
+
+def test_bounded_association_history():
+    lab = run_multi_int().events
+
+    def person_report(events):
+        return next(e for e in correlate(events)["associations"]["estimates"] if e["kind"] == "person")
+
+    reports = correlate(lab)["associations"]["estimates"]
+    assert {r["kind"] for r in reports} == {"person", "vehicle"}
+    for r in reports:
+        first, last = r["history"]
+        assert r["prior"] < first["probability"] < last["probability"] < 1
+        assert last["sources"] and last["fixes"]
+        assert r["sensitivity"][0] < r["probability"] < r["sensitivity"][1]
+    assert person_report(lab + lab) == person_report(lab)
+    missing = person_report([e for e in lab if e["event_type"] != "gps.fix"])
+    assert missing["probability"] == missing["prior"]
+    assert missing["uncertainty_range"][1] > missing["sensitivity"][1]
+    partial = correlate([e for e in lab if e["metadata"].get("kind") != "imsi"])["associations"]
+    assert partial["incomplete"] and all(e["kind"] != "person" for e in partial["estimates"])
+    changed = copy.deepcopy(lab)
+    for e in changed:
+        if e["metadata"].get("track_id") == "t2":
+            e["metadata"]["upper_color"] = "red"
+    first, last = person_report(changed)["history"]
+    assert last["probability"] < first["probability"]
+    assert not correlate(run_multi_int("production").events)["associations"]["estimates"]
+
+
+@pytest.mark.parametrize("kind", ["suci", "guti", "tmsi"])
+def test_new_cellular_selector_kinds_pair_with_mac_for_person_association(kind):
+    lab = run_multi_int().events
+
+    def person_estimate(events):
+        return next(e for e in correlate(events)["associations"]["estimates"] if e["kind"] == "person")
+
+    baseline = person_estimate(lab)
+    rows = []
+    for event in lab:
+        metadata = event.get("metadata", {})
+        if metadata.get("kind") == "imsi":
+            replacement = {"kind": kind, kind: SELECTOR_KINDS[kind]}
+            if "rssi_dbm" in metadata:
+                replacement["rssi_dbm"] = metadata["rssi_dbm"]
+            rows.append({**event, "event_id": _id(), "metadata": replacement})
+        else:
+            rows.append(event)
+    replaced = person_estimate(rows)
+    assert replaced["probability"] == baseline["probability"]
+    assert replaced["history"][-1]["sources"]
+
+
+def test_association_resists_ambiguous_frames_gaps_and_conflicts():
+    events = run_multi_int().events
+
+    def steps(rows):
+        estimates = correlate(rows)["associations"]["estimates"]
+        return next(r["history"] for r in estimates if r["kind"] == "person")
+
+    frame = next(e for e in events if e["metadata"].get("track_id") == "t2")
+    second = dict(frame, event_id=_id(), metadata={**frame["metadata"], "track_id": "other"})
+    history = steps(events + [second])
+    assert history[2]["probability"] == history[1]["probability"]
+    assert history[2]["log_odds_delta"] == 0
+    mac = next(e for e in events if e["timestamp"] == frame["timestamp"]
+               and e["metadata"].get("kind") == "wifi_mac")
+    distant = dict(mac, node_id="home-01", sensor_id="remote", event_id=_id())
+    first, last = steps(events + [distant])
+    assert last["probability"] < first["probability"]
+    assert last["reason"] == "simultaneous distant report"
+    gap = [e for e in events if not (e["event_type"] == "gps.fix" and e["timestamp"] == frame["timestamp"])]
+    assert steps(gap)[1]["log_odds_delta"] == 0
+    assert not correlate(events + [gps(T0 + timedelta(days=32), 40, -75)])["associations"]["estimates"]
