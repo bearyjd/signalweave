@@ -27,7 +27,7 @@ additional to the pytest counts.
 | Stage | Software exercised | Still requires separate acceptance |
 | --- | --- | --- |
 | M0 | Pinned dependencies, lint, event pipeline and privacy boundaries | Inventory and installation-specific checks |
-| M1 | [Synthetic journey](JOURNEY-REPLAY.md), real temporary owner journal, dropped receipt, private handover, responsive offline UI | GPS reception and real outages on the portable node |
+| M1 | [Synthetic journey](JOURNEY-REPLAY.md), temporary owner journal, SQLite storage limits, dropped receipt, private handover, responsive offline UI | GPS reception and real outages on the portable node |
 | M2 | [Synthetic fusion](MULTI-INT-FUSION.md), history, timeline, Patterns and Tactical in Chromium | Field accuracy, baseline exclusions and false-positive rates |
 | M3 | Eight simulated hours of portable and home radio summaries, per-node missing intervals, invalid samples, queue pressure, restart and recovery | Approved Pico producer, throughput, load and temperature measurements |
 | M4 | [Metadata retention and replay](TACTICAL-EVIDENCE.md), overlapping incidents, stale hold recovery, expired replay, failed writes and tamper detection | Masking, encrypted media storage and physical power interruption |
@@ -39,6 +39,19 @@ The eight-hour radio replay advances a simulated clock. The mark benchmark in
 Neither measures end-to-end hardware performance. Report time spent disconnected,
 missing coverage, false alerts per covered hour and per journey, missed scripted
 events and duplicates separately during a field trial.
+
+### Owner journal storage pressure
+
+M1 runs `tests/test_private_journey_api.py` against a disposable owner journal.
+A test-only trigger requests another page allocation after a mark is inserted.
+The request connection caps database growth at its current page count, causing
+SQLite to return `SQLITE_FULL` without filling the host disk.
+
+Both a direct owner mark and a two-report phone handoff must return HTTP 503
+without a save receipt. A fresh read must show the prior entries and review,
+and the journal must pass its integrity check. Once the pressure is removed,
+retrying the same IDs saves each report once. This covers SQLite rollback and
+API acknowledgement. Physical disk exhaustion and power loss still need field tests.
 
 ### Reading the M6 journey scorecard
 

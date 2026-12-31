@@ -14,6 +14,7 @@ on:
       - simulations/**
       - tests/*tactical*.py
       - tests/dashboard_journey.py
+      - tests/test_private_journey_api.py
 permissions:
   contents: read
 concurrency:
