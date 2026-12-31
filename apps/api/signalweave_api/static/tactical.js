@@ -200,6 +200,14 @@ function review(s) {
 function patterns(s) {
   main.append(element("h1","Same route, different reports"),
     element("p","Matching intervals ending at " + clock(s.trip,s.at) + " UTC. Both trips use the same GPS trace."));
+  const homeHeading = element("h2","Home · previous 30 days");
+  if (s.synced) {
+    homeHeading.tabIndex = -1;
+    main.append(button("Jump to home history ↓", () => {
+      homeHeading.focus({preventScroll:true});
+      homeHeading.scrollIntoView({block:"start"});
+    }));
+  }
   const compare = key => {
     const x = snapshot(key,s.at);
     return section(key === "journey" ? "Marked journey" : "Quiet control",
@@ -220,7 +228,9 @@ function patterns(s) {
       track.append(dot);
     }
     const label = key === "journey" ? "Marked journey" : "Quiet control";
-    chart.append(row(label, x.marks.length + " marks · " + x.warnings + " warnings"),track);
+    const marks = x.marks.length + (x.marks.length === 1 ? " mark" : " marks");
+    const warnings = x.warnings + (x.warnings === 1 ? " warning" : " warnings");
+    chart.append(row(label, marks + " · " + warnings),track);
     if (x.marks.length || x.warnings) {
       const times = element("details");
       times.append(element("summary","Report times · UTC"));
@@ -235,6 +245,20 @@ function patterns(s) {
   columns([compare("journey")],[compare("control")]);
   main.append(section("How to read this comparison", element("p",
     "Practice marks are excluded. Repeated deliveries count once. The control tests the same route without a warning or owner marks. Two simulations cannot establish a historical trend.")));
+  if (!s.synced) {
+    main.append(section("Home history", element("p","Reconnect to compare past Tuesdays.")));
+    return;
+  }
+  const history = trips.home_baseline;
+  main.append(homeHeading,
+    element("p",history.span.join(" to ") + " · UTC. Typical vehicle arrivals use the median of at least " +
+      history.min_days + " complete Tuesdays at that hour. Incident periods and camera outages exclude the whole hour."));
+  const cards = history.hours.map(h => section("Tuesday · " + h.hour + ":00–" + (h.hour + 1) + ":00",
+    row("Typical arrivals", h.median === null ? "Insufficient history" : h.median, h.median === null ? "warn" : "accent"),
+    row("Usable Tuesdays", h.eligible + " of " + history.possible),
+    row("Time used", h.eligible * 60 + " min"),
+    row("Hours excluded", h.incidents + " incident · " + h.outages + " outage" + (h.outages === 1 ? "" : "s"))));
+  columns([cards[0]], [cards[1]]);
 }
 function evidence(s) {
   main.append(element("h1","Evidence availability"));
@@ -286,7 +310,7 @@ function render() {
 async function start() {
   const embedded = $("#fixture");
   trips = embedded ? JSON.parse(embedded.textContent) : await (await fetch("tactical.json")).json();
-  if (![trips.journey,trips.control].every(t => t.provenance.synthetic === true)) throw Error("Invalid fixture");
+  if (![trips.journey,trips.control,trips.home_baseline].every(t => t.provenance.synthetic === true)) throw Error("Invalid fixture");
   for (const [at,name] of [[90,"Departure"],[160,"GPS outage"],[320,"First stop"],[330,"RF overflow"],
     [340,"Restart"],[530,"Second stop"],[560,"After stops"],[1220,"Reconnect"]]) {
     point.add(new Option(duration(at) + " · " + name, at));

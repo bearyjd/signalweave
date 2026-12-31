@@ -25,9 +25,14 @@ def exercise(page, path):
         page.emulate_media(color_scheme=theme)
         for tab in ("Now", "Review", "Patterns", "Evidence", "System"):
             press(tab)
+            if tab == "Patterns":
+                page.select_option("#point", "1220")
+                contains("Insufficient history")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (size, tab)
-            if os.getenv("SW_SHOTS") and size != 320 and tab in ("Now", "Review"):
+            if os.getenv("SW_SHOTS") and size != 320 and tab in ("Now", "Review", "Patterns"):
                 page.screenshot(path=f"{os.environ['SW_SHOTS']}/{tab}-{size}.png", full_page=True)
+            if tab == "Patterns":
+                page.select_option("#point", "560")
     press("Reset")
     contains("No reports")
     press("System")
@@ -63,6 +68,8 @@ def exercise(page, path):
     press("Now")
     expect(page.locator("h1")).to_have_text("Stopped")
     press("Patterns")
+    contains("Reconnect to compare past Tuesdays")
+    expect(page.locator("main")).not_to_contain_text("Typical arrivals")
     page.locator("summary").click()
     contains("14:05:20")
     expect(page.locator("main")).not_to_contain_text("14:09:00")
@@ -79,6 +86,15 @@ def exercise(page, path):
     press("System")
     contains("Reconnected")
     contains("Sensor backlog0")
+    press("Patterns")
+    press("Jump to home history ↓")
+    expect(page.get_by_role("heading", name="Home · previous 30 days")).to_be_focused()
+    contains("Typical arrivals2")
+    contains("Usable Tuesdays3 of 4")
+    contains("180 min")
+    contains("Insufficient history")
+    contains("1 incident · 1 outage")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.select_option("#scenario", "control")
     press("Review")
     contains("No reports")

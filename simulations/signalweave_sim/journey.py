@@ -9,7 +9,9 @@ from uuid import NAMESPACE_URL, uuid5
 
 from signalweave_adapter_sdr.summary import SummaryAdapter
 from signalweave_analytics.journey import Journey, enrolled_episodes
+from signalweave_analytics.metrics import hour_of_week_baseline
 from signalweave_analytics.portable import HomeZone, PortableGPS
+from signalweave_analytics.spans import Spans
 from signalweave_core import CoreService
 from signalweave_edge.privacy import PrivacyFilter, PrivacyPolicy
 from signalweave_edge.spool import Spool
@@ -18,6 +20,35 @@ from signalweave_events.privacy import violation
 from signalweave_sdk import seconds_since
 
 START = datetime(2026, 12, 29, 14, tzinfo=timezone.utc)
+
+
+def home_baseline():
+    """Independent simulated camera history with known coverage, separate from trip journals."""
+    weeks = [START - timedelta(weeks=i) for i in range(4, 0, -1)]
+    events = []
+    for day, count in zip(weeks, (1, 2, 3, 9), strict=True):
+        for hour in (14, 15):
+            for minute in range(count):
+                when = day.replace(hour=hour, minute=minute)
+                event = make_event(node_id="home", sensor_id="gate", when=when, adapter="replay",
+                                   event_type="vision.vehicle.entered", synthetic=True,
+                                   event_id=str(uuid5(NAMESPACE_URL, "gate/" + format_ts(when))),
+                                   metadata={"track_id": f"v{len(events)}", "category": "car"}).to_dict()
+                if validate_event(event) or violation(event):
+                    raise ValueError("Invalid synthetic arrival")
+                events.append(event)
+    span = tuple((START.date() - timedelta(days=n)).isoformat() for n in (30, 1))
+    result = hour_of_week_baseline(
+        events, span=span,
+        incidents=Spans([(weeks[-1] + timedelta(minutes=50), weeks[-1] + timedelta(minutes=70))]),
+        outages=Spans([(weeks[1].replace(hour=15), weeks[1].replace(hour=16))]))
+    weekday = START.weekday()
+    return {"provenance": {"synthetic": True}, "span": span, "min_days": result["min_days"],
+            "possible": result["days"]["all"][weekday],
+            "hours": [{"hour": h, "median": result["all"][weekday][h],
+                       "eligible": result["cell_days"]["all"][weekday][h],
+                       "outages": result["outage_hours"]["all"][weekday][h],
+                       "incidents": result["incident_hours"]["all"][weekday][h]} for h in (14, 15)]}
 
 
 def open_journal(path):

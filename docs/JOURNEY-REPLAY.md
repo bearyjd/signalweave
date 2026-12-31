@@ -203,6 +203,18 @@ a real temporary SQLite checkpoint, restart, redelivery and duplicate suppressio
 | Evidence | Preview and download the JSON | Only the displayed interval and selected trip are exported. Camera and audio are unavailable. |
 | System | Simulate full storage and try a mark | An explicit failure appears. Restore storage and retry to add the mark. |
 
+At **Reconnect**, open **Patterns** to see a separate simulated home camera history
+for the preceding 30 days. Of four Tuesdays, three contribute to the 14:00 UTC
+median of two arrivals. An incident spans parts of two hours. A camera outage on
+another Tuesday leaves only two usable 15:00 samples, below the three required.
+An hour affected by both causes counts once, under outages. The fixture assumes
+continuous coverage outside its one outage.
+
+Only an authorized private caller should pass incident intervals to
+`hour_of_week_baseline`. Even aggregate exclusion counts can reveal incident
+timing. This simulation supplies invented intervals. The household baseline,
+digests and alerts do not read the owner journal or use practice marks.
+
 The storage drill changes the practice button's behavior only. It cannot measure
 device capacity, real disk faults, radio quality or battery life. The interactive JSON
 is a simulation snapshot. Use the checksummed replay above for file verification.
@@ -213,5 +225,5 @@ To check the self-contained edition in Chromium, run
 `python tests/dashboard_tactical.py /tmp/Tactical.html` in an environment with
 Playwright and Chromium installed. Set `SW_SHOTS` to an existing directory for
 screenshots. If the scenario changes, regenerate the dashboard fixture with
-`.venv/bin/python scripts/journey_demo.py > apps/api/signalweave_api/static/tactical.json`.
+`.venv/bin/python scripts/journey_demo.py --fixture > apps/api/signalweave_api/static/tactical.json`.
 The journey demo test compares it against the standalone result.

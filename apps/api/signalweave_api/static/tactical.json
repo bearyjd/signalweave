@@ -190,5 +190,32 @@
     "equipment_episodes": 2,
     "overflows": 1,
     "evidence": {}
+  },
+  "home_baseline": {
+    "provenance": {
+      "synthetic": true
+    },
+    "span": [
+      "2026-11-29",
+      "2026-12-28"
+    ],
+    "min_days": 3,
+    "possible": 4,
+    "hours": [
+      {
+        "hour": 14,
+        "median": 2,
+        "eligible": 3,
+        "outages": 0,
+        "incidents": 1
+      },
+      {
+        "hour": 15,
+        "median": null,
+        "eligible": 2,
+        "outages": 1,
+        "incidents": 1
+      }
+    ]
   }
 }
