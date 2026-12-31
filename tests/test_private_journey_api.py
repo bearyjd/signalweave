@@ -3,6 +3,7 @@ import json
 import sqlite3
 import sys
 from contextlib import closing
+from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
@@ -12,6 +13,7 @@ from fastapi.testclient import TestClient
 from signalweave_api import journeys
 from signalweave_api.app import create_app
 from signalweave_api.auth import AuthStore
+from signalweave_events import format_ts, parse_ts
 
 PW = "correct horse battery"
 HEADERS = {"x-signalweave": "1"}
@@ -76,6 +78,13 @@ def test_owner_only_and_recovery(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("handoff", [False, True], ids=["owner-mark", "phone-batch"])
 def test_full_journal_rolls_back_and_retries_once(tmp_path, monkeypatch, handoff):
+    # Exercise the difference between fixed-width journal times and canonical handoff times.
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 29, 14, 0, 0, 123400, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr("signalweave_api.app.datetime", Clock)
     accounts, journal = tmp_path / "auth", tmp_path / "journal"
     AuthStore(str(accounts)).set_user("owner", PW, "admin")
     journeys.provision(journal, accounts, "owner")
@@ -91,9 +100,10 @@ def test_full_journal_rolls_back_and_retries_once(tmp_path, monkeypatch, handoff
         assert before["saved"] == 1 and before["state"] == "active"
         command = {"id": str(uuid4()), "action": "mark"}
         if handoff:
+            at = format_ts(parse_ts(before["as_of"]))
             command = {"reports": [
-                {"id": str(uuid4()), "action": "travel", "at": before["as_of"]},
-                {**command, "at": before["as_of"]},
+                {"id": str(uuid4()), "action": "travel", "at": at},
+                {**command, "at": at},
             ]}
 
         # Force allocation after the mark insert, including after a valid first row in a batch.
