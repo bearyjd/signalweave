@@ -39,6 +39,7 @@ jobs:
           path: |
             rehearsal/report.json
             rehearsal/scorecard.json
+            rehearsal/gps-fallback.json
             rehearsal/Tactical.html
             rehearsal/radio/report.json
             rehearsal/evidence/evidence.json

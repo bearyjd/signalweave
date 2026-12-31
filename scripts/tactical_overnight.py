@@ -13,7 +13,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 STAGES = (
     ("Baseline and privacy", "supply_chain privacy_sweep pipeline tactical_overnight", "Confirm device inventory"),
-    ("Journey and owner journal", "journey journey_demo portable private_journal private_journey_api journey_gps",
+    ("Journey and owner journal",
+     "journey journey_demo portable private_journal private_journey_api journey_gps tactical_gps",
      "Check portable GPS and real disconnects"),
     ("Home and travel", "multi_int_fusion event_history timeline incident_baseline",
      "Measure field accuracy and false positives"),
@@ -44,7 +45,8 @@ def commands(out, browser):
         [journey + ["--out", out / "trip"], journey + ["--verify", out / "trip"],
          journey + ["--tactical", out / "Tactical.html"],
          [browser, "tests/dashboard_tactical.py", out / "Tactical.html"],
-         [browser, "tests/dashboard_journey.py", "--disposable"]],
+         [browser, "tests/dashboard_journey.py", "--disposable"],
+         [py, "-m", "signalweave_sim.gps_fallback", out / "gps-fallback.json"]],
         [fusion + ["--out", out / "fusion"], fusion + ["--verify", out / "fusion"],
          [browser, "tests/dashboard_states.py", "fusion"]],
         [[py, "scripts/tactical_radio.py", "--out", out / "radio"]],

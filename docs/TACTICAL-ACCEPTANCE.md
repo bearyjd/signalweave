@@ -27,7 +27,7 @@ additional to the pytest counts.
 | Stage | Software exercised | Still requires separate acceptance |
 | --- | --- | --- |
 | M0 | Pinned dependencies, lint, event pipeline and privacy boundaries | Inventory and installation-specific checks |
-| M1 | [Synthetic journey](JOURNEY-REPLAY.md), temporary owner journal, SQLite storage limits, dropped receipt, private handover, responsive offline UI | GPS reception and real outages on the portable node |
+| M1 | [Synthetic journey](JOURNEY-REPLAY.md), GPS fallback rehearsal, temporary owner journal, SQLite storage limits, dropped receipt, private handover, responsive offline UI | GPS reception and real outages on the portable node |
 | M2 | [Synthetic fusion](MULTI-INT-FUSION.md), history, timeline, Patterns and Tactical in Chromium | Field accuracy, baseline exclusions and false-positive rates |
 | M3 | Eight simulated hours of portable and home radio summaries, per-node missing intervals, invalid samples, queue pressure, restart and recovery | Approved Pico producer, throughput, load and temperature measurements |
 | M4 | [Metadata retention and replay](TACTICAL-EVIDENCE.md), overlapping incidents, stale hold recovery, expired replay, failed writes and tamper detection | Masking, encrypted media storage and physical power interruption |
@@ -39,6 +39,26 @@ The eight-hour radio replay advances a simulated clock. The mark benchmark in
 Neither measures end-to-end hardware performance. Report time spent disconnected,
 missing coverage, false alerts per covered hour and per journey, missed scripted
 events and duplicates separately during a field trial.
+
+### GPS fallback rehearsal
+
+M1 writes `gps-fallback.json` with elapsed seconds and source decisions only.
+This separate simulation uses invented, synchronized ten-second slots and two
+independent `PortableGPS` validators. The phone must be both paired and enabled
+in the fixture. Neither flag establishes real device trust.
+
+- Prefer gpsd. A missing scheduled fix leaves a gap. After more than 15 seconds
+  without a valid primary fix, a valid phone fix can supply the next slot.
+- Compare fixes only at the exact slot time. If their distance exceeds their
+  combined accuracy radii, withhold both. The mark at 60 seconds has no segment.
+- During fallback, require three consecutive usable primary slots without
+  disagreement. A stale or duplicated timestamp cannot advance this count.
+  The handover slot clears motion and dwell so the next source starts fresh.
+  Disabling phone access while using it also breaks continuity.
+
+These thresholds exercise one conservative replay policy. Production gpsd,
+the private journal and Android behavior are unchanged. Physical pairing,
+clock skew, GPS reception and background service behavior still require testing.
 
 ### Owner journal storage pressure
 
