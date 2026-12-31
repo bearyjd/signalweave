@@ -32,13 +32,35 @@ additional to the pytest counts.
 | M3 | Eight simulated hours of portable and home radio summaries, per-node missing intervals, invalid samples, queue pressure, restart and recovery | Approved Pico producer, throughput, load and temperature measurements |
 | M4 | [Metadata retention and replay](TACTICAL-EVIDENCE.md), overlapping incidents, stale hold recovery, expired replay, failed writes and tamper detection | Masking, encrypted media storage and physical power interruption |
 | M5 | [Offline phone handoff](TACTICAL-PHONE.md), interrupted delivery, pending receipts, conflict rollback, authorization, expiry and restore | Native Android app, pairing, permissions and secure background sync |
-| M6 | Local SQLite recovery drills and mark commit benchmark | Supervised field trial, deployment, rollback and sign-off |
+| M6 | Journey scorecard, local SQLite recovery drills and mark commit benchmark | Supervised field trial, deployment, rollback and sign-off |
 
 The eight-hour radio replay advances a simulated clock. The mark benchmark in
 `M6-0.log` measures local SQLite commits for 100 scripted marks on the runner.
 Neither measures end-to-end hardware performance. Report time spent disconnected,
 missing coverage, false alerts per covered hour and per journey, missed scripted
 events and duplicates separately during a field trial.
+
+### Reading the M6 journey scorecard
+
+The runner scores the actual M1 `trip/review.json` and publishes only aggregate
+outcomes in `scorecard.json`. These are regression checks on two scripted trips.
+They cannot estimate field accuracy.
+
+- One quiet control should have routine urgency with no reasons. One marked
+  trip should request review for the phone warning and marks in separate segments.
+  A missing or repeated reason fails that expectation.
+- Three unique reports must match the original ID, kind and time. The warning
+  retry at 550 seconds must preserve the original 540-second observation.
+- Both trips must show the independent home gate opening at 14:05:20 UTC.
+  This is distinct from the traveler returning home.
+- Both marks must explicitly report missing camera evidence and disabled audio.
+  Omitting a source or claiming footage exists fails the check.
+
+A mismatch writes a failing scorecard and fails M6. A missing or non-synthetic
+trip fails without publishing a scorecard. Two metrics remain `null` even when
+the checks pass. The gate event supplies no covered home hours, and final
+review snapshots provide no log of notification emissions. Measure both
+before reporting a home false-alert rate or duplicate review count.
 
 ### Reading the M3 radio report
 
@@ -61,7 +83,7 @@ The runner ignores inherited SignalWeave configuration, pytest selection setting
 and Python assertion suppression. It gives each subprocess 15 minutes. Use a private
 output folder. Logs and XML may include diagnostics and local paths. Never publish
 the whole directory. The [GitHub workflow](../.github/workflows/tactical-acceptance.yml)
-uploads only the stage summary, synthetic HTML and selected synthetic result files
+uploads only the stage summary, aggregate scorecard, synthetic HTML and selected synthetic result files
 for seven days. It runs on relevant pull requests and supports manual dispatch.
 The existing CI workflow runs the broader test suite separately.
 

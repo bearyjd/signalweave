@@ -37,6 +37,7 @@ jobs:
           name: tactical-acceptance-${{ github.sha }}
           path: |
             rehearsal/report.json
+            rehearsal/scorecard.json
             rehearsal/Tactical.html
             rehearsal/radio/report.json
             rehearsal/evidence/evidence.json

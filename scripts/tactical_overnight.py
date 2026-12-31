@@ -20,7 +20,7 @@ STAGES = (
     ("Radio summaries", "sdr_summary tactical_radio", "Benchmark the approved producer on Pico"),
     ("Evidence and expiry", "tactical_evidence", "Verify encrypted media, masking and physical power loss"),
     ("Phone handoff", "tactical_phone", "Build and verify native Android pairing and background sync"),
-    ("Recovery", "recovery_drills", "Perform supervised deployment, rollback and field sign-off"),
+    ("Recovery", "recovery_drills tactical_scorecard", "Perform supervised deployment, rollback and field sign-off"),
 )
 
 
@@ -50,7 +50,8 @@ def commands(out, browser):
         [[py, "scripts/tactical_radio.py", "--out", out / "radio"]],
         [evidence + ["--out", out / "evidence"], evidence + ["--verify", out / "evidence"]],
         [[py, "scripts/tactical_phone.py", "--out", out / "phone"]],
-        [journey + ["--benchmark"]],
+        [journey + ["--benchmark"],
+         [py, "scripts/tactical_scorecard.py", out / "trip/review.json", out / "scorecard.json"]],
     )
 
 
